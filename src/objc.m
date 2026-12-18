@@ -1774,6 +1774,7 @@ void mac32_become_foreground(void)
 // NSPrincipalClass, else the first subclass it defines.
 void mac32_early_app(void)
 {
+	[[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"ApplePressAndHoldEnabled": @NO }];
 	Class c = Nil;
 	NSString *pc = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPrincipalClass"];
 	if (pc) c = NSClassFromString(pc);
