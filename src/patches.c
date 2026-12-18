@@ -7,7 +7,7 @@
 #include <CommonCrypto/CommonDigest.h>
 
 // ---- the list: one entry per file in patches/ ----------------------------------
-extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video;
+extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_frametimes;
 extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
 static const struct guest_patch *const all[] = {
 	&patch_source2024_vguimatsurface,
@@ -15,6 +15,7 @@ static const struct guest_patch *const all[] = {
 	&patch_goldsrc_gameui,
 	&patch_goldsrc_client,
 	&patch_goldsrc_video,
+	&patch_goldsrc_frametimes,
 };
 
 int patch_jump(struct image *img, const char *fn, struct hfn *h)
