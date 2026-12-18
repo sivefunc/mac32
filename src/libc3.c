@@ -289,7 +289,7 @@ static void t_swscanf(uint32_t *args, struct hres *r)
 #define NAME_64 21
 static void alphasort_at(uint32_t *args, struct hres *r, uint32_t off)
 {
-	g32 a = *(g32 *)G2H(*(g32 *)G2H(A(0))), b = *(g32 *)G2H(*(g32 *)G2H(A(1)));
+	g32 a = *(g32 *)G2H(A(0)), b = *(g32 *)G2H(A(1));
 	RET(strcoll((char *)G2H(a + off), (char *)G2H(b + off)));
 }
 static void t_alphasort(uint32_t *args, struct hres *r) { alphasort_at(args, r, NAME_OLD); }
