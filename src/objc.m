@@ -69,6 +69,7 @@ struct gclass {
 	struct gclass *super;		// guest-defined superclass, if any
 	const char *host_super;		// first host ancestor's name
 	uint32_t isize;
+	g32 protocols;			// guest __objc_protocol_list, if any
 	struct gmeth *im, *cm;
 	int nim, ncm;
 	Class host;			// dynamic host subclass
@@ -98,7 +99,7 @@ static g32 canon_sel(const char *s, g32 existing)
 
 // legacy i386 structs
 #define U32(a) (*(uint32_t *)G2H(a))
-enum { C_ISA = 0, C_SUPER = 4, C_NAME = 8, C_INFO = 16, C_ISIZE = 20, C_METHODS = 28 };
+enum { C_ISA = 0, C_SUPER = 4, C_NAME = 8, C_INFO = 16, C_ISIZE = 20, C_METHODS = 28, C_PROTOCOLS = 36 };
 
 static void read_methods(g32 list, struct gmeth **out, int *n)
 {
@@ -127,6 +128,7 @@ static void register_class(g32 cls)
 	gc->cls = cls;
 	gc->meta = U32(cls + C_ISA);
 	gc->isize = U32(cls + C_ISIZE);
+	gc->protocols = U32(cls + C_PROTOCOLS);
 	gc->host_super = G2H(U32(cls + C_SUPER));	// still a name at this point
 	read_methods(U32(cls + C_METHODS), &gc->im, &gc->nim);
 	read_methods(U32(gc->meta + C_METHODS), &gc->cm, &gc->ncm);
@@ -1260,6 +1262,30 @@ static void add_outlet_setters(Class c, struct gclass *gc)
 	}
 }
 
+// Protocols a guest class declares (the old i386 runtime: class->protocols at
+// +36, then a list of {next, count, protocol*...} and protocol structs whose
+// name is at +4). AppKit checks conformance at runtime (SDL's text input view
+// must conform to NSTextInputClient or interpretKeyEvents: takes the legacy
+// insertText: path, which NSResponder answers with a beep).
+static void add_guest_protocols(Class c, struct gclass *gc)
+{
+	for (g32 pl = gc->protocols; pl;) {
+		uint32_t n = U32(pl + 4);
+		for (uint32_t i = 0; i < n; i++) {
+			g32 p = U32(pl + 8 + i * 4);
+			const char *name = p ? G2H(U32(p + 4)) : NULL;
+			Protocol *hp = name ? objc_getProtocol(name) : NULL;
+			if (hp) {
+				class_addProtocol(c, hp);
+				LOG("objc: %s adopts protocol %s\n", gc->name, name);
+			} else if (name) {
+				LOG("objc: protocol %s of %s has no host counterpart\n", name, gc->name);
+			}
+		}
+		pl = U32(pl);
+	}
+}
+
 static Class ensure_host_class(struct gclass *gc)
 {
 	if (gc->host) return gc->host;
@@ -1278,6 +1304,7 @@ static Class ensure_host_class(struct gclass *gc)
 		add_outlet_setters(c, gc);
 		class_addMethod(c, @selector(valueForUndefinedKey:), (IMP)kvc_get_undefined, "@@:@");
 		objc_registerClassPair(c);
+		add_guest_protocols(c, gc);
 		map_put(&gcls_by_host, (uint64_t)(uintptr_t)c, (uint64_t)(uintptr_t)gc);
 		gc->host = c;
 		LOG("objc: made host class %s : %s\n", name, class_getName(parent));
