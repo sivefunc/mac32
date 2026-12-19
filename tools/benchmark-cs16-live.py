@@ -36,6 +36,10 @@ results = []
 for run in range(args.runs):
     log = (args.output/f'run-{run+1}.log').resolve()
     frames = (args.output/f'run-{run+1}.csv').resolve()
+    # Never let a previous run's output satisfy this run's readiness or sample
+    # checks. The engine creates these files when the process starts.
+    log.unlink(missing_ok=True)
+    frames.unlink(missing_ok=True)
     env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
     if args.engine:
         env['MAC32_ENGINE'] = str(args.engine.resolve())
@@ -92,14 +96,26 @@ for run in range(args.runs):
         subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds), *(['--no-fire'] if args.no_fire else [])], check=True)
         ended = time.clock_gettime(time.CLOCK_MONOTONIC)
         time.sleep(2)
-        samples = [(float(row[0]), float(row[1])) for row in csv.reader(frames.open()) if len(row)==2]
-        intervals = sorted(dt for stamp,dt in samples if started+.5<=stamp<=ended-.1)
-        if len(intervals)<50:
-            raise RuntimeError('Insufficient gameplay samples; benchmark discarded')
+        try:
+            with frames.open(newline='') as stream:
+                samples = [(float(row[0]), float(row[1])) for row in csv.reader(stream)
+                           if len(row) == 2]
+        except (OSError, ValueError) as error:
+            raise RuntimeError(f'Could not read fresh frame CSV {frames}: {error}') from error
+        if not samples:
+            raise RuntimeError('Frame CSV contained no valid samples; benchmark discarded')
+        selected = [(stamp, dt) for stamp, dt in samples if started+.5 <= stamp <= ended-.1]
+        intervals = sorted(dt for stamp, dt in selected)
+        if len(intervals) < 50 or selected[-1][0] - selected[0][0] < (ended-started)*.70:
+            raise RuntimeError(f'Insufficient gameplay sample coverage ({len(intervals)} samples); benchmark discarded')
+        if any(dt <= 0 for dt in intervals):
+            raise RuntimeError('Non-positive frame interval; benchmark discarded')
         total = sum(intervals)
+        over_10ms = sum(dt > 10 for dt in intervals)
+        p95 = intervals[int((len(intervals)-1)*.95)]
         result = dict(run=run+1, fps_max=args.fps_max, cvars=test_cvars, firing=not args.no_fire, frames=len(intervals), fps=len(intervals)*1000/total,
-                      median_ms=intervals[len(intervals)//2], p99_ms=intervals[int((len(intervals)-1)*.99)],
-                      max_ms=intervals[-1], over_10ms=sum(dt>10 for dt in intervals),
+                      median_ms=intervals[len(intervals)//2], p95_ms=p95, p99_ms=intervals[int((len(intervals)-1)*.99)],
+                      max_ms=intervals[-1], over_10ms=over_10ms, over_10ms_pct=over_10ms*100/len(intervals),
                       log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
         results.append(result)
         print(json.dumps(result), flush=True)
