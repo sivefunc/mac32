@@ -629,6 +629,10 @@ static struct image *load_file(const char *path)
 		memcpy(G2H(sg->vmaddr + (g32)img->slide), img->f + sg->fileoff,
 		       sg->filesize < sg->vmsize ? sg->filesize : sg->vmsize);
 	}
+	if (getenv("MAC32_IMAGE_MAP") && strcmp(getenv("MAC32_IMAGE_MAP"), "0"))
+		fprintf(stderr, "[mac32] guest image %#x-%#x slide=%#x %s\n",
+		        img->lo + (g32)img->slide, img->hi + (g32)img->slide,
+		        (g32)img->slide, img->path);
 	if (img->entry) img->entry += (g32)img->slide;
 	if (img->main_off) {		// entryoff is from the start of the file = __TEXT
 		for (int i = 0; i < img->nseg; i++)
