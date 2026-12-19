@@ -1,11 +1,12 @@
-// Opt-in immediate-mode command recording in guest code. The hot stubs stay
-// in i386 mode; all uncommon calls flush before following the ordinary bridge.
+// Opt-in immediate-mode/state command recording in guest code. Hot stubs stay
+// in i386 mode; calls we do not record flush the queue through the normal bridge.
 #include "thunks.h"
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <pthread.h>
 #include <string.h>
+#include <math.h>
 #include <sys/mman.h>
 #include <stdatomic.h>
 
@@ -17,69 +18,393 @@ struct recorder {
 	struct command commands[CAPACITY];
 };
 static struct recorder *rec;
-static int have_owner, compiling_list;
+static int have_owner, compiling_list, compiling_executes;
 static CGLContextObj context;
-struct operation { const char *name; uint8_t words, vector; };
-static const struct operation ops[] = {
-	{"_glVertex3f",3}, {"_glVertex3fv",3,1},
-	{"_glTexCoord2f",2}, {"_glTexCoord2fv",2,1},
-	{"_glMultiTexCoord2fARB",3}, {"_glMultiTexCoord2f",3},
-	{"_glColor4f",4}, {"_glColor4fv",4,1},
-	{"_glColor3f",3}, {"_glColor3fv",3,1},
-	{"_glNormal3f",3}, {"_glNormal3fv",3,1},
-	{"_glVertex2f",2}, {"_glVertex2fv",2,1},
-	{"_glColor4ub",4}, {"_glColor4ubv",1,1},
+static g32 rec_base;
+
+enum {
+	OP_VERTEX3F, OP_VERTEX3FV, OP_TEXCOORD2F, OP_TEXCOORD2FV,
+	OP_MULTITEXCOORD2FARB, OP_MULTITEXCOORD2F,
+	OP_COLOR4F, OP_COLOR4FV, OP_COLOR3F, OP_COLOR3FV,
+	OP_NORMAL3F, OP_NORMAL3FV, OP_VERTEX2F, OP_VERTEX2FV,
+	OP_COLOR4UB, OP_COLOR4UBV,
+	OP_BEGIN, OP_END, OP_ENABLE, OP_DISABLE, OP_ENABLE_CLIENT_STATE, OP_DISABLE_CLIENT_STATE,
+	OP_BIND_TEXTURE, OP_ACTIVE_TEXTURE_ARB, OP_ACTIVE_TEXTURE, OP_TEX_ENVF, OP_TEX_ENVI,
+	OP_MATRIX_MODE, OP_LOAD_IDENTITY, OP_PUSH_MATRIX, OP_POP_MATRIX,
+	OP_TRANSLATEF, OP_ROTATEF, OP_SCALEF,
+	OP_DEPTH_MASK, OP_COLOR_MASK, OP_ALPHA_FUNC, OP_BLEND_FUNC,
+	OP_DEPTH_FUNC, OP_CULL_FACE, OP_FRONT_FACE, OP_POLYGON_MODE,
+	OP_SHADE_MODEL, OP_HINT, OP_LINE_WIDTH, OP_POINT_SIZE, OP_POLYGON_OFFSET,
+	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI, NOPS
 };
+struct operation { const char *name; uint8_t words, vector; };
+static const struct operation ops[NOPS] = {
+	[OP_VERTEX3F]={"_glVertex3f",3}, [OP_VERTEX3FV]={"_glVertex3fv",3,1},
+	[OP_TEXCOORD2F]={"_glTexCoord2f",2}, [OP_TEXCOORD2FV]={"_glTexCoord2fv",2,1},
+	[OP_MULTITEXCOORD2FARB]={"_glMultiTexCoord2fARB",3}, [OP_MULTITEXCOORD2F]={"_glMultiTexCoord2f",3},
+	[OP_COLOR4F]={"_glColor4f",4}, [OP_COLOR4FV]={"_glColor4fv",4,1},
+	[OP_COLOR3F]={"_glColor3f",3}, [OP_COLOR3FV]={"_glColor3fv",3,1},
+	[OP_NORMAL3F]={"_glNormal3f",3}, [OP_NORMAL3FV]={"_glNormal3fv",3,1},
+	[OP_VERTEX2F]={"_glVertex2f",2}, [OP_VERTEX2FV]={"_glVertex2fv",2,1},
+	[OP_COLOR4UB]={"_glColor4ub",4}, [OP_COLOR4UBV]={"_glColor4ubv",1,1},
+	[OP_BEGIN]={"_glBegin",1}, [OP_END]={"_glEnd",0},
+	[OP_ENABLE]={"_glEnable",1}, [OP_DISABLE]={"_glDisable",1},
+	[OP_ENABLE_CLIENT_STATE]={"_glEnableClientState",1}, [OP_DISABLE_CLIENT_STATE]={"_glDisableClientState",1},
+	[OP_BIND_TEXTURE]={"_glBindTexture",2}, [OP_ACTIVE_TEXTURE_ARB]={"_glActiveTextureARB",1},
+	[OP_ACTIVE_TEXTURE]={"_glActiveTexture",1}, [OP_TEX_ENVF]={"_glTexEnvf",3}, [OP_TEX_ENVI]={"_glTexEnvi",3},
+	[OP_MATRIX_MODE]={"_glMatrixMode",1}, [OP_LOAD_IDENTITY]={"_glLoadIdentity",0},
+	[OP_PUSH_MATRIX]={"_glPushMatrix",0}, [OP_POP_MATRIX]={"_glPopMatrix",0},
+	[OP_TRANSLATEF]={"_glTranslatef",3}, [OP_ROTATEF]={"_glRotatef",4}, [OP_SCALEF]={"_glScalef",3},
+	[OP_DEPTH_MASK]={"_glDepthMask",1}, [OP_COLOR_MASK]={"_glColorMask",4},
+	[OP_ALPHA_FUNC]={"_glAlphaFunc",2}, [OP_BLEND_FUNC]={"_glBlendFunc",2},
+	[OP_DEPTH_FUNC]={"_glDepthFunc",1}, [OP_CULL_FACE]={"_glCullFace",1},
+	[OP_FRONT_FACE]={"_glFrontFace",1}, [OP_POLYGON_MODE]={"_glPolygonMode",2},
+	[OP_SHADE_MODEL]={"_glShadeModel",1}, [OP_HINT]={"_glHint",2},
+	[OP_LINE_WIDTH]={"_glLineWidth",1}, [OP_POINT_SIZE]={"_glPointSize",1},
+	[OP_POLYGON_OFFSET]={"_glPolygonOffset",2}, [OP_TEX_PARAMETERI]={"_glTexParameteri",3},
+	[OP_TEX_PARAMETERF]={"_glTexParameterf",3}, [OP_FOGF]={"_glFogf",2}, [OP_FOGI]={"_glFogi",2},
+};
+
+// Last query answers, maintained from host calls and replayed commands.
+// Matrix stacks are shadowed so repeated engine queries avoid GL round-trips.
+static int fog_valid, fog_value;
+static CGLContextObj cache_context;
+static float fbits(uint32_t v) { float f; memcpy(&f,&v,4); return f; }
+static double dbits(uint32_t lo,uint32_t hi) { uint64_t u=(uint64_t)lo|(uint64_t)hi<<32; double d; memcpy(&d,&u,8); return d; }
+static void invalidate_fog(void) { fog_valid=0; }
+
+// Client-side shadow of the modelview and projection matrix stacks. Each
+// stack entry is valid only after a host query snapshots it or a load/identity
+// sets it exactly; every supported update is mirrored while it is valid.
+#define MAT_DEPTH 64
+struct matstack { float m[MAT_DEPTH][16]; uint8_t valid[MAT_DEPTH]; int top; };
+static struct matstack mvstack, pjstack;
+static GLenum matrix_mode;
+static void mat_reset(void)
+{
+	memset(&mvstack,0,sizeof mvstack);
+	memset(&pjstack,0,sizeof pjstack);
+	matrix_mode=0;
+}
+static struct matstack *mat_active(void)
+{
+	if(matrix_mode==GL_MODELVIEW)return &mvstack;
+	if(matrix_mode==GL_PROJECTION)return &pjstack;
+	return NULL;
+}
+static void mat_invalidate_active(void)
+{
+	if(!matrix_mode) { mvstack.valid[mvstack.top]=0; pjstack.valid[pjstack.top]=0; return; }
+	struct matstack *s=mat_active();
+	if(s)s->valid[s->top]=0;
+}
+static void mat_identity(void)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	float *m=s->m[s->top]; memset(m,0,16*sizeof(float));
+	m[0]=m[5]=m[10]=m[15]=1;
+	s->valid[s->top]=1;
+}
+static void mat_load(const float *v)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	memcpy(s->m[s->top],v,16*sizeof(float));
+	s->valid[s->top]=1;
+}
+static void mat_mul(const float *b)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(!s->valid[s->top])return;
+	const float *a=s->m[s->top]; float out[16];
+	for(int c=0;c<4;c++)for(int r=0;r<4;r++) {
+		double v=0;
+		for(int k=0;k<4;k++)v+=(double)a[k*4+r]*(double)b[c*4+k];
+		out[c*4+r]=(float)v;
+	}
+	memcpy(s->m[s->top],out,16*sizeof(float));
+}
+static void mat_translate(float x,float y,float z)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(!s->valid[s->top])return;
+	float *m=s->m[s->top]; float c[4];
+	for(int r=0;r<4;r++)c[r]=m[12+r]+x*m[r]+y*m[4+r]+z*m[8+r];
+	memcpy(m+12,c,4*sizeof(float));
+}
+static void mat_scale(float x,float y,float z)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(!s->valid[s->top])return;
+	float *m=s->m[s->top];
+	for(int r=0;r<4;r++) { m[r]*=x; m[4+r]*=y; m[8+r]*=z; }
+}
+static void mat_rotate(float angle,float x,float y,float z)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(!s->valid[s->top])return;
+	double a=angle*3.14159265358979323846/180.0;
+	double l=sqrt((double)x*x+(double)y*y+(double)z*z);
+	if(l==0)return;
+	double cx=x/l,cy=y/l,cz=z/l;
+	double c=cos(a),sn=sin(a),t=1.0-c;
+	float r[16]={0};
+	r[0]=(float)(cx*cx*t+c); r[1]=(float)(cy*cx*t+cz*sn); r[2]=(float)(cz*cx*t-cy*sn);
+	r[4]=(float)(cx*cy*t-cz*sn); r[5]=(float)(cy*cy*t+c); r[6]=(float)(cz*cy*t+cx*sn);
+	r[8]=(float)(cx*cz*t+cy*sn); r[9]=(float)(cy*cz*t-cx*sn); r[10]=(float)(cz*cz*t+c);
+	r[15]=1;
+	mat_mul(r);
+}
+static void mat_frustum(double l,double r,double b,double t,double n,double f)
+{
+	float m[16]={0};
+	m[0]=(float)(2*n/(r-l)); m[5]=(float)(2*n/(t-b));
+	m[8]=(float)((r+l)/(r-l)); m[9]=(float)((t+b)/(t-b));
+	m[10]=(float)(-(f+n)/(f-n)); m[11]=-1;
+	m[14]=(float)(-2*f*n/(f-n));
+	mat_mul(m);
+}
+static void mat_ortho(double l,double r,double b,double t,double n,double f)
+{
+	float m[16]={0};
+	m[0]=(float)(2/(r-l)); m[5]=(float)(2/(t-b)); m[10]=(float)(-2/(f-n));
+	m[12]=(float)(-(r+l)/(r-l)); m[13]=(float)(-(t+b)/(t-b)); m[14]=(float)(-(f+n)/(f-n));
+	m[15]=1;
+	mat_mul(m);
+}
+static void mat_push(void)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(s->top+1>=MAT_DEPTH) { mat_invalidate_active(); return; }
+	s->top++;
+	s->valid[s->top]=s->valid[s->top-1];
+	if(s->valid[s->top])memcpy(s->m[s->top],s->m[s->top-1],16*sizeof(float));
+}
+static void mat_pop(void)
+{
+	struct matstack *s=mat_active();
+	if(!s) { mat_invalidate_active(); return; }
+	if(s->top>0)s->top--;
+	else s->valid[s->top]=0;
+}
+static void note_fog_enable(int on)
+{
+	if (!compiling_list || compiling_executes) { fog_valid=1; fog_value=on; }
+}
+static int matrix_mutator(const char *n)
+{
+	static const char *const names[]={
+		"_glLoadIdentity","_glLoadMatrixf","_glLoadMatrixd",
+		"_glLoadTransposeMatrixf","_glLoadTransposeMatrixd",
+		"_glLoadTransposeMatrixfARB","_glLoadTransposeMatrixdARB",
+		"_glMultMatrixf","_glMultMatrixd","_glMultTransposeMatrixf",
+		"_glMultTransposeMatrixd","_glMultTransposeMatrixfARB","_glMultTransposeMatrixdARB",
+		"_glTranslatef","_glTranslated","_glRotatef","_glRotated","_glScalef","_glScaled",
+		"_glFrustum","_glOrtho","_glPopMatrix",
+		"_gluPerspective","_gluLookAt","_gluOrtho2D","_gluPickMatrix"
+	};
+	for (unsigned i=0;i<sizeof names/sizeof names[0];i++) if (!strcmp(n,names[i])) return 1;
+	return 0;
+}
 static void flush(void)
 {
 	struct command *end=G2H(rec->write);
 	for(struct command *p=rec->commands;p<end;p++) {
 		float f[4]; memcpy(f,p->a,sizeof f);
 		switch(p->op) {
-		case 0: case 1: glVertex3fv(f); break;
-		case 2: case 3: glTexCoord2fv(f); break;
-		case 4: case 5: glMultiTexCoord2f(p->a[0],f[1],f[2]); break;
-		case 6: case 7: glColor4fv(f); break;
-		case 8: case 9: glColor3fv(f); break;
-		case 10: case 11: glNormal3fv(f); break;
-		case 12: case 13: glVertex2fv(f); break;
-		case 14: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
-		case 15: glColor4ubv((GLubyte *)p->a); break;
+		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); break;
+		case OP_TEXCOORD2F: case OP_TEXCOORD2FV: glTexCoord2fv(f); break;
+		case OP_MULTITEXCOORD2FARB: case OP_MULTITEXCOORD2F: glMultiTexCoord2f(p->a[0],f[1],f[2]); break;
+		case OP_COLOR4F: case OP_COLOR4FV: glColor4fv(f); break;
+		case OP_COLOR3F: case OP_COLOR3FV: glColor3fv(f); break;
+		case OP_NORMAL3F: case OP_NORMAL3FV: glNormal3fv(f); break;
+		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); break;
+		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
+		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
+		case OP_BEGIN: glBegin(p->a[0]); break;
+		case OP_END: glEnd(); break;
+		case OP_ENABLE: glEnable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); break;
+		case OP_DISABLE: glDisable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); break;
+		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); break;
+		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); break;
+		case OP_BIND_TEXTURE: glBindTexture(p->a[0],p->a[1]); break;
+		case OP_ACTIVE_TEXTURE_ARB: glActiveTextureARB(p->a[0]); break;
+		case OP_ACTIVE_TEXTURE: glActiveTexture(p->a[0]); break;
+		case OP_TEX_ENVF: glTexEnvf(p->a[0],p->a[1],fbits(p->a[2])); break;
+		case OP_TEX_ENVI: glTexEnvi(p->a[0],p->a[1],(GLint)p->a[2]); break;
+		case OP_MATRIX_MODE: glMatrixMode(p->a[0]); matrix_mode=p->a[0]; break;
+		case OP_LOAD_IDENTITY: glLoadIdentity(); mat_identity(); break;
+		case OP_PUSH_MATRIX: glPushMatrix(); mat_push(); break;
+		case OP_POP_MATRIX: glPopMatrix(); mat_pop(); break;
+		case OP_TRANSLATEF: {
+			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
+			glTranslatef(x,y,z); mat_translate(x,y,z); break;
+		}
+		case OP_ROTATEF: {
+			float a=fbits(p->a[0]),x=fbits(p->a[1]),y=fbits(p->a[2]),z=fbits(p->a[3]);
+			glRotatef(a,x,y,z); mat_rotate(a,x,y,z); break;
+		}
+		case OP_SCALEF: {
+			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
+			glScalef(x,y,z); mat_scale(x,y,z); break;
+		}
+		case OP_DEPTH_MASK: glDepthMask((GLboolean)(p->a[0]&0xff)); break;
+		case OP_COLOR_MASK: glColorMask(p->a[0]&0xff,p->a[1]&0xff,p->a[2]&0xff,p->a[3]&0xff); break;
+		case OP_ALPHA_FUNC: glAlphaFunc(p->a[0],fbits(p->a[1])); break;
+		case OP_BLEND_FUNC: glBlendFunc(p->a[0],p->a[1]); break;
+		case OP_DEPTH_FUNC: glDepthFunc(p->a[0]); break;
+		case OP_CULL_FACE: glCullFace(p->a[0]); break;
+		case OP_FRONT_FACE: glFrontFace(p->a[0]); break;
+		case OP_POLYGON_MODE: glPolygonMode(p->a[0],p->a[1]); break;
+		case OP_SHADE_MODEL: glShadeModel(p->a[0]); break;
+		case OP_HINT: glHint(p->a[0],p->a[1]); break;
+		case OP_LINE_WIDTH: glLineWidth(fbits(p->a[0])); break;
+		case OP_POINT_SIZE: glPointSize(fbits(p->a[0])); break;
+		case OP_POLYGON_OFFSET: glPolygonOffset(fbits(p->a[0]),fbits(p->a[1])); break;
+		case OP_TEX_PARAMETERI: glTexParameteri(p->a[0],p->a[1],(GLint)p->a[2]); break;
+		case OP_TEX_PARAMETERF: glTexParameterf(p->a[0],p->a[1],fbits(p->a[2])); break;
+		case OP_FOGF: glFogf(p->a[0],fbits(p->a[1])); break;
+		case OP_FOGI: glFogi(p->a[0],(GLint)p->a[1]); break;
 		}
 	}
-	rec->write=H2G(rec->commands);
+	rec->write=rec_base;
 }
 
-// Called before every ordinary host call, including fallback on queue overflow.
-// Recording is restricted to the main thread; other guest stacks fall back.
+// Called before every ordinary host call; also drains the queue when full.
+// Every hook below is a no-op unless MAC32_GL_BATCH=1: they run on every GL call.
+static int batch_on(void)
+{
+	static int on=-1;
+	if(on<0){const char *e=getenv("MAC32_GL_BATCH");on=e&&!strcmp(e,"1");}
+	return on;
+}
+
 void gl_batch_before(void)
 {
+	if(!batch_on())return;
+	if(!rec || !have_owner || !atomic_load(&rec->active))return;
+	if(rec->write==rec_base)return;
 	if(!pthread_main_np())return;
-	if(rec && have_owner && atomic_load(&rec->active)) {
-		CGLContextObj current=CGLGetCurrentContext();
-		if(current!=context)CGLSetCurrentContext(context);
-		flush();
-		if(current!=context)CGLSetCurrentContext(current);
-	}
+	CGLContextObj current=CGLGetCurrentContext();
+	if(current!=context)CGLSetCurrentContext(context);
+	flush();
+	if(current!=context)CGLSetCurrentContext(current);
 }
-void gl_batch_after(const struct hfn *h,const uint32_t *args)
+
+// Serve repeated fog/matrix queries without a round-trip into the GL engine.
+int gl_state_cache_query(const char *name,const uint32_t *args,uint32_t *out)
 {
-	if(!pthread_main_np() || !rec)return;
-	if(atomic_load(&rec->active) && context!=CGLGetCurrentContext())atomic_store(&rec->active,0);
-	if(!h->gl)return;
-	if(!strcmp(h->name,"_glNewList"))compiling_list=1;
-	if(!strcmp(h->name,"_glEndList"))compiling_list=0;
-	if(!strcmp(h->name,"_glBegin")) {
-		if(!have_owner) {
-			have_owner=1;
-			cpu_guest_stack_bounds(&rec->stack_lo,&rec->stack_hi);
+	if(!batch_on())return 0;
+	if(!pthread_main_np())return 0;
+	if(!strcmp(name,"_glIsEnabled") && args[0]==GL_FOG) {
+		CGLContextObj current=CGLGetCurrentContext();
+		if(current!=cache_context) { cache_context=current; fog_valid=0; mat_reset(); }
+		if(fog_valid) { *out=(uint32_t)fog_value; return 1; }
+	} else if(!strcmp(name,"_glGetFloatv") &&
+	          (args[0]==GL_MODELVIEW_MATRIX || args[0]==GL_PROJECTION_MATRIX)) {
+		CGLContextObj current=CGLGetCurrentContext();
+		if(current!=cache_context) { cache_context=current; fog_valid=0; mat_reset(); }
+		struct matstack *s=args[0]==GL_MODELVIEW_MATRIX?&mvstack:&pjstack;
+		if(s->valid[s->top]) {
+			memcpy(G2H(args[1]),s->m[s->top],16*sizeof(float));
+			return 1;
 		}
-		if(compiling_list || atomic_load(&rec->active) || args[0]>GL_POLYGON)return;
-		context=CGLGetCurrentContext();
-		if(context && rec->stack_lo && rec->stack_hi)atomic_store(&rec->active,1);
-	} else if(!strcmp(h->name,"_glEnd") && have_owner) {
+	}
+	return 0;
+}
+
+void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
+{
+	if(!batch_on())return;
+	if(!pthread_main_np())return;
+	const char *name=h->name;
+	if(h->gl) {
+		int isnew=!strcmp(name,"_glNewList"), isend=!strcmp(name,"_glEndList");
+		if(isnew) {
+			compiling_list=args[1]!=0;
+			compiling_executes=args[1]==GL_COMPILE_AND_EXECUTE;
+		}
+		int executes=!compiling_list || compiling_executes;
+		if(!strcmp(name,"_glIsEnabled")) {
+			if(args[0]==GL_FOG) { fog_valid=1; fog_value=(int)(result&0xff); }
+		} else if(!strcmp(name,"_glGetFloatv")) {
+			struct matstack *ms=args[0]==GL_MODELVIEW_MATRIX?&mvstack:
+			                    args[0]==GL_PROJECTION_MATRIX?&pjstack:NULL;
+			if(ms && ms->top>=0 && ms->top<MAT_DEPTH) {
+				memcpy(ms->m[ms->top],G2H(args[1]),16*sizeof(float));
+				ms->valid[ms->top]=1;
+			}
+		} else if(!strcmp(name,"_glEnable") || !strcmp(name,"_glDisable")) {
+			if(args[0]==GL_FOG && executes) note_fog_enable(!strcmp(name,"_glEnable"));
+		} else if(!strcmp(name,"_glMatrixMode")) {
+			if(executes) matrix_mode=args[0];
+		} else if(!strcmp(name,"_glLoadIdentity")) {
+			if(executes) mat_identity();
+		} else if(!strcmp(name,"_glLoadMatrixf")) {
+			if(executes) mat_load(G2H(args[0]));
+		} else if(!strcmp(name,"_glLoadMatrixd")) {
+			if(executes) { const double *d=G2H(args[0]); float v[16]; for(int i=0;i<16;i++)v[i]=(float)d[i]; mat_load(v); }
+		} else if(!strcmp(name,"_glMultMatrixf")) {
+			if(executes) mat_mul(G2H(args[0]));
+		} else if(!strcmp(name,"_glMultMatrixd")) {
+			if(executes) { const double *d=G2H(args[0]); float v[16]; for(int i=0;i<16;i++)v[i]=(float)d[i]; mat_mul(v); }
+		} else if(!strcmp(name,"_glTranslatef")) {
+			if(executes) mat_translate(fbits(args[0]),fbits(args[1]),fbits(args[2]));
+		} else if(!strcmp(name,"_glTranslated")) {
+			if(executes) mat_translate((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]));
+		} else if(!strcmp(name,"_glScalef")) {
+			if(executes) mat_scale(fbits(args[0]),fbits(args[1]),fbits(args[2]));
+		} else if(!strcmp(name,"_glScaled")) {
+			if(executes) mat_scale((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]));
+		} else if(!strcmp(name,"_glRotatef")) {
+			if(executes) mat_rotate(fbits(args[0]),fbits(args[1]),fbits(args[2]),fbits(args[3]));
+		} else if(!strcmp(name,"_glRotated")) {
+			if(executes) mat_rotate((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]),(float)dbits(args[6],args[7]));
+		} else if(!strcmp(name,"_glFrustum")) {
+			if(executes) mat_frustum(dbits(args[0],args[1]),dbits(args[2],args[3]),dbits(args[4],args[5]),dbits(args[6],args[7]),dbits(args[8],args[9]),dbits(args[10],args[11]));
+		} else if(!strcmp(name,"_glOrtho")) {
+			if(executes) mat_ortho(dbits(args[0],args[1]),dbits(args[2],args[3]),dbits(args[4],args[5]),dbits(args[6],args[7]),dbits(args[8],args[9]),dbits(args[10],args[11]));
+		} else if(!strcmp(name,"_glPushMatrix")) {
+			if(executes) mat_push();
+		} else if(!strcmp(name,"_glPopMatrix")) {
+			if(executes) mat_pop();
+		} else if(matrix_mutator(name)) {
+			if(executes) mat_invalidate_active();
+		} else if(!strcmp(name,"_glPopAttrib") || !strcmp(name,"_glCallList") || !strcmp(name,"_glCallLists")) {
+			if(executes) {
+				invalidate_fog();
+				if(strcmp(name,"_glPopAttrib")) {
+					memset(mvstack.valid,0,sizeof mvstack.valid);
+					memset(pjstack.valid,0,sizeof pjstack.valid);
+					matrix_mode=0;
+				}
+			}
+		}
+		if(isend) { compiling_list=0; compiling_executes=0; }
+	}
+	if(!rec)return;
+	if(!have_owner) {
+		g32 lo=0,hi=0; cpu_guest_stack_bounds(&lo,&hi);
+		if(lo<hi) { rec->stack_lo=lo; rec->stack_hi=hi; have_owner=1; }
+	}
+	if(compiling_list) {
+		if(atomic_exchange(&rec->active,0)) context=NULL;
+		return;
+	}
+	CGLContextObj current=CGLGetCurrentContext();
+	if(atomic_load(&rec->active) && current!=context) {
 		atomic_store(&rec->active,0);
 		context=NULL;
+	}
+	if(!atomic_load(&rec->active) && h->gl && current && have_owner && rec->stack_lo<rec->stack_hi) {
+		context=current;
+		atomic_store(&rec->active,1);
 	}
 }
 
@@ -90,11 +415,12 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	const char *enabled=getenv("MAC32_GL_BATCH");
 	if(!enabled || strcmp(enabled,"1"))return fallback;
 	unsigned op;
-	for(op=0;op<sizeof ops/sizeof ops[0];op++)if(!strcmp(name,ops[op].name))break;
-	if(op==sizeof ops/sizeof ops[0])return fallback;
+	for(op=0;op<NOPS;op++)if(!strcmp(name,ops[op].name))break;
+	if(op==NOPS)return fallback;
 	if(!rec) {
 		rec=G2H(low_pages(sizeof *rec,PROT_READ|PROT_WRITE));
-		rec->write=H2G(rec->commands);
+		rec_base=H2G(rec->commands);
+		rec->write=rec_base;
 	}
 	g32 code=low_pages(256,PROT_READ|PROT_WRITE|PROT_EXEC);
 	uint8_t *base=G2H(code),*p=base,*branches[4];
@@ -166,54 +492,59 @@ int gl_batch_test(struct image *img)
 	gcall(begin,1,0);vp[0]=vp[1]=0;
 	for(unsigned i=0;i<70000;i++)gcall(vertex,1,v);
 	gcall(end,0);gfree(v);
+	// Recorded commands, including glEnd, must reach the context before the
+	// test reads pixels or queries state directly on the host.
+	gcall(host_lookup("_glFinish"),0);
 	unsigned char pixels[16*16*4];glReadPixels(0,0,16,16,GL_RGBA,GL_UNSIGNED_BYTE,pixels);
 	for(unsigned y=0;y<16;y++)for(unsigned x=0;x<16;x++) {
 		unsigned char *p=pixels+4*(y*16+x);
 		// The point at the origin may cover one of these four center pixels.
 		if(x>=7 && x<=8 && y>=7 && y<=8)continue;
-		if(p[0]!=(x<8?255:0) || p[1]!=(x<8?0:255) || p[2]!=0)ok=0;
+		if(p[0]!=(x<8?255:0) || p[1]!=(x<8?0:255) || p[2]!=0) { if(ok)fprintf(stderr,"pixel %u,%u = %u,%u,%u\n",x,y,p[0],p[1],p[2]); ok=0; }
 	}
 	float normal[3];glGetFloatv(GL_CURRENT_NORMAL,normal);
-	if(normal[0]!=0 || normal[1]!=0 || normal[2]!=1 || glGetError()!=GL_NO_ERROR)ok=0;
+	if(normal[0]!=0 || normal[1]!=0 || normal[2]!=1 || glGetError()!=GL_NO_ERROR) { fprintf(stderr,"normal %f %f %f err %x\n",normal[0],normal[1],normal[2],glGetError()); ok=0; }
 	// Invalid boundaries must report the same errors after ordered replay.
 	gcall(end,0);
-	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION)ok=0;
+	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION) { fprintf(stderr,"err1\n"); ok=0; }
 	gcall(begin,1,GL_POINTS);gcall(begin,1,GL_POINTS);gcall(end,0);
-	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION)ok=0;
+	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION) { fprintf(stderr,"err2\n"); ok=0; }
 	// Compile-only lists must not update current attributes until executed.
 	GLuint list=glGenLists(1);
 	float before[4],after[4];glGetFloatv(GL_CURRENT_COLOR,before);
 	gcall(host_lookup("_glNewList"),2,list,GL_COMPILE);
 	gcall(color,4,0x3f800000,0,0x3f800000,0x3f800000);
 	gcall(host_lookup("_glEndList"),0);
-	if(gcall(host_lookup("_glGetError"),0)!=GL_NO_ERROR)ok=0;
+	if(gcall(host_lookup("_glGetError"),0)!=GL_NO_ERROR) { fprintf(stderr,"err3\n"); ok=0; }
 	glGetFloatv(GL_CURRENT_COLOR,after);
-	if(memcmp(before,after,sizeof before))ok=0;
+	if(memcmp(before,after,sizeof before)) { fprintf(stderr,"color changed %f %f %f %f -> %f %f %f %f\n",before[0],before[1],before[2],before[3],after[0],after[1],after[2],after[3]); ok=0; }
 	glDeleteLists(list,1);
 	GLint restored_buffer=0,restored_unit=0;void *restored_pointer=NULL;
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&restored_buffer);
 	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&restored_unit);glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&restored_pointer);
-	if(restored_buffer!=(GLint)saved_buffer || restored_unit!=GL_TEXTURE1 || restored_pointer!=(void *)32 || !glIsEnabled(GL_VERTEX_ARRAY) || !glIsEnabled(GL_COLOR_ARRAY) || !glIsEnabled(GL_TEXTURE_COORD_ARRAY))ok=0;
+	if(restored_buffer!=(GLint)saved_buffer || restored_unit!=GL_TEXTURE1 || restored_pointer!=(void *)32 || !glIsEnabled(GL_VERTEX_ARRAY) || !glIsEnabled(GL_COLOR_ARRAY) || !glIsEnabled(GL_TEXTURE_COORD_ARRAY)) { fprintf(stderr,"restore %d %d %p en %d %d %d\n",restored_buffer,restored_unit,restored_pointer,glIsEnabled(GL_VERTEX_ARRAY),glIsEnabled(GL_COLOR_ARRAY),glIsEnabled(GL_TEXTURE_COORD_ARRAY)); ok=0; }
 	glDeleteBuffers(1,&saved_buffer);
 	// Tracked fog must follow enables, attribute restoration, and display lists.
 	gcall(host_lookup("_glEnable"),1,GL_FOG);
-	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog1\n"); ok=0; }
 	gcall(host_lookup("_glPushAttrib"),1,GL_FOG_BIT|GL_ENABLE_BIT);
 	gcall(host_lookup("_glDisable"),1,GL_FOG);
-	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog2\n"); ok=0; }
 	gcall(host_lookup("_glPopAttrib"),0);
-	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog3\n"); ok=0; }
 	GLuint foglist=glGenLists(1);
 	gcall(host_lookup("_glNewList"),2,foglist,GL_COMPILE);
 	gcall(host_lookup("_glDisable"),1,GL_FOG);
 	gcall(host_lookup("_glEndList"),0);
-	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog4\n"); ok=0; }
 	gcall(host_lookup("_glCallList"),1,foglist);
-	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog5\n"); ok=0; }
 	glDeleteLists(foglist,1);
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
+	compiling_list=compiling_executes=0;
 	if(rec){atomic_store(&rec->active,0);rec->stack_lo=rec->stack_hi=0;have_owner=0;context=NULL;}
+	context=NULL;cache_context=NULL;fog_valid=0;mat_reset();
 	fprintf(stderr,"GL guest command ordering, vector snapshots and overflow: %s\n",ok?"ok":"WRONG");
 	return ok;
 }

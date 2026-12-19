@@ -11,15 +11,23 @@ import tempfile
 import time
 
 parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--no-fire', action='store_true', help='Diagnostic movement-only control with identical timing')
 parser.add_argument('--seconds', type=int, default=20)
 parser.add_argument('--width', type=int, default=1024)
 parser.add_argument('--height', type=int, default=768)
 parser.add_argument('--extra', nargs='*', default=[])
 parser.add_argument('--runs', type=int, default=1)
+parser.add_argument('--cvar', action='append', default=[], metavar='NAME=NUMBER', help='Temporary numeric cvar preserved through map config reloads')
 parser.add_argument('--fps-max', type=float, default=1000, help='High test cap; does not change the play profile')
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--engine', type=Path)
 args = parser.parse_args()
+test_cvars = {}
+for setting in args.cvar:
+    match = re.fullmatch(r'([A-Za-z_][A-Za-z0-9_]*)=(-?[0-9]+(?:\.[0-9]+)?)', setting)
+    if not match:
+        parser.error('--cvar requires NAME=NUMBER')
+    test_cvars[match[1]] = match[2]
 root = Path(__file__).resolve().parents[1]
 args.output.mkdir(parents=True, exist_ok=True)
 helper = Path(tempfile.gettempdir()) / 'mac32-benchmark-input'
@@ -33,7 +41,8 @@ for run in range(args.runs):
         env['MAC32_ENGINE'] = str(args.engine.resolve())
     userconfig = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/userconfig.cfg'
     original_userconfig = userconfig.read_bytes()
-    userconfig.write_bytes(original_userconfig + f'\nfps_override "1"\nfps_max "{args.fps_max}"\n'.encode())
+    overrides = ''.join(f'\n{name} "{value}"\n' for name, value in test_cvars.items()).encode()
+    userconfig.write_bytes(original_userconfig + overrides + f'\nfps_override "1"\nfps_max "{args.fps_max}"\n'.encode())
     process = None
     try:
         process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
@@ -50,20 +59,30 @@ for run in range(args.runs):
             time.sleep(.25)
         else:
             raise RuntimeError(f'Connection timed out; see {log}')
-        time.sleep(3)
-        subprocess.run([str(helper), str(process.pid), '36'], check=True)
-        time.sleep(1)
-        subprocess.run([str(helper), str(process.pid), '46', '18', '18'], check=True)
-        deadline = time.monotonic()+8
-        while time.monotonic()<deadline:
-            if 'joining the Terrorist force' in log.read_text(errors='replace'):
+        # The MOTD panel and team menu are not ready immediately after the
+        # network connection.  Wait for the panel, dismiss it with Return (its
+        # OK button), then choose Terrorist Force and a model.  Retry in case
+        # the first Return landed before the VGUI panel accepted input.
+        time.sleep(4)
+        joined = False
+        for attempt in range(4):
+            subprocess.run([str(helper), str(process.pid), '36'], check=True)
+            time.sleep(1)
+            subprocess.run([str(helper), str(process.pid), '46', '18', '18'], check=True)
+            deadline = time.monotonic()+4
+            while time.monotonic()<deadline:
+                if 'joining the Terrorist force' in log.read_text(errors='replace'):
+                    joined = True
+                    break
+                time.sleep(.1)
+            if joined:
                 break
-            time.sleep(.1)
-        else:
+            time.sleep(1)
+        if not joined:
             raise RuntimeError('Player did not join the Terrorist team; benchmark discarded')
         time.sleep(2)
         started = time.clock_gettime(time.CLOCK_MONOTONIC)
-        subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds)], check=True)
+        subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds), *(['--no-fire'] if args.no_fire else [])], check=True)
         ended = time.clock_gettime(time.CLOCK_MONOTONIC)
         time.sleep(2)
         samples = [(float(row[0]), float(row[1])) for row in csv.reader(frames.open()) if len(row)==2]
@@ -71,7 +90,7 @@ for run in range(args.runs):
         if len(intervals)<50:
             raise RuntimeError('Insufficient gameplay samples; benchmark discarded')
         total = sum(intervals)
-        result = dict(run=run+1, fps_max=args.fps_max, frames=len(intervals), fps=len(intervals)*1000/total,
+        result = dict(run=run+1, fps_max=args.fps_max, cvars=test_cvars, firing=not args.no_fire, frames=len(intervals), fps=len(intervals)*1000/total,
                       median_ms=intervals[len(intervals)//2], p99_ms=intervals[int((len(intervals)-1)*.99)],
                       max_ms=intervals[-1], over_10ms=sum(dt>10 for dt in intervals),
                       log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)

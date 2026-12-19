@@ -7,8 +7,9 @@ Install with `python3 tools/install-cs16-profile.py` while the game is closed.
 The installer backs up existing files. Server files are merged to preserve
 other settings; config.cfg and userconfig.cfg are replaced.
 
-Binds and sensitivity come from the gist. The profile keeps its 99.5 FPS cap
-and override, disables VSync, uses raw mouse input, raises rate to 100000,
+Binds and sensitivity come from the gist. The profile leaves FPS uncapped
+(`fps_max 1000` with `fps_override 1`) and disables VSync, uses raw mouse
+input, raises rate to 100000,
 and keeps the command and update rates at 101. Gamma is limited to 3 rather
 than the gist's 10. These are preferences and a frame cap, not a guarantee of
 100 FPS under emulation.
@@ -62,16 +63,17 @@ work. Set `MAC32_GL_MULTITHREAD=0` to disable it for comparison or troubleshooti
 Other games retain their existing driver behavior. This improves the measured
 live workload but does not guarantee a 100 FPS minimum.
 
-The live benchmark uses `fps_override 1` and `fps_max 1000` by default to expose
-rendering headroom; `--fps-max 99.5` reproduces the normal play cap. These are
-launch-time overrides. The normal profile remains at 99.5. The benchmark logs
-both active cvars and records the requested cap in its JSON output.
+The live benchmark uses the same uncapped ceiling (`fps_override 1` and
+`fps_max 1000`) by default to expose rendering headroom; `--fps-max 99.5`
+reproduces the old 100 FPS cap for comparison. These are launch-time overrides.
+The benchmark logs both active cvars and records the requested cap in its JSON
+output.
 
-Experimental rendering-call batching is available with `MAC32_GL_BATCH=1`.
+Rendering-call batching is on by default for CS 1.6 (`MAC32_GL_BATCH=0` turns it off; other games keep it off unless `MAC32_GL_BATCH=1`). In the live benchmark it raised the average from about 77 to about 95 FPS.
 It records common immediate-mode attributes/vertices in guest code on the main
 rendering thread, snapshots vector arguments, and flushes before other host
 calls. Secondary threads and display-list compilation use ordinary bridges.
-It is disabled by default while wider compatibility is evaluated.
+All GL bridge hooks are no-ops when batching is off, since they run on every GL call.
 `MAC32_GL_BATCH=1 MAC32_GL_BATCH_TEST=1 bin/mac32 selftest` checks framebuffer
 output, vector snapshots, ordered fallback, and queue overflow through guest
 stubs. This test needs a working macOS OpenGL context.

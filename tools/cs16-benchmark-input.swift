@@ -51,7 +51,9 @@ if arguments.count >= 4 && arguments[2] == "--stress", let seconds = Double(argu
         if tick % 24 == 0 { key(15, true); key(15, false) }
         let position = CGEvent(source: nil)?.location ?? .zero
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
-            CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position, mouseButton: .left)?.post(tap: .cghidEventTap)
+            if !arguments.contains("--no-fire") {
+                CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position, mouseButton: .left)?.post(tap: .cghidEventTap)
+            }
             usleep(75000)
         }
         tick += 1

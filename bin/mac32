@@ -128,6 +128,7 @@ cmd_run() {
 		esac
 		if [ "$(basename "$exe"):${mod:-valve}" = hl_osx:cstrike ]; then
 			export MAC32_GL_MULTITHREAD=${MAC32_GL_MULTITHREAD:-1}
+			export MAC32_GL_BATCH=${MAC32_GL_BATCH:-1}
 		fi
 		appid=${STEAM_APPID:-$appid}		# STEAM_APPID=<id> by hand
 		[ -n "$appid" ] && export SteamAppId=$appid SteamGameId=$appid

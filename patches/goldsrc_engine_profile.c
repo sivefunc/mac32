@@ -3,8 +3,18 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <time.h>
-struct stage { const char *name; uint32_t stack; g32 original; uint64_t count; double total; };
-static struct stage stages[]={{"_SV_Frame",0x2c},{"_SCR_UpdateScreen",0x6c},{"_S_Update",0x2c},{"_R_RenderView",0x3c},{"_R_RenderScene",0x1c},{"_R_DrawWorld",0xbdc},{"_R_DrawEntitiesOnList",0x1c},{"_R_DrawViewModel",0x8c},{"_R_PreDrawViewModel",0x0c},{"_R_GLStudioDrawPoints",0x9c},{"_DrawTextureChains",0x1c},{"_R_BlendLightmaps",0x6c},{"_R_DrawDecals",0x5c}};
+struct stage { const char *name; uint32_t stack; int args; g32 original; uint64_t count; double total; };
+static struct stage stages[]={
+ {"_SV_Frame",0x2c,0},{"_SCR_UpdateScreen",0x6c,0},{"_S_Update",0x2c,4},{"_R_RenderView",0x3c,0},{"_R_RenderScene",0x1c,0},
+ {"_R_DrawWorld",0xbdc,0},{"_R_DrawEntitiesOnList",0x1c,0},{"_R_DrawViewModel",0x8c,0},{"_R_PreDrawViewModel",0x0c,0},
+ {"_R_GLStudioDrawPoints",0x9c,0},{"_DrawTextureChains",0x1c,0},{"_R_BlendLightmaps",0x6c,0},{"_R_DrawDecals",0x5c,1},
+ {"_R_RecursiveWorldNode",0x3c,1},{"_R_DrawSequentialPoly",0x7c,1},{"_R_DrawBrushModel",0x7c,1},{"_R_DrawSkyBox",0x3c,0},
+ {"_R_RenderDlights",0x2c,0},{"_R_PolyBlend",0x6c,0},{"_R_DrawSpriteModel",0x9c,1},{"_R_DrawAliasModel",0x7c,1},
+ {"_R_DrawTEntitiesOnList",0x2c,1},
+ {"_R_StudioSetupSkin",0x14c,2},{"_R_StudioChrome",0x6c,3},{"_R_StudioRenderFinal",0x4c,0},
+ {"_R_StudioDrawPlayer",0xc3c,2},{"_R_StudioDynamicLight",0x1bc,2},
+ {"_R_StudioSetupBones",0xdc,0},{"_R_RenderBrushPoly",0x1c,1}
+};
 static double epoch;
 static g32 findvar, capname, overridename;
 static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
@@ -12,7 +22,7 @@ static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
 {
  struct stage *s=(struct stage *)fn->ctx;
  double start=now();
- r->rax=gcallv(s->original,strcmp(s->name,"_S_Update")==0?4:strcmp(s->name,"_R_DrawDecals")==0?1:0,args,NULL);
+ r->rax=gcallv(s->original,s->args,args,NULL);
  double end=now();s->total+=end-start;s->count++;
  if(!epoch)epoch=end;
  if(end-epoch<5)return;
@@ -41,7 +51,7 @@ static int apply(struct image *img)
   lengths[i]=stages[i].stack>127?12:9;
   if(lengths[i]==12){expected[6]=0x81;memcpy(expected+8,&stages[i].stack,4);}
   else expected[8]=(uint8_t)stages[i].stack;
-  if(!addresses[i]||memcmp(G2H(addresses[i]),expected,lengths[i]))return 0;
+  if(!addresses[i]||memcmp(G2H(addresses[i]),expected,lengths[i])){fprintf(stderr,"[engine-profile] patch check failed for %s at %x\n",stages[i].name,addresses[i]);return 0;}
  }
  for(unsigned i=0;i<NSTAGES;i++){
   g32 at=addresses[i],copy=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);

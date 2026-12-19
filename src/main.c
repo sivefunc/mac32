@@ -3,6 +3,7 @@
 //   mac32 [-v] [-t] [-L dir]... program [args...]
 //   mac32 [-v] -L dir --tier0-test dylib
 #include "mac32.h"
+#include <pthread/qos.h>
 #include "thunks.h"
 #include <string.h>
 #include <stdarg.h>
@@ -168,6 +169,8 @@ static void *churn_thread(void *fn) { gcall((g32)(uintptr_t)fn, 1, 1); return NU
 
 int main(int argc, char **argv)
 {
+	// Game threads need the performance cores; the default class lets them drift to efficiency cores.
+	if (!getenv("MAC32_NO_QOS")) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	int i = 1;
 	const char *t0 = NULL, *deps = NULL, *selftest = NULL;
 	for (; i < argc && argv[i][0] == '-'; i++) {

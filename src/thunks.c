@@ -334,14 +334,17 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	gl_batch_before();
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
-	switch (h->kind) {
+	uint32_t qres = 0;
+	int cached = h->gl && gl_state_cache_query(h->name, args, &qres);
+	if (cached) r->rax = qres;
+	if (!cached) switch (h->kind) {
 	case 'G': call_generic(h, args, r); break;
 	case 'R': ((rawfn)h->fn)(args, r); break;
 	case 'M': cur_idx = idx; call_missing(args, r); break;
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
-	gl_batch_after(h, args);
+	gl_batch_after(h, args, r->rax);
 	if (profile_calls) {
 		uint64_t after = profile_now();
 		profile_count[idx]++; profile_ns[idx] += after - before;
