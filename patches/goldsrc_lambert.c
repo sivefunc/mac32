@@ -98,6 +98,7 @@ static void draw(uint32_t *args,struct hres *r)
 static uint64_t mesh_calls,mesh_vertices;
 static uint64_t array_meshes,array_vertices;
 static int use_mesh_arrays;
+static int mesh_stats;
 enum { MESH_ARRAY_CAPACITY=32768 };
 struct mesh_vertex {
  GLfloat texcoord[2],color[4],position[3];
@@ -218,11 +219,15 @@ static void mesh(uint32_t *args,struct hres *r)
  g32 normals=*(g32 *)G2H(frame-0x54);
  int flip=*(int *)G2H(frame-0x5c),remaining=0;
  int limit=(int)*(uint8_t *)G2H(pic+0x1aca9b)<<11;
+ // These model/frame values are invariant across every command in this mesh.
+ // Resolve them once instead of repeating guest address translation per vertex.
+ float alpha=*(float *)G2H(*(g32 *)G2H(pic+0x1489ab));
+ g32 positions=*(g32 *)G2H(*(g32 *)G2H(pic+0x148a13));
+ int nlights=*(int *)G2H(numlights);
  int ranges=0,used=0;
  GLint previous=0;
  if(use_mesh_arrays && pthread_main_np()) {
-  int n=*(int *)G2H(numlights);
-  if(n>=0 && n<=3 && mesh_array_state()) {
+  if(nlights>=0 && nlights<=3 && mesh_array_state()) {
    ranges=mesh_array_ranges(commands,count,limit);
    if(ranges && !begin_mesh_arrays(&previous))ranges=0;
   }
@@ -242,14 +247,14 @@ static void mesh(uint32_t *args,struct hres *r)
     normal_ptr=frame-0x28;
    }
    g32 base=*(g32 *)G2H(pic+0x1aca97)+12*normal;
-   uint32_t values[]={pic+0x1aca9f+48*vertex,normal_ptr,base,frame-0x1c};
-   int n=*(int *)G2H(numlights);
-   if(n>=0 && n<=3)native_lambert(values,n);
-   else call_original(values,r);
+   if(nlights==0)memcpy(G2H(frame-0x1c),G2H(base),12);
+   else {
+    uint32_t values[]={pic+0x1aca9f+48*vertex,normal_ptr,base,frame-0x1c};
+    if(nlights>0 && nlights<=3)native_lambert(values,nlights);
+    else call_original(values,r);
+   }
    float *rgb=G2H(frame-0x1c);
-   float alpha=*(float *)G2H(*(g32 *)G2H(pic+0x1489ab));
    if(!ranges)glColor4f(rgb[0],rgb[1],rgb[2],alpha);
-   g32 positions=*(g32 *)G2H(*(g32 *)G2H(pic+0x148a13));
    float *v=G2H(positions+12*vertex);
    if(ranges) {
     vertices[used++]=(struct mesh_vertex){{s,t},{rgb[0],rgb[1],rgb[2],alpha},{v[0],v[1],v[2]}};
@@ -264,7 +269,7 @@ static void mesh(uint32_t *args,struct hres *r)
  if(ranges)end_mesh_arrays(previous,ranges,used);
  // esi and edi are the two loop-carried registers on exit.
  regs[1]=H2G(commands);regs[0]=remaining;
- if(!(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
+ if(mesh_stats && !(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
 }
 static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
 static struct hfn light_entry=R("mac32_cached_lambert",lambert),draw_entry=R("mac32_lambert_epoch",draw);
@@ -278,6 +283,8 @@ static int apply(struct image *img)
  const char *enabled=getenv("MAC32_LAMBERT_CACHE"),*mesh_enabled=getenv("MAC32_STUDIO_MESH");
  const char *arrays_enabled=getenv("MAC32_STUDIO_MESH_ARRAYS");
  use_mesh_arrays=arrays_enabled&&!strcmp(arrays_enabled,"1");
+ const char *stats_enabled=getenv("MAC32_STUDIO_MESH_STATS");
+ mesh_stats=stats_enabled&&!strcmp(stats_enabled,"1");
  int use_cache=enabled&&!strcmp(enabled,"1");
  int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
  if(!use_cache&&!use_mesh)return 0;
