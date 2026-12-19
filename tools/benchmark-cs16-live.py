@@ -65,10 +65,17 @@ for run in range(args.runs):
         # the first Return landed before the VGUI panel accepted input.
         time.sleep(4)
         joined = False
-        for attempt in range(4):
-            subprocess.run([str(helper), str(process.pid), '36'], check=True)
-            time.sleep(1)
-            subprocess.run([str(helper), str(process.pid), '46', '18', '18'], check=True)
+        for attempt in range(6):
+            # The helper exits when it cannot focus the window (a panel grab or
+            # a slow MOTD can win the race); re-activate and retry instead of
+            # failing the whole run.
+            try:
+                subprocess.run([str(helper), str(process.pid), '36'], check=True)
+                time.sleep(1)
+                subprocess.run([str(helper), str(process.pid), '46', '18', '18'], check=True)
+            except subprocess.CalledProcessError:
+                time.sleep(1)
+                continue
             deadline = time.monotonic()+4
             while time.monotonic()<deadline:
                 if 'joining the Terrorist force' in log.read_text(errors='replace'):
