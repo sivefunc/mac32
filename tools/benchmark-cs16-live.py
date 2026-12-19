@@ -40,6 +40,7 @@ for run in range(args.runs):
     # checks. The engine creates these files when the process starts.
     log.unlink(missing_ok=True)
     frames.unlink(missing_ok=True)
+    (args.output/'results.json').unlink(missing_ok=True)
     env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
     if args.engine:
         env['MAC32_ENGINE'] = str(args.engine.resolve())
@@ -95,19 +96,24 @@ for run in range(args.runs):
         started = time.clock_gettime(time.CLOCK_MONOTONIC)
         subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds), *(['--no-fire'] if args.no_fire else [])], check=True)
         ended = time.clock_gettime(time.CLOCK_MONOTONIC)
-        time.sleep(2)
-        try:
-            with frames.open(newline='') as stream:
-                samples = [(float(row[0]), float(row[1])) for row in csv.reader(stream)
-                           if len(row) == 2]
-        except (OSError, ValueError) as error:
-            raise RuntimeError(f'Could not read fresh frame CSV {frames}: {error}') from error
-        if not samples:
-            raise RuntimeError('Frame CSV contained no valid samples; benchmark discarded')
-        selected = [(stamp, dt) for stamp, dt in samples if started+.5 <= stamp <= ended-.1]
+        selected = []
+        deadline = time.monotonic()+8
+        while time.monotonic() < deadline:
+            try:
+                with frames.open(newline='') as stream:
+                    samples = [(float(row[0]), float(row[1])) for row in csv.reader(stream)
+                               if len(row) == 2]
+            except (OSError, ValueError):
+                samples = []
+            selected = [(stamp, dt) for stamp, dt in samples if started <= stamp <= ended]
+            before = [stamp for stamp, _ in samples if stamp <= started]
+            after = [stamp for stamp, _ in samples if stamp >= ended]
+            if before and after and started-before[-1] <= .1 and after[0]-ended <= .1:
+                break
+            time.sleep(.25)
         intervals = sorted(dt for stamp, dt in selected)
-        if len(intervals) < 50 or selected[-1][0] - selected[0][0] < (ended-started)*.70:
-            raise RuntimeError(f'Insufficient gameplay sample coverage ({len(intervals)} samples); benchmark discarded')
+        if len(intervals) < 2 or not before or not after or started-before[-1] > .1 or after[0]-ended > .1:
+            raise RuntimeError(f'Frame CSV did not bracket the complete action window ({len(intervals)} in-window samples); benchmark discarded')
         if any(dt <= 0 for dt in intervals):
             raise RuntimeError('Non-positive frame interval; benchmark discarded')
         total = sum(intervals)

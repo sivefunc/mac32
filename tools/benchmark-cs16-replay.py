@@ -29,6 +29,8 @@ if not recording.is_file():
 # GoldSrc playdemo accepts the demo basename from the game directory.
 if recording.parent.name != 'cstrike':
     parser.error('recording must be in the installed cstrike directory')
+if not re.fullmatch(r'[A-Za-z0-9_-]+', recording.stem):
+    parser.error('recording name must contain only letters, digits, underscores, and hyphens')
 log = (args.output/'replay.log').resolve()
 frames = (args.output/'replay.csv').resolve()
 results_path = args.output/'results.json'
@@ -39,23 +41,39 @@ if args.engine:
     env['MAC32_ENGINE'] = str(args.engine.resolve())
 cmd = [str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life', '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa',
        '+fps_override', '1', '+fps_max', str(args.fps_max), '+playdemo', recording.stem]
+installed_cstrike = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike'
+if recording.parent != installed_cstrike.resolve():
+    parser.error(f'recording must be installed directly in {installed_cstrike}')
 process = subprocess.Popen(cmd, env=env, cwd=recording.parent)
 try:
     # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
     deadline = time.monotonic()+60
     play_re = re.compile(r'(playing demo|demo playback|playing.*\.dem)', re.I)
+    map_re = re.compile(r'(loading map|map .* loaded|worldspawn|loading .*\.bsp)', re.I)
+    error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.I)
+    playback_seen = False
+    map_seen = False
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f'Game exited before demo playback; see {log}')
-        if log.exists() and play_re.search(log.read_text(errors='replace')):
+        log_text = log.read_text(errors='replace') if log.exists() else ''
+        if error_re.search(log_text):
+            raise RuntimeError(f'Demo playback reported an error or ended early; see {log}')
+        playback_seen |= bool(play_re.search(log_text))
+        map_seen |= bool(map_re.search(log_text))
+        if playback_seen and map_seen:
             break
         time.sleep(.2)
     else:
         raise RuntimeError(f'Demo playback was not confirmed in log: {log}')
     time.sleep(args.offset)
-    started = time.monotonic()
+    started = time.clock_gettime(time.CLOCK_MONOTONIC)
     time.sleep(args.seconds)
-    ended = time.monotonic()
+    ended = time.clock_gettime(time.CLOCK_MONOTONIC)
+    if process.poll() is not None:
+        raise RuntimeError(f'Game exited during measurement; see {log}')
+    if log.exists() and error_re.search(log.read_text(errors='replace')):
+        raise RuntimeError(f'Demo playback ended or reported an error during measurement; see {log}')
     # Frame CSV may be buffered by the engine; wait for its timestamp range to flush.
     samples = []
     deadline = time.monotonic()+8
@@ -66,12 +84,14 @@ try:
             samples = [(float(r[0]), float(r[1])) for r in rows if len(r) == 2]
         except (OSError, ValueError):
             samples = []
-        selected = [(stamp, dt) for stamp, dt in samples if started+.5 <= stamp <= ended-.1]
-        if selected and selected[-1][0] >= ended-.2:
+        selected = [(stamp, dt) for stamp, dt in samples if started <= stamp <= ended]
+        before = [stamp for stamp, _ in samples if stamp <= started]
+        after = [stamp for stamp, _ in samples if stamp >= ended]
+        if before and after and started-before[-1] <= .1 and after[0]-ended <= .1:
             break
         time.sleep(.25)
-    if len(selected) < 50 or selected[-1][0]-selected[0][0] < (ended-started)*.70:
-        raise RuntimeError(f'Insufficient fresh frame coverage ({len(selected)} samples); benchmark discarded')
+    if len(selected) < 2 or not before or not after or started-before[-1] > .1 or after[0]-ended > .1:
+        raise RuntimeError(f'Frame CSV did not bracket the complete measurement window ({len(selected)} samples); benchmark discarded')
     intervals = sorted(dt for _, dt in selected)
     if any(dt <= 0 for dt in intervals):
         raise RuntimeError('Non-positive frame interval; benchmark discarded')
