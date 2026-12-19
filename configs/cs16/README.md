@@ -56,3 +56,8 @@ when comparing frame delivery.
 GoldSrc engine build: server simulation, screen update, audio, render scene,
 world, entities, and first-person weapon passes. Nested stages overlap; do not
 sum them. Profiling adds overhead, so compare FPS with profiling disabled.
+
+CS 1.6 launches enable the macOS threaded OpenGL driver to reduce render-thread
+work. Set `MAC32_GL_MULTITHREAD=0` to disable it for comparison or troubleshooting.
+Other games retain their existing driver behavior. This improves the measured
+live workload but does not guarantee a 100 FPS minimum.

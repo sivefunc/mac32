@@ -126,6 +126,9 @@ cmd_run() {
 		hl_osx:dod) appid=30 ;; hl_osx:dmc) appid=40 ;; hl_osx:gearbox) appid=50 ;;
 		hl_osx:ricochet) appid=60 ;; hl_osx:bshift) appid=130 ;; hl_osx:czero) appid=80 ;;
 		esac
+		if [ "$(basename "$exe"):${mod:-valve}" = hl_osx:cstrike ]; then
+			export MAC32_GL_MULTITHREAD=${MAC32_GL_MULTITHREAD:-1}
+		fi
 		appid=${STEAM_APPID:-$appid}		# STEAM_APPID=<id> by hand
 		[ -n "$appid" ] && export SteamAppId=$appid SteamGameId=$appid
 		pgrep -x steam_osx >/dev/null || echo "mac32: Steam is not running; the game will refuse to start" >&2

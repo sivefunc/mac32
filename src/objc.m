@@ -552,6 +552,15 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
 		gl_last_context = CGLGetCurrentContext();
+		const char *multithread = getenv("MAC32_GL_MULTITHREAD");
+		if (gl_last_context && multithread && !strcmp(multithread, "1")) {
+			GLint enabled = 0;
+			if (CGLIsEnabled(gl_last_context, kCGLCEMPEngine, &enabled) == kCGLNoError && !enabled) {
+				CGLError error = CGLEnable(gl_last_context, kCGLCEMPEngine);
+				if (error != kCGLNoError)
+					fprintf(stderr, "mac32: cannot enable threaded OpenGL: %s\n", CGLErrorString(error));
+			}
+		}
 		return;
 	}
 	// +[ProgramApp sharedApplication] after mac32 made a plain NSApp (see
