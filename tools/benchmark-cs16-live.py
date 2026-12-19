@@ -16,6 +16,7 @@ parser.add_argument('--width', type=int, default=1024)
 parser.add_argument('--height', type=int, default=768)
 parser.add_argument('--extra', nargs='*', default=[])
 parser.add_argument('--runs', type=int, default=1)
+parser.add_argument('--fps-max', type=float, default=1000, help='High test cap; does not change the play profile')
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--engine', type=Path)
 args = parser.parse_args()
@@ -32,7 +33,9 @@ for run in range(args.runs):
         env['MAC32_ENGINE'] = str(args.engine.resolve())
     process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
         '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
-        '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2', *args.extra], env=env)
+        '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2',
+        '+fps_override', '1', '+fps_max', str(args.fps_max), *args.extra,
+        '+fps_max', '+fps_override'], env=env)
     try:
         deadline = time.monotonic()+40
         while time.monotonic()<deadline:
@@ -64,7 +67,7 @@ for run in range(args.runs):
         if len(intervals)<50:
             raise RuntimeError('Insufficient gameplay samples; benchmark discarded')
         total = sum(intervals)
-        result = dict(run=run+1, frames=len(intervals), fps=len(intervals)*1000/total,
+        result = dict(run=run+1, fps_max=args.fps_max, frames=len(intervals), fps=len(intervals)*1000/total,
                       median_ms=intervals[len(intervals)//2], p99_ms=intervals[int((len(intervals)-1)*.99)],
                       max_ms=intervals[-1], over_10ms=sum(dt>10 for dt in intervals),
                       log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)

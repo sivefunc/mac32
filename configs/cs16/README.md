@@ -61,3 +61,8 @@ CS 1.6 launches enable the macOS threaded OpenGL driver to reduce render-thread
 work. Set `MAC32_GL_MULTITHREAD=0` to disable it for comparison or troubleshooting.
 Other games retain their existing driver behavior. This improves the measured
 live workload but does not guarantee a 100 FPS minimum.
+
+The live benchmark uses `fps_override 1` and `fps_max 1000` by default to expose
+rendering headroom; `--fps-max 99.5` reproduces the normal play cap. These are
+launch-time overrides. The normal profile remains at 99.5. The benchmark logs
+both active cvars and records the requested cap in its JSON output.
