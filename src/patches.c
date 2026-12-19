@@ -7,13 +7,14 @@
 #include <CommonCrypto/CommonDigest.h>
 
 // ---- the list: one entry per file in patches/ ----------------------------------
-extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_frametimes, patch_goldsrc_engine_profile, patch_goldsrc_lambert;
+extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_frametimes, patch_goldsrc_engine_profile, patch_goldsrc_lambert, patch_goldsrc_client_profile;
 extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
 static const struct guest_patch *const all[] = {
 	&patch_source2024_vguimatsurface,
 	&patch_css2024_launcher,
 	&patch_goldsrc_gameui,
 	&patch_goldsrc_client,
+	&patch_goldsrc_client_profile,
 	&patch_goldsrc_video,
 	&patch_goldsrc_frametimes,
 	// lambert before the stage profiler: the studio-mesh patch validates the
