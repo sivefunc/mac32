@@ -195,6 +195,22 @@ int gl_batch_test(struct image *img)
 	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&restored_unit);glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&restored_pointer);
 	if(restored_buffer!=(GLint)saved_buffer || restored_unit!=GL_TEXTURE1 || restored_pointer!=(void *)32 || !glIsEnabled(GL_VERTEX_ARRAY) || !glIsEnabled(GL_COLOR_ARRAY) || !glIsEnabled(GL_TEXTURE_COORD_ARRAY))ok=0;
 	glDeleteBuffers(1,&saved_buffer);
+	// Tracked fog must follow enables, attribute restoration, and display lists.
+	gcall(host_lookup("_glEnable"),1,GL_FOG);
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	gcall(host_lookup("_glPushAttrib"),1,GL_FOG_BIT|GL_ENABLE_BIT);
+	gcall(host_lookup("_glDisable"),1,GL_FOG);
+	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	gcall(host_lookup("_glPopAttrib"),0);
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	GLuint foglist=glGenLists(1);
+	gcall(host_lookup("_glNewList"),2,foglist,GL_COMPILE);
+	gcall(host_lookup("_glDisable"),1,GL_FOG);
+	gcall(host_lookup("_glEndList"),0);
+	if(!gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	gcall(host_lookup("_glCallList"),1,foglist);
+	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG))ok=0;
+	glDeleteLists(foglist,1);
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	if(rec){atomic_store(&rec->active,0);rec->stack_lo=rec->stack_hi=0;have_owner=0;context=NULL;}
