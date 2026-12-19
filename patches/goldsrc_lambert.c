@@ -449,7 +449,7 @@ static void verify_strength_loop(uint32_t *args,struct hres *r)
 static struct hfn strength_entry=R("mac32_native_studio_light_strength",strength_loop);
 static struct hfn verify_strength_entry=R("mac32_verify_studio_light_strength",verify_strength_loop);
 
-static void strength_branch(g32 at,uint8_t opcode,g32 target)
+static void studio_branch(g32 at,uint8_t opcode,g32 target)
 {
  uint8_t *p=G2H(at);
  int32_t rel=target-(at+5);
@@ -496,27 +496,250 @@ static int install_strength_loop(g32 render,g32 strength,int verify)
  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
  g32 reference=wrapper+0x100;
  memcpy(G2H(reference),loop,sizeof loop);
- strength_branch(reference+0x15,0xe8,strength);
- strength_branch(reference+sizeof loop,0xe9,verify ? wrapper : resume);
+ studio_branch(reference+0x15,0xe8,strength);
+ studio_branch(reference+sizeof loop,0xe9,verify ? wrapper : resume);
 
  uint8_t *p=G2H(wrapper);
  const uint8_t push_regs[]={0x60,0x54};
  const uint8_t pop_args[]={0x83,0xc4,0x04};
  memcpy(p,push_regs,sizeof push_regs);
- strength_branch(wrapper+2,0xe8,hfn_stub(verify ? &verify_strength_entry : &strength_entry));
+ studio_branch(wrapper+2,0xe8,hfn_stub(verify ? &verify_strength_entry : &strength_entry));
  memcpy(p+7,pop_args,sizeof pop_args);
  if(verify) {
   p[10]=0x61;
-  strength_branch(wrapper+11,0xe9,resume);
+  studio_branch(wrapper+11,0xe9,resume);
  } else {
   const uint8_t check_result[]={0x85,0xc0,0x74,0x06,0x61};
   memcpy(p+10,check_result,sizeof check_result);
-  strength_branch(wrapper+15,0xe9,resume);
+  studio_branch(wrapper+15,0xe9,resume);
   p[20]=0x61;
-  strength_branch(wrapper+21,0xe9,reference);
+  studio_branch(wrapper+21,0xe9,reference);
  }
- strength_branch(at,0xe9,verify ? reference : wrapper);
+ studio_branch(at,0xe9,verify ? reference : wrapper);
  fprintf(stderr,"[studio-light-strength] %s enabled\n",verify ? "shadow verification" : "native loop");
+ return 1;
+}
+
+enum { STUDIO_NORMAL_CAPACITY=2048, STUDIO_NORMAL_WARMUP=16 };
+enum normal_local {
+ NORMAL_INTENSITY, NORMAL_DESTINATION, NORMAL_VECTOR, NORMAL_BONE,
+ NORMAL_FLAGS, NORMAL_MESH_COUNT_PTR, NORMAL_CHROME, NORMAL_MESH_INDEX,
+ NORMAL_RENDER_CVAR, NORMAL_RENDER_THRESHOLD, NORMAL_LOCAL_COUNT
+};
+struct normal_handoff {
+ uint32_t registers[8],locals[NORMAL_LOCAL_COUNT],arguments[4];
+};
+static const unsigned normal_locals[NORMAL_LOCAL_COUNT]={
+ [NORMAL_INTENSITY]=0x2c,[NORMAL_DESTINATION]=0x4c,[NORMAL_VECTOR]=0x50,[NORMAL_BONE]=0x54,
+ [NORMAL_FLAGS]=0x58,[NORMAL_MESH_COUNT_PTR]=0x5c,[NORMAL_CHROME]=0x60,[NORMAL_MESH_INDEX]=0x74,
+ [NORMAL_RENDER_CVAR]=0x78,[NORMAL_RENDER_THRESHOLD]=0x7c,
+};
+static struct normal_handoff normal_expected;
+static float normal_rgb[STUDIO_NORMAL_CAPACITY][3];
+static g32 normal_output,normal_frame,normal_pending;
+static unsigned normal_count;
+static int normal_verify,normal_disabled;
+static uint64_t normal_checks,normal_applied,normal_fallbacks;
+
+static int studio_light_value(const float *normal,const float *light,int flags,int ambient,
+                              float shade,float lambert,const int *gamma,float *result)
+{
+ long double illumination=ambient;
+ if(flags&1) {
+  illumination=(float)(illumination+(long double)shade*0.8);
+ } else {
+  long double dot=(long double)normal[0]*light[0]+(long double)normal[1]*light[1];
+  dot+=(long double)normal[2]*light[2];
+  if(!isfinite(dot))return 0;
+  if(dot>1)dot=1;
+  if(lambert<1) {
+   long double portion=((long double)lambert-dot)/(1+(long double)lambert);
+   if(portion>0)illumination+=portion*shade;
+  } else {
+   illumination+=shade;
+   float portion=(float)((dot+((long double)lambert-1))/lambert);
+   if(portion>0)illumination-=(long double)portion*shade;
+  }
+  if(illumination<0)illumination=0;
+ }
+ if(!isfinite(illumination) || illumination<0)return 0;
+ int index=illumination<255 ? (int)(illumination*4) : 1020;
+ *result=(float)((long double)gamma[index]*0x1.0040100401004p-10);
+ return 1;
+}
+
+static void studio_normal_loop(uint32_t *args,struct hres *r)
+{
+ uint32_t *regs=G2H(args[0]);
+ g32 pic=regs[4],frame=regs[2],studio=regs[7];
+ uint16_t cw;
+ __asm__ volatile("fnstcw %0" : "=m"(cw));
+ r->rax=0;
+ if(!pthread_main_np() || normal_disabled)return;
+ int meshes=*(int *)G2H(studio+0x48),count=*(int *)G2H(studio+0x5c);
+ if(meshes<=0 || meshes>STUDIO_NORMAL_CAPACITY || count<0 || count>STUDIO_NORMAL_CAPACITY ||
+    (cw&0x0f3f)!=0x033f || !strength_rounding_supported())goto fallback;
+
+ g32 output=*(g32 *)G2H(pic+0x1aca97),render_cvar=*(g32 *)G2H(pic+0x1489b7);
+ g32 entity=*(g32 *)G2H(*(g32 *)G2H(frame-0x6c));
+ int constant_color=*(int *)G2H(entity+0x2f8)==5;
+ float threshold=*(float *)G2H(pic+0x12cfe7);
+ int mask=*(float *)G2H(render_cvar+12)>=threshold ? ~3 : ~0;
+ const int *mesh=G2H(*(g32 *)G2H(frame-0x70));
+ const int16_t *skin=G2H(*(g32 *)G2H(frame-0x68));
+ g32 textures=*(g32 *)G2H(frame-0x64),bones=*(g32 *)G2H(frame-0x54);
+ g32 normals=*(g32 *)G2H(frame-0x50);
+ int entity_flags=*(int *)G2H(pic+0x1a077f);
+ unsigned capacity=(unsigned)*(uint8_t *)G2H(pic+0x1aca9b)<<11;
+ g32 light_pic=pic-0x52d7;
+ int ambient=*(const int *)G2H(*(g32 *)G2H(light_pic+0x14dcee));
+ float shade=*(const float *)G2H(*(g32 *)G2H(light_pic+0x14dd06));
+ float lambert=*(const float *)G2H(*(g32 *)G2H(light_pic+0x14dcb2));
+ const float *light_vectors=G2H(*(g32 *)G2H(light_pic+0x14dcf6));
+ const int *gamma=G2H(*(g32 *)G2H(light_pic+0x14dc26));
+ const float *color=G2H(*(g32 *)G2H(pic+0x148a23));
+ float blend=*(const float *)G2H(*(g32 *)G2H(pic+0x1489ab));
+ if(!isfinite(shade) || !isfinite(lambert) || lambert==-1 ||
+    !isfinite(blend) || !isfinite(color[0]) || !isfinite(color[1]) || !isfinite(color[2]))goto fallback;
+
+ struct normal_handoff *end=&normal_expected;
+ memcpy(end->registers,regs,sizeof end->registers);
+ for(unsigned i=0;i<NORMAL_LOCAL_COUNT;i++)
+  end->locals[i]=*(uint32_t *)G2H(frame-normal_locals[i]);
+ memcpy(end->arguments,G2H(regs[3]),sizeof end->arguments);
+ memcpy(&end->locals[NORMAL_RENDER_THRESHOLD],&threshold,4);
+ end->locals[NORMAL_RENDER_CVAR]=render_cvar;
+ unsigned written=0;
+ for(int m=0;m<meshes;m++,mesh+=5) {
+  int flags=(entity_flags|*(int *)G2H(textures+80*skin[mesh[2]]+0x40))&mask;
+  int n=mesh[3];
+  g32 normal_limit=H2G(mesh+3);
+  end->locals[NORMAL_DESTINATION]=20*m;
+  end->locals[NORMAL_FLAGS]=flags;
+  end->locals[NORMAL_MESH_COUNT_PTR]=normal_limit;
+  end->registers[0]=normal_limit;
+  if(n<=0)continue;
+  if((flags&2) || written+(unsigned)n>(unsigned)count || written+(unsigned)n>capacity)goto fallback;
+  end->registers[0]=n;
+  if(constant_color) {
+   end->locals[NORMAL_FLAGS]=0;
+   for(int i=0;i<n;i++,written++) {
+    normal_rgb[written][0]=blend;
+    normal_rgb[written][1]=blend;
+    normal_rgb[written][2]=blend;
+   }
+   continue;
+  }
+  end->locals[NORMAL_CHROME]=0;
+  unsigned bone=0;
+  float value=0;
+  for(int i=0;i<n;i++,written++,bones++,normals+=12) {
+   bone=*(const uint8_t *)G2H(bones);
+   if(bone>=STUDIO_LIGHT_BONES ||
+      !studio_light_value(G2H(normals),light_vectors+3*bone,flags,ambient,shade,lambert,gamma,&value))goto fallback;
+   for(int c=0;c<3;c++)normal_rgb[written][c]=value*color[c];
+  }
+  memcpy(&end->locals[NORMAL_INTENSITY],&value,4);
+  end->locals[NORMAL_DESTINATION]=output+12*(written-1);
+  end->arguments[0]=frame-0x2c;
+  end->arguments[1]=bone;
+  end->arguments[2]=flags;
+  end->arguments[3]=normals-12;
+ }
+ end->locals[NORMAL_VECTOR]=normals;
+ end->locals[NORMAL_BONE]=bones;
+ end->locals[NORMAL_MESH_INDEX]=meshes-1;
+ end->registers[5]=normals;
+ end->registers[6]=meshes;
+ end->registers[1]=output+12*written;
+ if(normal_verify || normal_checks<STUDIO_NORMAL_WARMUP) {
+  normal_output=output;
+  normal_count=written;
+  normal_frame=frame;
+  *(uint32_t *)G2H(normal_pending)=1;
+  return;
+ }
+
+ memcpy(G2H(output),normal_rgb,12*written);
+ memcpy(G2H(regs[3]),end->arguments,sizeof end->arguments);
+ for(unsigned i=0;i<NORMAL_LOCAL_COUNT;i++)
+  memcpy(G2H(frame-normal_locals[i]),&end->locals[i],4);
+ memcpy(regs,end->registers,sizeof end->registers);
+ if(++normal_applied==1 || !(normal_applied%4096))
+  fprintf(stderr,"[studio-normals] native draws=%llu fallback draws=%llu\n",
+          (unsigned long long)normal_applied,(unsigned long long)normal_fallbacks);
+ r->rax=1;
+ return;
+
+fallback:
+ normal_fallbacks++;
+ if(normal_fallbacks==1 || !(normal_fallbacks%4096))
+  fprintf(stderr,"[studio-normals] fallback draws=%llu\n",(unsigned long long)normal_fallbacks);
+}
+
+static void verify_studio_normals(uint32_t *args,struct hres *r)
+{
+ const uint32_t *regs=G2H(args[0]);
+ if(!pthread_main_np() || regs[2]!=normal_frame)return;
+ *(uint32_t *)G2H(normal_pending)=0;
+ const struct normal_handoff *end=&normal_expected;
+ int colors=memcmp(G2H(normal_output),normal_rgb,12*normal_count)!=0;
+ unsigned registers=0;
+ for(unsigned i=0;i<8;i++)if(regs[i]!=end->registers[i])registers|=1u<<i;
+ unsigned locals=0;
+ for(unsigned i=0;i<NORMAL_LOCAL_COUNT;i++)
+  if(*(uint32_t *)G2H(normal_frame-normal_locals[i])!=end->locals[i])locals|=1u<<i;
+ int arguments=memcmp(G2H(regs[3]),end->arguments,sizeof end->arguments)!=0;
+ if(colors || registers || locals || arguments)normal_disabled=1;
+ normal_checks++;
+ if(normal_disabled || normal_checks==1 || normal_checks==STUDIO_NORMAL_WARMUP || !(normal_checks%4096))
+  fprintf(stderr,"[studio-normals] verified draws=%llu RGB mismatch=%d register mismatch=0x%x local mismatch=0x%x argument mismatch=%d%s\n",
+          (unsigned long long)normal_checks,colors,registers,locals,arguments,normal_disabled ? " (guest fallback enabled)" : "");
+ (void)r;
+}
+
+static struct hfn normal_entry=R("mac32_native_studio_normals",studio_normal_loop);
+static struct hfn normal_verify_entry=R("mac32_verify_studio_normals",verify_studio_normals);
+
+static int install_normal_loop(g32 render,g32 lighting,int verify)
+{
+ const uint8_t begin[]={0x8b,0xb3,0x97,0xca,0x1a,0x00};
+ const uint8_t end[]={0x8b,0x83,0x6f,0x89,0x14,0x00};
+ const uint8_t lighting_entry[]={0x57,0x56,0x83,0xec,0x18,0xe8,0,0,0,0,0x59};
+ g32 at=render+0x2e9,resume=render+0x513;
+ if(!lighting || lighting!=render-0x52d0 || memcmp(G2H(lighting),lighting_entry,sizeof lighting_entry) ||
+    memcmp(G2H(at),begin,sizeof begin) || memcmp(G2H(resume),end,sizeof end))return 0;
+
+ g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
+ g32 verify_wrapper=wrapper+0x40,continue_draw=verify_wrapper+20;
+ normal_pending=wrapper+0x80;
+ normal_verify=verify;
+ *(uint32_t *)G2H(normal_pending)=0;
+
+ const uint8_t push_regs[]={0x60,0x54};
+ const uint8_t restore_regs[]={0x83,0xc4,0x04,0x61};
+ const uint8_t select_native[]={0x83,0xc4,0x04,0x85,0xc0,0x74,0x06,0x61};
+ uint8_t *p=G2H(wrapper);
+ memcpy(p,push_regs,sizeof push_regs);
+ studio_branch(wrapper+2,0xe8,hfn_stub(&normal_entry));
+ memcpy(p+7,select_native,sizeof select_native);
+ studio_branch(wrapper+15,0xe9,continue_draw);
+ p[20]=0x61;
+ memcpy(p+21,begin,sizeof begin);
+ studio_branch(wrapper+27,0xe9,at+sizeof begin);
+
+ p=G2H(verify_wrapper);
+ p[0]=0x83;p[1]=0x3d;
+ memcpy(p+2,&normal_pending,4);
+ p[6]=0;p[7]=0x74;p[8]=11;
+ memcpy(p+9,push_regs,sizeof push_regs);
+ studio_branch(verify_wrapper+11,0xe8,hfn_stub(&normal_verify_entry));
+ memcpy(p+16,restore_regs,sizeof restore_regs);
+ memcpy(G2H(continue_draw),end,sizeof end);
+ studio_branch(continue_draw+sizeof end,0xe9,resume+sizeof end);
+ studio_branch(resume,0xe9,verify_wrapper);
+ studio_branch(at,0xe9,wrapper);
+ fprintf(stderr,"[studio-normals] %s enabled\n",verify ? "shadow verification" : "native lighting with shadow warmup");
  return 1;
 }
 
@@ -544,13 +767,18 @@ static int apply(struct image *img)
  const char *strength_verify=getenv("MAC32_STUDIO_LIGHT_STRENGTH_VERIFY");
  int verify_strength_mode=strength_verify&&!strcmp(strength_verify,"1");
  int use_strength=verify_strength_mode || (strength_enabled&&!strcmp(strength_enabled,"1"));
- if(!use_cache&&!use_mesh&&!use_transform&&!use_strength)return 0;
+ const char *normal_enabled=getenv("MAC32_STUDIO_NORMALS");
+ const char *normal_verify_enabled=getenv("MAC32_STUDIO_NORMALS_VERIFY");
+ int verify_normal_mode=normal_verify_enabled&&!strcmp(normal_verify_enabled,"1");
+ int use_normals=verify_normal_mode || (normal_enabled&&!strcmp(normal_enabled,"1"));
+ if(!use_cache&&!use_mesh&&!use_transform&&!use_strength&&!use_normals)return 0;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};
  const uint8_t b[]={0x55,0x89,0xe5,0x53,0x57,0x56,0x81,0xec,0x9c,0,0,0};
  if(memcmp(G2H(light),a,sizeof a)||memcmp(G2H(render),b,sizeof b))return 0;
  if(use_strength && !install_strength_loop(render,macho_local_sym(img,"_R_LightStrength"),verify_strength_mode))return 0;
+ if(use_normals && !install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),verify_normal_mode))return 0;
  if(!use_cache&&!use_mesh&&!use_transform)return 1;
  numlights=light+12+0x187c64;
  radii=macho_local_sym(img,"_locallightR2");colors=radii+12;
@@ -611,5 +839,5 @@ static int apply(struct image *img)
 }
 const struct guest_patch patch_goldsrc_lambert={
  .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
- .game="GoldSrc",.what="optional Lambert cache/native studio mesh, vertex transform and light strength",.apply=apply,
+ .game="GoldSrc",.what="optional Lambert cache/native studio mesh, vertex transform, light strength and normal lighting",.apply=apply,
 };
