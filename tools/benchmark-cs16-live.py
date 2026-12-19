@@ -1,0 +1,80 @@
+#!/usr/bin/env python3
+"""Measure live CS 1.6 movement and firing, with no demo playback."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tempfile
+import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--seconds', type=int, default=20)
+parser.add_argument('--width', type=int, default=1024)
+parser.add_argument('--height', type=int, default=768)
+parser.add_argument('--extra', nargs='*', default=[])
+parser.add_argument('--runs', type=int, default=1)
+parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--engine', type=Path)
+args = parser.parse_args()
+root = Path(__file__).resolve().parents[1]
+args.output.mkdir(parents=True, exist_ok=True)
+helper = Path(tempfile.gettempdir()) / 'mac32-benchmark-input'
+subprocess.run(['swiftc', '-O', str(root/'tools/cs16-benchmark-input.swift'), '-o', str(helper)], check=True)
+results = []
+for run in range(args.runs):
+    log = (args.output/f'run-{run+1}.log').resolve()
+    frames = (args.output/f'run-{run+1}.csv').resolve()
+    env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
+    if args.engine:
+        env['MAC32_ENGINE'] = str(args.engine.resolve())
+    process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
+        '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
+        '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2', *args.extra], env=env)
+    try:
+        deadline = time.monotonic()+40
+        while time.monotonic()<deadline:
+            if process.poll() is not None:
+                raise RuntimeError(f'Game exited; see {log}')
+            if log.exists() and re.search(r'\x01[^\n]* connected', log.read_text(errors='replace')):
+                break
+            time.sleep(.25)
+        else:
+            raise RuntimeError(f'Connection timed out; see {log}')
+        time.sleep(3)
+        subprocess.run([str(helper), str(process.pid), '36'], check=True)
+        time.sleep(1)
+        subprocess.run([str(helper), str(process.pid), '46', '18', '18'], check=True)
+        deadline = time.monotonic()+8
+        while time.monotonic()<deadline:
+            if 'joining the Terrorist force' in log.read_text(errors='replace'):
+                break
+            time.sleep(.1)
+        else:
+            raise RuntimeError('Player did not join the Terrorist team; benchmark discarded')
+        time.sleep(2)
+        started = time.clock_gettime(time.CLOCK_MONOTONIC)
+        subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds)], check=True)
+        ended = time.clock_gettime(time.CLOCK_MONOTONIC)
+        time.sleep(2)
+        samples = [(float(row[0]), float(row[1])) for row in csv.reader(frames.open()) if len(row)==2]
+        intervals = sorted(dt for stamp,dt in samples if started+.5<=stamp<=ended-.1)
+        if len(intervals)<50:
+            raise RuntimeError('Insufficient gameplay samples; benchmark discarded')
+        total = sum(intervals)
+        result = dict(run=run+1, frames=len(intervals), fps=len(intervals)*1000/total,
+                      median_ms=intervals[len(intervals)//2], p99_ms=intervals[int((len(intervals)-1)*.99)],
+                      max_ms=intervals[-1], over_10ms=sum(dt>10 for dt in intervals),
+                      log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
+        results.append(result)
+        print(json.dumps(result), flush=True)
+        (args.output/'results.json').write_text(json.dumps(results,indent=2)+'\n')
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill(); process.wait()

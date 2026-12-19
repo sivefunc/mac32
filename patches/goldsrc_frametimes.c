@@ -6,12 +6,24 @@
 static g32 original;
 static double last, started, frames[4096];
 static unsigned count;
+static FILE *csv;
+static int csv_checked;
+static unsigned csv_count;
 static int compare(const void *a,const void *b) { double x=*(const double *)a,y=*(const double *)b; return (x>y)-(x<y); }
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec/1e9; }
 static void swap(uint32_t *args,struct hres *r)
 {
  r->rax=gcall(original,1,A(0));
  double t=now();
+ if(!csv_checked){
+  csv_checked=1;
+  const char *path=getenv("MAC32_FRAMECSV");
+  if(path)csv=fopen(path,"w");
+ }
+ if(csv && last){
+  fprintf(csv,"%.9f,%.9f\n",t,(t-last)*1000);
+  if(!(++csv_count%120))fflush(csv);
+ }
  if(last && count<4096)frames[count++]=(t-last)*1000;
  last=t;
  if(!started)started=t;

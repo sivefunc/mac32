@@ -23,3 +23,31 @@ Do not use -stretchaspect if you want pillarboxing.
 
 For frame-delivery measurements, launch with MAC32_FRAMESTATS=1. The log
 reports five-second FPS and frame-time percentiles. Ignore loading intervals.
+
+## Live performance benchmark
+
+Close other game instances, then run:
+
+```
+python3 tools/benchmark-cs16-live.py --output /tmp/cs16-live --seconds 20
+```
+
+This launches a local insecure server in fullscreen at 1024x768, focuses the
+window, waits for connection, presses Enter, M, 1, 1, and verifies that the
+player joined Terrorists. It then alternates W/S, uses wheel-down for jump,
+reloads, and taps mouse1. It does not use timedemo or demo playback. Keep the
+game focused throughout; the input helper aborts if focus is lost.
+
+The input sequence assumes the profile's W/S movement, R reload, mouse1 fire,
+and wheel-down jump bindings. CSV timestamps use CLOCK_MONOTONIC, matching
+the host's frame logger. Loading and menu samples are excluded. Results and
+per-frame CSV files are written to the output directory. Frame percentiles
+measure delivery intervals, including CPU, GPU and scheduling waits; they are
+not GPU-only timings. Visual inspection is still needed to verify that the
+player has spawned and the input events are effective.
+
+Use `--engine /absolute/path/to/another/Mac32.app/Contents/MacOS/mac32` for a
+comparison build, and `--width 800 --height 600` for a resolution comparison.
+`MAC32_PROFILE_CALLS=1` additionally reports inclusive time and counts for the
+busiest host-call bridges. Profiling adds overhead and should be disabled
+when comparing frame delivery.

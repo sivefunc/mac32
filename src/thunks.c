@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <pthread.h>
 #include <os/lock.h>
+#include <time.h>
 
 uint64_t host_invoke(void *fn, const uint64_t ints[6], const double fps[8],
 		     const uint64_t *stk, long nstk, double *xmm0_out);
@@ -301,9 +302,34 @@ static void gl_adopt_context(const char *name)
 	CGLSetCurrentContext(gl_last_context);
 }
 
+static int profile_calls;
+static __thread uint64_t profile_count[MAX_HFN], profile_ns[MAX_HFN], profile_start;
+static uint64_t profile_now(void)
+{
+ struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
+ return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
+}
+static void profile_report(uint64_t now)
+{
+ if (!profile_start) profile_start = now;
+ if (now - profile_start < 5000000000ULL) return;
+ for (int rank = 0; rank < 12; rank++) {
+  unsigned best = 0;
+  for (unsigned j = 1; j < nhfn; j++) if (profile_ns[j] > profile_ns[best]) best = j;
+  if (!profile_ns[best]) break;
+  fprintf(stderr, "[host-profile] %s: %llu calls, %.2f ms inclusive\n", table[best]->name,
+          (unsigned long long)profile_count[best], profile_ns[best] / 1e6);
+  profile_ns[best] = 0;
+ }
+ memset(profile_count, 0, sizeof profile_count);
+ memset(profile_ns, 0, sizeof profile_ns);
+ profile_start = now;
+}
+
 void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 {
 	struct hfn *h = table[idx];
+	uint64_t before = profile_calls ? profile_now() : 0;
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
@@ -314,10 +340,16 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
+	if (profile_calls) {
+		uint64_t after = profile_now();
+		profile_count[idx]++; profile_ns[idx] += after - before;
+		if (!(ring_n & 4095)) profile_report(after);
+	}
 }
 
 void thunks_init(void)
 {
+	profile_calls = getenv("MAC32_PROFILE_CALLS") != NULL;
 	thunks_libc_init();
 	thunks_pthread_init();
 	thunks_cxx_init();
