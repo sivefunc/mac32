@@ -30,7 +30,7 @@ enum {
 	OP_MULTITEXCOORD2FARB, OP_MULTITEXCOORD2F,
 	OP_COLOR4F, OP_COLOR4FV, OP_COLOR3F, OP_COLOR3FV,
 	OP_NORMAL3F, OP_NORMAL3FV, OP_VERTEX2F, OP_VERTEX2FV,
-	OP_COLOR4UB, OP_COLOR4UBV,
+	OP_COLOR4UB, OP_COLOR4UBV, OP_COLOR3UBV,
 	OP_BEGIN, OP_END, OP_ENABLE, OP_DISABLE, OP_ENABLE_CLIENT_STATE, OP_DISABLE_CLIENT_STATE,
 	OP_BIND_TEXTURE, OP_ACTIVE_TEXTURE_ARB, OP_ACTIVE_TEXTURE, OP_TEX_ENVF, OP_TEX_ENVI,
 	OP_MATRIX_MODE, OP_LOAD_IDENTITY, OP_PUSH_MATRIX, OP_POP_MATRIX,
@@ -40,7 +40,7 @@ enum {
 	OP_SHADE_MODEL, OP_HINT, OP_LINE_WIDTH, OP_POINT_SIZE, OP_POLYGON_OFFSET,
 	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI, NOPS
 };
-struct operation { const char *name; uint8_t words, vector; };
+struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
 	[OP_VERTEX3F]={"_glVertex3f",3}, [OP_VERTEX3FV]={"_glVertex3fv",3,1},
 	[OP_TEXCOORD2F]={"_glTexCoord2f",2}, [OP_TEXCOORD2FV]={"_glTexCoord2fv",2,1},
@@ -50,6 +50,7 @@ static const struct operation ops[NOPS] = {
 	[OP_NORMAL3F]={"_glNormal3f",3}, [OP_NORMAL3FV]={"_glNormal3fv",3,1},
 	[OP_VERTEX2F]={"_glVertex2f",2}, [OP_VERTEX2FV]={"_glVertex2fv",2,1},
 	[OP_COLOR4UB]={"_glColor4ub",4}, [OP_COLOR4UBV]={"_glColor4ubv",1,1},
+	[OP_COLOR3UBV]={"_glColor3ubv",0,1,3},
 	[OP_BEGIN]={"_glBegin",1}, [OP_END]={"_glEnd",0},
 	[OP_ENABLE]={"_glEnable",1}, [OP_DISABLE]={"_glDisable",1},
 	[OP_ENABLE_CLIENT_STATE]={"_glEnableClientState",1}, [OP_DISABLE_CLIENT_STATE]={"_glDisableClientState",1},
@@ -296,6 +297,7 @@ static void flush(void)
 		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); break;
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
+		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
 		case OP_BEGIN: glBegin(p->a[0]); break;
 		case OP_END: glEnd(); break;
 		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
@@ -539,11 +541,20 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	BYTE(0x3d);IMM(H2G(rec->commands+CAPACITY));
 	BRANCH(3,0x83);
 	BYTE(0xc7);BYTE(0x00);IMM(op);                // mov [eax],op
+	if(ops[op].bytes) {
+		BYTE(0x8b);BYTE(0x54);BYTE(0x24);BYTE(4); // mov edx,[esp+4]
+		BYTE(0xc7);BYTE(0x40);BYTE(4);IMM(0); // zero the packed color word
+		for(unsigned i=0;i<ops[op].bytes;i++) {
+			BYTE(0x0f);BYTE(0xb6);BYTE(0x4a);BYTE(i); // movzx ecx,byte [edx+i]
+			BYTE(0x88);BYTE(0x48);BYTE(4+i); // mov [eax+4+i],cl
+		}
+	} else {
 	if(ops[op].vector) { BYTE(0x8b);BYTE(0x54);BYTE(0x24);BYTE(4); }
 	for(unsigned i=0;i<ops[op].words;i++) {
 		if(ops[op].vector) { BYTE(0x8b);BYTE(0x4a);BYTE(i*4); } // mov ecx,[edx+i*4]
 		else { BYTE(0x8b);BYTE(0x4c);BYTE(0x24);BYTE(4+i*4); }
 		BYTE(0x89);BYTE(0x48);BYTE(4+i*4);        // mov [eax+4+i*4],ecx
+	}
 	}
 	BYTE(0x83);BYTE(0xc0);BYTE(sizeof(struct command));
 	BYTE(0xa3);IMM(H2G(&rec->write));BYTE(0xc3);
@@ -641,6 +652,17 @@ int gl_batch_test(struct image *img)
 	gcall(host_lookup("_glCallList"),1,foglist);
 	if(gcall(host_lookup("_glIsEnabled"),1,GL_FOG)) { fprintf(stderr,"fog5\n"); ok=0; }
 	glDeleteLists(foglist,1);
+	g32 rgb=gcalloc(3,1); GLubyte *rgb_data=G2H(rgb);
+	rgb_data[0]=17;rgb_data[1]=129;rgb_data[2]=250;
+	gcall(host_lookup("_glColor3ubv"),1,rgb);
+	gcall(host_lookup("_glFinish"),0);
+	float current_color[4];glGetFloatv(GL_CURRENT_COLOR,current_color);
+	if(fabsf(current_color[0]-17.0f/255.0f)>1e-6f ||
+	   fabsf(current_color[1]-129.0f/255.0f)>1e-6f ||
+	   fabsf(current_color[2]-250.0f/255.0f)>1e-6f || current_color[3]!=1.0f) {
+		fprintf(stderr,"color3ubv %f %f %f %f\n",current_color[0],current_color[1],current_color[2],current_color[3]);ok=0;
+	}
+	gfree(rgb);
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
