@@ -30,7 +30,7 @@ static struct stage stages[]={
  {"_ClientDLL_DrawNormalTriangles",0x0,0,.pat=p_client_triangles,.patlen=sizeof p_client_triangles},
  {"_SCR_DrawCenterString",0x8c,0},{"_SCR_DrawPause",0x0c,0},{"_SCR_DrawDownloadText",0xcc,0},
  {"_SCR_DrawFPS",0x0,0,.pat=p_scr_fps,.patlen=sizeof p_scr_fps},
- {"_R_DrawWorld",0xbdc,0},{"_R_DrawEntitiesOnList",0x1c,0},{"_R_DrawViewModel",0x8c,0},{"_R_PreDrawViewModel",0x0c,0},
+ {"_R_DrawWorld",0xbdc,0},{"_R_DrawEntitiesOnList",0x1c,0},{"_R_DrawViewModel",0x8c,0},{"_R_PreDrawViewModel",0x0c,0},{"_R_DrawParticles",0x16c,0},
  {"_R_GLStudioDrawPoints",0x9c,0},{"_DrawTextureChains",0x1c,0},{"_R_BlendLightmaps",0x6c,0},{"_R_DrawDecals",0x5c,1},
  {"_R_RecursiveWorldNode",0x3c,1},{"_R_DrawSequentialPoly",0x7c,1},{"_R_DrawBrushModel",0x7c,1},{"_R_DrawSkyBox",0x3c,0},
  {"_R_RenderDlights",0x2c,0},{"_R_PolyBlend",0x6c,0},{"_R_DrawSpriteModel",0x9c,1},{"_R_DrawAliasModel",0x7c,1},
