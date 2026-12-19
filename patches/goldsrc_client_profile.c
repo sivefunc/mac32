@@ -5,6 +5,8 @@
 #include <time.h>
 struct stage { const char *name; uint32_t stack, nargs; g32 original; unsigned count; double total; };
 static struct stage stages[]={
+ {"__ZN24CGameStudioModelRenderer20SetupClientAnimationEP14entity_state_s",0x3c,2},
+ {"__ZN20CStudioModelRenderer16StudioMergeBonesEP7model_s",0x7c,2},
  {"__ZN24CGameStudioModelRenderer16StudioSetupBonesEv",0xac,1},
  {"__ZN24CGameStudioModelRenderer16StudioDrawPlayerEiP14entity_state_s",0x1c,3},
  {"__ZN24CGameStudioModelRenderer17_StudioDrawPlayerEiP14entity_state_s",0xc3c,3},
