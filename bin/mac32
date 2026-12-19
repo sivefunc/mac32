@@ -132,6 +132,8 @@ cmd_run() {
 			# Native studio vertex submission + lighting for the viewmodel and
 			# player models; MAC32_STUDIO_MESH=0 falls back to the engine loop.
 			export MAC32_STUDIO_MESH=${MAC32_STUDIO_MESH:-1}
+			# Native 3x4 studio vertex transform; MAC32_STUDIO_TRANSFORM=0 falls back to x87.
+			export MAC32_STUDIO_TRANSFORM=${MAC32_STUDIO_TRANSFORM:-1}
 			export MAC32_LAMBERT_NATIVE=${MAC32_LAMBERT_NATIVE:-1}
 			# x87 code is ~20 ns per instruction under Rosetta: run the client's bone math natively
 			export MAC32_CLIENT_MATH=${MAC32_CLIENT_MATH:-1}
