@@ -75,3 +75,8 @@ It is disabled by default while wider compatibility is evaluated.
 `MAC32_GL_BATCH=1 MAC32_GL_BATCH_TEST=1 bin/mac32 selftest` checks framebuffer
 output, vector snapshots, ordered fallback, and queue overflow through guest
 stubs. This test needs a working macOS OpenGL context.
+
+The benchmark temporarily appends the test cap to `userconfig.cfg`, because
+GoldSrc can reload it after startup commands have printed their values. The
+original bytes are restored after each run, including failed launches. Engine
+stage profiling also reads the live cvar values every reporting interval.

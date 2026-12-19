@@ -31,12 +31,16 @@ for run in range(args.runs):
     env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
     if args.engine:
         env['MAC32_ENGINE'] = str(args.engine.resolve())
-    process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
-        '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
-        '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2',
-        '+fps_override', '1', '+fps_max', str(args.fps_max), *args.extra,
-        '+fps_max', '+fps_override'], env=env)
+    userconfig = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/userconfig.cfg'
+    original_userconfig = userconfig.read_bytes()
+    userconfig.write_bytes(original_userconfig + f'\nfps_override "1"\nfps_max "{args.fps_max}"\n'.encode())
+    process = None
     try:
+        process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
+            '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
+            '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2',
+            '+fps_override', '1', '+fps_max', str(args.fps_max), *args.extra,
+            '+fps_max', '+fps_override'], env=env)
         deadline = time.monotonic()+40
         while time.monotonic()<deadline:
             if process.poll() is not None:
@@ -75,9 +79,10 @@ for run in range(args.runs):
         print(json.dumps(result), flush=True)
         (args.output/'results.json').write_text(json.dumps(results,indent=2)+'\n')
     finally:
-        if process.poll() is None:
+        if process is not None and process.poll() is None:
             process.terminate()
             try:
                 process.wait(timeout=10)
             except subprocess.TimeoutExpired:
                 process.kill(); process.wait()
+        userconfig.write_bytes(original_userconfig)

@@ -6,6 +6,7 @@
 struct stage { const char *name; uint32_t stack; g32 original; uint64_t count; double total; };
 static struct stage stages[]={{"_SV_Frame",0x2c},{"_SCR_UpdateScreen",0x6c},{"_S_Update",0x2c},{"_R_RenderView",0x3c},{"_R_RenderScene",0x1c},{"_R_DrawWorld",0xbdc},{"_R_DrawEntitiesOnList",0x1c},{"_R_DrawViewModel",0x8c},{"_R_PreDrawViewModel",0x0c}};
 static double epoch;
+static g32 findvar, capname, overridename;
 static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
 static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
 {
@@ -15,6 +16,10 @@ static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
  double end=now();s->total+=end-start;s->count++;
  if(!epoch)epoch=end;
  if(end-epoch<5)return;
+ if(findvar) {
+  g32 cap=(g32)gcall(findvar,1,capname), override=(g32)gcall(findvar,1,overridename);
+  fprintf(stderr,"[engine-profile] active fps_max=%.1f fps_override=%.1f\n",cap?*(float *)G2H(cap+12):-1,override?*(float *)G2H(override+12):-1);
+ }
  for(unsigned i=0;i<sizeof stages/sizeof stages[0];i++){
   struct stage *p=&stages[i];
   fprintf(stderr,"[engine-profile] %s: %llu calls, %.2f ms inclusive, %.3f ms/call\n",p->name,(unsigned long long)p->count,p->total*1000,p->count?p->total*1000/p->count:0);
@@ -27,6 +32,7 @@ static struct hfn entries[NSTAGES];
 static int apply(struct image *img)
 {
  if(!getenv("MAC32_PROFILE_ENGINE"))return 0;
+ findvar=macho_local_sym(img,"_Cvar_FindVar");capname=gstrdup("fps_max");overridename=gstrdup("fps_override");
  g32 addresses[NSTAGES];
  unsigned lengths[NSTAGES];
  for(unsigned i=0;i<NSTAGES;i++){
