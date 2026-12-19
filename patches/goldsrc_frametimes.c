@@ -13,8 +13,15 @@ static int compare(const void *a,const void *b) { double x=*(const double *)a,y=
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,&t); return t.tv_sec+t.tv_nsec/1e9; }
 static void swap(uint32_t *args,struct hres *r)
 {
+ double pre=now();
  r->rax=gcall(original,1,A(0));
  double t=now();
+ // A long present means the GL thread is behind: the wait lands here (inside
+ // SCR_UpdateScreen) and shows up as SCR self time, not as a render stage.
+ if(getenv("MAC32_SWAPSTATS")){
+  double ms=(t-pre)*1000;
+  if(ms>3)fprintf(stderr,"[swap-slow] %.6f swap %.2f ms\n",t,ms);
+ }
  if(!csv_checked){
   csv_checked=1;
   const char *path=getenv("MAC32_FRAMECSV");

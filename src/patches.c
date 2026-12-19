@@ -16,8 +16,11 @@ static const struct guest_patch *const all[] = {
 	&patch_goldsrc_client,
 	&patch_goldsrc_video,
 	&patch_goldsrc_frametimes,
-	&patch_goldsrc_engine_profile,
+	// lambert before the stage profiler: the studio-mesh patch validates the
+	// _R_GLStudioDrawPoints prologue, so it must run before the profiler
+	// replaces that entry with its measuring trampoline.
 	&patch_goldsrc_lambert,
+	&patch_goldsrc_engine_profile,
 };
 
 int patch_jump(struct image *img, const char *fn, struct hfn *h)
