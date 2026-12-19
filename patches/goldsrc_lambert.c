@@ -322,9 +322,10 @@ static void verify_transform(uint32_t *args,struct hres *r)
   }
   src+=3;dst+=3;
  }
+ uint64_t previous=transform_verified;
  transform_verified+=count;transform_mismatches+=bad;
  if(maximum>transform_max_error)transform_max_error=maximum;
- if(transform_verified<=(uint64_t)count || !(transform_verified%(1u<<20)))
+ if(previous==0 || (previous>>20)!=(transform_verified>>20))
   fprintf(stderr,"[studio-transform] verify vertices=%llu mismatches=%llu max_abs_error=%.9g\n",(unsigned long long)transform_verified,(unsigned long long)transform_mismatches,transform_max_error);
  (void)r;
 }
@@ -399,6 +400,7 @@ static int apply(struct image *img)
   } else {
    g32 stub=hfn_stub(&transform_entry);p[0]=0x60;p[1]=0x54;p[2]=0xe8;rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
    const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
+   fprintf(stderr,"[studio-transform] native transform enabled\n");
   }
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
  }
