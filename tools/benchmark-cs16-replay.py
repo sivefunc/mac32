@@ -48,8 +48,8 @@ process = subprocess.Popen(cmd, env=env, cwd=recording.parent)
 try:
     # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
     deadline = time.monotonic()+60
-    play_re = re.compile(r'(playing demo|demo playback|playing.*\.dem)', re.I)
-    map_re = re.compile(r'(loading map|map .* loaded|worldspawn|loading .*\.bsp)', re.I)
+    play_re = re.compile(rf'Playing demo from {re.escape(recording.name)}\.', re.I)
+    map_re = re.compile(r'Server\s+#\s*\d+', re.I)
     error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.I)
     playback_seen = False
     map_seen = False
