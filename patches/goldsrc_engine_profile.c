@@ -23,6 +23,7 @@ static const uint8_t p_clear[]={0x55,0x89,0xe5,0x56,0x83,0xec,0x14};
 static const uint8_t p_client_triangles[]={0x55,0x89,0xe5,0x56,0x50};
 static const uint8_t p_scr_fps[]={0x55,0x89,0xe5,0x56,0x83,0xec,0x34};
 static const uint8_t p_extra_update[]={0x55,0x89,0xe5,0x56,0x50};
+static const uint8_t p_vgui_paint[]={0x55,0x89,0xe5,0x83,0xec,0x08};
 static struct stage stages[]={
  {"_SV_Frame",0x2c,0},{"_SCR_UpdateScreen",0x6c,0},{"_S_Update",0x2c,4},{"_R_RenderView",0x3c,0},{"_R_RenderScene",0x1c,0},
  {"_R_SetFrustum",0x4c,0},{"_R_SetupFrame",0x4c,0},{"_R_SetupGL",0xcc,0},{"_R_MarkLeaves",0x101c,0},
@@ -30,6 +31,8 @@ static struct stage stages[]={
  {"_ClientDLL_DrawNormalTriangles",0x0,0,.pat=p_client_triangles,.patlen=sizeof p_client_triangles},
  {"_SCR_DrawCenterString",0x8c,0},{"_SCR_DrawPause",0x0c,0},{"_SCR_DrawDownloadText",0xcc,0},
  {"_SCR_DrawFPS",0x0,0,.pat=p_scr_fps,.patlen=sizeof p_scr_fps},
+ {"_VGui_Paint",0x0,0,.pat=p_vgui_paint,.patlen=sizeof p_vgui_paint},
+ {"_Sbar_Draw",0x8c,0},{"_GL_EndRendering",0xbc,0},{"_SCR_NetGraph",0x16c,0},
  {"_R_DrawWorld",0xbdc,0},{"_R_DrawEntitiesOnList",0x1c,0},{"_R_DrawViewModel",0x8c,0},{"_R_PreDrawViewModel",0x0c,0},{"_R_DrawParticles",0x16c,0},
  {"_R_GLStudioDrawPoints",0x9c,0},{"_DrawTextureChains",0x1c,0},{"_R_BlendLightmaps",0x6c,0},{"_R_DrawDecals",0x5c,1},
  {"_R_RecursiveWorldNode",0x3c,1},{"_R_DrawSequentialPoly",0x7c,1},{"_R_DrawBrushModel",0x7c,1},{"_R_DrawSkyBox",0x3c,0},
