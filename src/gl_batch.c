@@ -6,9 +6,12 @@
 #include <OpenGL/glext.h>
 #include <pthread.h>
 #include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
 #include <sys/mman.h>
 #include <stdatomic.h>
+#include <time.h>
 
 enum { CAPACITY = 65536 };
 struct command { uint32_t op, a[4]; };
@@ -212,10 +215,76 @@ static int matrix_mutator(const char *n)
 	for (unsigned i=0;i<sizeof names/sizeof names[0];i++) if (!strcmp(n,names[i])) return 1;
 	return 0;
 }
+
+// Redundant-state filter for replayed commands. The replay is the only writer of
+// this state while recording is active; any other GL call that reaches the host
+// bridge resets it (see gl_batch_after), as do context switches.
+enum { FILT_CAPS=24, FILT_UNITS=8 };
+static struct {
+	GLenum cap_id[FILT_CAPS]; int8_t cap_val[FILT_CAPS]; int ncaps;
+	int8_t tex2d[FILT_UNITS]; GLuint bound[FILT_UNITS]; int8_t bound_ok[FILT_UNITS];
+	int8_t env_ok[FILT_UNITS]; GLint env_mode[FILT_UNITS];
+	GLenum unit; int8_t unit_ok;
+	int8_t depthmask; GLenum depthfunc, cullface, shade; GLenum blend_s, blend_d, alpha_f; uint32_t alpha_ref;
+	int8_t depthfunc_ok, cullface_ok, shade_ok, blend_ok, alpha_ok;
+	CGLContextObj ctx;
+} filt;
+static uint64_t filt_skipped, filt_issued;
+static void filt_dump(void){fprintf(stderr,"[gl-batch] state calls issued=%llu skipped=%llu\n",(unsigned long long)filt_issued,(unsigned long long)filt_skipped);}
+static void filt_reset(void) { CGLContextObj c=filt.ctx; memset(&filt,0,sizeof filt); filt.ctx=c; for(int i=0;i<FILT_UNITS;i++){filt.tex2d[i]=-1;filt.depthmask=-1;} }
+static int filt_unit(void) { return filt.unit_ok && filt.unit>=GL_TEXTURE0 && filt.unit<GL_TEXTURE0+FILT_UNITS ? (int)(filt.unit-GL_TEXTURE0) : -1; }
+// Returns 1 when the call must be issued. Per-unit state is tracked only once the active unit is known.
+static int filt_enable(GLenum cap,int on)
+{
+	int8_t *slot=NULL;
+	if(cap==GL_TEXTURE_2D) {
+		int u=filt_unit(); if(u<0) return 1;
+		slot=&filt.tex2d[u];
+	} else {
+		for(int i=0;i<filt.ncaps;i++) if(filt.cap_id[i]==cap) { slot=&filt.cap_val[i]; break; }
+		if(!slot) {
+			if(filt.ncaps>=FILT_CAPS) return 1;
+			filt.cap_id[filt.ncaps]=cap; filt.cap_val[filt.ncaps]=-1; slot=&filt.cap_val[filt.ncaps++];
+		}
+	}
+	if(*slot==on) return 0;
+	*slot=on; return 1;
+}
+static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
+static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
+static double bstats_epoch;
+static const char *bstats_trig_name[32];
+static uint64_t bstats_trig_count[32];
+static int bstats_ntrig;
+static double bstats_now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
+static void bstats_trigger(const char *name)
+{
+	if(!name)name="?";
+	for(int i=0;i<bstats_ntrig;i++)if(bstats_trig_name[i]==name||!strcmp(bstats_trig_name[i],name)){bstats_trig_count[i]++;return;}
+	if(bstats_ntrig<32){bstats_trig_name[bstats_ntrig]=name;bstats_trig_count[bstats_ntrig++]=1;}
+}
+static void bstats_report(double now)
+{
+	if(!bstats_epoch){bstats_epoch=now;return;}
+	double dt=now-bstats_epoch;if(dt<2)return;
+	fprintf(stderr,"[gl-batch] %.2fs flushes=%llu cmds=%llu avg=%.1f flush_ms=%.0f triggers:",dt,(unsigned long long)bstats_flushes,(unsigned long long)bstats_total_cmds,bstats_flushes?(double)bstats_total_cmds/bstats_flushes:0,bstats_ns/1e6);
+	for(int i=0;i<bstats_ntrig;i++){int best=i;for(int j=i+1;j<bstats_ntrig;j++)if(bstats_trig_count[j]>bstats_trig_count[best])best=j;if(best!=i){const char *tn=bstats_trig_name[i];bstats_trig_name[i]=bstats_trig_name[best];bstats_trig_name[best]=tn;uint64_t tc=bstats_trig_count[i];bstats_trig_count[i]=bstats_trig_count[best];bstats_trig_count[best]=tc;}fprintf(stderr," %s=%llu",bstats_trig_name[i],(unsigned long long)bstats_trig_count[i]);bstats_trig_count[i]=0;bstats_trig_name[i]=NULL;}
+	bstats_ntrig=0;
+	fprintf(stderr," ops:");
+	for(int i=0;i<NOPS;i++)if(bstats_cmds[i])fprintf(stderr," %s=%llu",ops[i].name+1,(unsigned long long)bstats_cmds[i]);
+	fprintf(stderr,"\n");
+	for(int i=0;i<NOPS;i++)bstats_cmds[i]=0;
+	bstats_flushes=bstats_total_cmds=bstats_ns=0;bstats_epoch=now;
+}
 static void flush(void)
 {
+	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
+	int stats=bstats_on();
+	double t0=0;
+	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
 	for(struct command *p=rec->commands;p<end;p++) {
+		if(stats)bstats_cmds[p->op]++;
 		float f[4]; memcpy(f,p->a,sizeof f);
 		switch(p->op) {
 		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); break;
@@ -229,15 +298,30 @@ static void flush(void)
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_BEGIN: glBegin(p->a[0]); break;
 		case OP_END: glEnd(); break;
-		case OP_ENABLE: glEnable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); break;
-		case OP_DISABLE: glDisable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); break;
+		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); break;
 		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); break;
-		case OP_BIND_TEXTURE: glBindTexture(p->a[0],p->a[1]); break;
-		case OP_ACTIVE_TEXTURE_ARB: glActiveTextureARB(p->a[0]); break;
-		case OP_ACTIVE_TEXTURE: glActiveTexture(p->a[0]); break;
-		case OP_TEX_ENVF: glTexEnvf(p->a[0],p->a[1],fbits(p->a[2])); break;
-		case OP_TEX_ENVI: glTexEnvi(p->a[0],p->a[1],(GLint)p->a[2]); break;
+		case OP_BIND_TEXTURE: {
+			int u=filt_unit();
+			if(p->a[0]==GL_TEXTURE_2D && u>=0) {
+				if(filt.bound_ok[u] && filt.bound[u]==p->a[1]) { filt_skipped++; break; }
+				filt.bound_ok[u]=1; filt.bound[u]=p->a[1];
+			}
+			glBindTexture(p->a[0],p->a[1]); filt_issued++; break;
+		}
+		case OP_ACTIVE_TEXTURE_ARB: if(filt.unit_ok && filt.unit==p->a[0]) { filt_skipped++; break; } filt.unit=p->a[0]; filt.unit_ok=1; glActiveTextureARB(p->a[0]); filt_issued++; break;
+		case OP_ACTIVE_TEXTURE: if(filt.unit_ok && filt.unit==p->a[0]) { filt_skipped++; break; } filt.unit=p->a[0]; filt.unit_ok=1; glActiveTexture(p->a[0]); filt_issued++; break;
+		case OP_TEX_ENVF: case OP_TEX_ENVI: {
+			GLint v=p->op==OP_TEX_ENVF?(GLint)fbits(p->a[2]):(GLint)p->a[2];
+			int u=filt_unit();
+			if(p->a[0]==GL_TEXTURE_ENV && p->a[1]==GL_TEXTURE_ENV_MODE && u>=0) {
+				if(filt.env_ok[u] && filt.env_mode[u]==v) { filt_skipped++; break; }
+				filt.env_ok[u]=1; filt.env_mode[u]=v;
+			}
+			if(p->op==OP_TEX_ENVF) glTexEnvf(p->a[0],p->a[1],fbits(p->a[2])); else glTexEnvi(p->a[0],p->a[1],(GLint)p->a[2]);
+			filt_issued++; break;
+		}
 		case OP_MATRIX_MODE: glMatrixMode(p->a[0]); matrix_mode=p->a[0]; break;
 		case OP_LOAD_IDENTITY: glLoadIdentity(); mat_identity(); break;
 		case OP_PUSH_MATRIX: glPushMatrix(); mat_push(); break;
@@ -254,15 +338,15 @@ static void flush(void)
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
 			glScalef(x,y,z); mat_scale(x,y,z); break;
 		}
-		case OP_DEPTH_MASK: glDepthMask((GLboolean)(p->a[0]&0xff)); break;
+		case OP_DEPTH_MASK: { int8_t v=(p->a[0]&0xff)!=0; if(filt.depthmask==v) { filt_skipped++; break; } filt.depthmask=v; glDepthMask((GLboolean)(p->a[0]&0xff)); filt_issued++; break; }
 		case OP_COLOR_MASK: glColorMask(p->a[0]&0xff,p->a[1]&0xff,p->a[2]&0xff,p->a[3]&0xff); break;
-		case OP_ALPHA_FUNC: glAlphaFunc(p->a[0],fbits(p->a[1])); break;
-		case OP_BLEND_FUNC: glBlendFunc(p->a[0],p->a[1]); break;
-		case OP_DEPTH_FUNC: glDepthFunc(p->a[0]); break;
-		case OP_CULL_FACE: glCullFace(p->a[0]); break;
+		case OP_ALPHA_FUNC: if(filt.alpha_ok && filt.alpha_f==p->a[0] && filt.alpha_ref==p->a[1]) { filt_skipped++; break; } filt.alpha_ok=1; filt.alpha_f=p->a[0]; filt.alpha_ref=p->a[1]; glAlphaFunc(p->a[0],fbits(p->a[1])); filt_issued++; break;
+		case OP_BLEND_FUNC: if(filt.blend_ok && filt.blend_s==p->a[0] && filt.blend_d==p->a[1]) { filt_skipped++; break; } filt.blend_ok=1; filt.blend_s=p->a[0]; filt.blend_d=p->a[1]; glBlendFunc(p->a[0],p->a[1]); filt_issued++; break;
+		case OP_DEPTH_FUNC: if(filt.depthfunc_ok && filt.depthfunc==p->a[0]) { filt_skipped++; break; } filt.depthfunc_ok=1; filt.depthfunc=p->a[0]; glDepthFunc(p->a[0]); filt_issued++; break;
+		case OP_CULL_FACE: if(filt.cullface_ok && filt.cullface==p->a[0]) { filt_skipped++; break; } filt.cullface_ok=1; filt.cullface=p->a[0]; glCullFace(p->a[0]); filt_issued++; break;
 		case OP_FRONT_FACE: glFrontFace(p->a[0]); break;
 		case OP_POLYGON_MODE: glPolygonMode(p->a[0],p->a[1]); break;
-		case OP_SHADE_MODEL: glShadeModel(p->a[0]); break;
+		case OP_SHADE_MODEL: if(filt.shade_ok && filt.shade==p->a[0]) { filt_skipped++; break; } filt.shade_ok=1; filt.shade=p->a[0]; glShadeModel(p->a[0]); filt_issued++; break;
 		case OP_HINT: glHint(p->a[0],p->a[1]); break;
 		case OP_LINE_WIDTH: glLineWidth(fbits(p->a[0])); break;
 		case OP_POINT_SIZE: glPointSize(fbits(p->a[0])); break;
@@ -273,6 +357,7 @@ static void flush(void)
 		case OP_FOGI: glFogi(p->a[0],(GLint)p->a[1]); break;
 		}
 	}
+	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
 	rec->write=rec_base;
 }
 
@@ -285,12 +370,13 @@ static int batch_on(void)
 	return on;
 }
 
-void gl_batch_before(void)
+void gl_batch_before(const char *name)
 {
 	if(!batch_on())return;
 	if(!rec || !have_owner || !atomic_load(&rec->active))return;
 	if(rec->write==rec_base)return;
 	if(!pthread_main_np())return;
+	if(bstats_on())bstats_trigger(name);
 	CGLContextObj current=CGLGetCurrentContext();
 	if(current!=context)CGLSetCurrentContext(context);
 	flush();
@@ -319,9 +405,23 @@ int gl_state_cache_query(const char *name,const uint32_t *args,uint32_t *out)
 	return 0;
 }
 
+static int pure_gl_call(const char *n)
+{
+	static const char *const pure[]={"_glDrawArrays","_glDrawElements","_glDrawRangeElements","_glIsEnabled",
+		"_glGetFloatv","_glGetIntegerv","_glGetBooleanv","_glGetError","_glVertexPointer","_glTexCoordPointer",
+		"_glColorPointer","_glNormalPointer","_glClientActiveTextureARB","_glClientActiveTexture","_glFinish",
+		"_glFlush","_glReadPixels","_glClear","_glClearColor","_glViewport","_glScissor","_glLoadMatrixf",
+		"_glLoadMatrixd","_glMultMatrixf","_glMultMatrixd","_glTexImage2D","_glTexSubImage2D","_glGetString",
+		"_glColorTableEXT","_glLockArraysEXT","_glUnlockArraysEXT","_glPixelStorei","_glLightfv","_glLightModelfv",
+		"_glFogfv","_glFogiv","_glColor4fv_unused"};
+	for(unsigned i=0;i<sizeof pure/sizeof pure[0];i++) if(!strcmp(n,pure[i])) return 1;
+	return 0;
+}
+
 void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 {
 	if(!batch_on())return;
+	if(h->gl && !pure_gl_call(h->name)) filt_reset();
 	if(!pthread_main_np())return;
 	const char *name=h->name;
 	if(h->gl) {
@@ -418,6 +518,7 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	for(op=0;op<NOPS;op++)if(!strcmp(name,ops[op].name))break;
 	if(op==NOPS)return fallback;
 	if(!rec) {
+		if(getenv("MAC32_GL_BATCH_STATS")) atexit(filt_dump);
 		rec=G2H(low_pages(sizeof *rec,PROT_READ|PROT_WRITE));
 		rec_base=H2G(rec->commands);
 		rec->write=rec_base;

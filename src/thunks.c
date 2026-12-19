@@ -345,7 +345,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	struct hfn *h = table[idx];
 	uint64_t before = profile_calls ? profile_now() : 0;
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
-	gl_batch_before();
+	gl_batch_before(h->name);
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	uint32_t qres = 0;
