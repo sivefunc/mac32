@@ -629,6 +629,10 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		print_recent_calls();
 		@throw;
 	}
+	if (!strcmp(selname, "makeKeyAndOrderFront:") && [target isKindOfClass:[NSWindow class]]) {
+		static int activated_first_window;
+		if (!activated_first_window++) [NSApp activateIgnoringOtherApps:YES];
+	}
 	for (NSUInteger i = 2; i < n && i < 16; i++)
 		if (outp[i]) U32(outp[i]) = objc_wrap(outv[i]);
 	const char *rt = sig.methodReturnType;
@@ -1785,6 +1789,7 @@ void mac32_early_app(void)
 	if (!c || ![c isSubclassOfClass:[NSApplication class]]) c = [NSApplication class];
 	[c sharedApplication];
 	[NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
+	[NSApp activateIgnoringOtherApps:YES];
 	LOG("objc: NSApp is a %s\n", class_getName(object_getClass(NSApp)));
 }
 
