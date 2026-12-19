@@ -238,8 +238,8 @@ static void mesh(uint32_t *args,struct hres *r)
   if(!ranges)glBegin(count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP);
   while(remaining>0 && commands[1]<limit) {
    int vertex=commands[0],normal=commands[1];
-   float s=(float)((long double)scale_s*commands[2]);
-   float t=(float)((long double)scale_t*commands[3]);
+   float s=(float)((double)scale_s*commands[2]);
+   float t=(float)((double)scale_t*commands[3]);
    if(!ranges)glTexCoord2f(s,t);
    g32 normal_ptr=normals+12*normal;
    if(flip) {
