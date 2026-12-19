@@ -54,7 +54,7 @@ static void slerp_math(const float *p, float *q, float t, float *qt)
 		sclp = sin((1.0 - t) * (0.5 * M_PI));
 		sclq = sin(t * (0.5 * M_PI));
 		qt[0] = r[0]; qt[1] = r[1]; qt[2] = r[2]; qt[3] = r[3];
-		for (int i = 0; i < 3; i++) qt[i] = (float)(sclp * p[i] + sclq * r[i]);
+		for (int i = 0; i < 4; i++) qt[i] = (float)(sclp * p[i] + sclq * r[i]);
 	}
 }
 static void quaternion_slerp(uint32_t *args)
