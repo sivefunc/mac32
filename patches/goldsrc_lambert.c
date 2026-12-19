@@ -272,6 +272,34 @@ static void mesh(uint32_t *args,struct hres *r)
  if(mesh_stats && !(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
 }
 static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
+/* The engine's vertex loop applies three rows of a 3x4 matrix per vertex.
+   Keep this opt-in: the x87 reference remains the default. */
+static uint64_t transform_vertices;
+static void transform(uint32_t *args,struct hres *r)
+{
+ uint32_t *regs=G2H(args[0]);
+ float *src=G2H(regs[6]),*dst=G2H(regs[5]),*mat=G2H(regs[1]);
+ uint32_t ebx=regs[4],edi=regs[0];
+ g32 studio=*(g32 *)G2H(ebx+0x17bea7);
+ int count=*(int *)G2H(studio+0x50);
+ uint8_t *frame=G2H(regs[2]);
+ uint8_t *indices=G2H(*(g32 *)(frame-0x4c));
+ for(int i=(int)edi;i<count;i++) {
+  float *m=mat+12*indices[i];
+  for(int row=0;row<3;row++) {
+   /* Double intermediates mirror the x87 accumulator; each store rounds
+      once to the same single precision destination as fstps. */
+   double value=(double)src[0]*m[0]+(double)src[1]*m[1]+(double)src[2]*m[2]+m[3];
+   dst[row]=(float)value; m+=4;
+  }
+  src+=3;dst+=3;
+ }
+ regs[0]=count; regs[5]=H2G(dst); regs[6]=H2G(src);
+ regs[7]=studio;
+ transform_vertices+=(uint32_t)(count-edi);
+ (void)r;
+}
+static struct hfn transform_entry=R("mac32_native_studio_transform",transform);
 static struct hfn light_entry=R("mac32_cached_lambert",lambert),draw_entry=R("mac32_lambert_epoch",draw);
 static g32 copy_prologue(g32 at,unsigned n)
 {
@@ -281,13 +309,15 @@ static g32 copy_prologue(g32 at,unsigned n)
 static int apply(struct image *img)
 {
  const char *enabled=getenv("MAC32_LAMBERT_CACHE"),*mesh_enabled=getenv("MAC32_STUDIO_MESH");
+ const char *transform_enabled=getenv("MAC32_STUDIO_TRANSFORM");
  const char *arrays_enabled=getenv("MAC32_STUDIO_MESH_ARRAYS");
  use_mesh_arrays=arrays_enabled&&!strcmp(arrays_enabled,"1");
  const char *stats_enabled=getenv("MAC32_STUDIO_MESH_STATS");
  mesh_stats=stats_enabled&&!strcmp(stats_enabled,"1");
  int use_cache=enabled&&!strcmp(enabled,"1");
  int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
- if(!use_cache&&!use_mesh)return 0;
+ int use_transform=transform_enabled&&!strcmp(transform_enabled,"1");
+ if(!use_cache&&!use_mesh&&!use_transform)return 0;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};
@@ -310,6 +340,21 @@ static int apply(struct image *img)
   const uint8_t end[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,end,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
  }
+ if(use_transform) {
+  g32 at=render+0x210, resume=render+0x287;
+  const uint8_t actual[]={
+   0x8b,0x45,0xb4,0x0f,0xb6,0x04,0x38,0xd9,0x01,
+   0xd8,0x06,0xd9,0x41,0x04,0xd8,0x46,0x04,0xde,0xc1,
+   0xd9,0x41,0x08,0xd8,0x46,0x08,0xde,0xc1,0xd8,0x40,0x0c,
+   0xd9,0x1a
+  };
+  const uint8_t continuation[]={0x83,0x78,0x50,0x00,0x7e};
+  if(memcmp(G2H(at),actual,sizeof actual)||memcmp(G2H(resume),continuation,sizeof continuation))return 0;
+  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&transform_entry);
+  uint8_t *p=G2H(wrapper);p[0]=0x60;p[1]=0x54;p[2]=0xe8;int32_t rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
+  const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
+  p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
+ }
  if(!use_cache)return 1;
  if(!patch_jump(img,"_R_GLStudioDrawPoints",&draw_entry))return 0;
  // A zero-light call stays entirely in guest mode, as its original body is tiny.
@@ -321,5 +366,5 @@ static int apply(struct image *img)
 }
 const struct guest_patch patch_goldsrc_lambert={
  .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
- .game="GoldSrc",.what="optional Lambert cache/native studio mesh submission",.apply=apply,
+ .game="GoldSrc",.what="optional Lambert cache/native studio mesh and vertex transform",.apply=apply,
 };
