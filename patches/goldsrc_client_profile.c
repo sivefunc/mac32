@@ -15,6 +15,8 @@ static struct stage stages[]={
  {"__ZN20CStudioModelRenderer16StudioDrawPlayerEiP14entity_state_s",0xc0c,3},
  {"__ZN20CStudioModelRenderer17StudioRenderModelEv",0xc,1},
  {"__ZN20CStudioModelRenderer26StudioRenderFinal_HardwareEv",0x1c,1},
+ {"__ZN20CStudioModelRenderer19StudioCalcRotationsEPA3_fPA4_fP16mstudioseqdesc_tP13mstudioanim_tf",0x8c,6},
+ {"__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f",0x3c,6},
 };
 enum { COUNT=sizeof stages/sizeof stages[0] };
 static struct hfn entries[COUNT];

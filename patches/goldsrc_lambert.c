@@ -5,7 +5,9 @@
 #include <pthread.h>
 #include <time.h>
 #include <math.h>
+#include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
+#include <OpenGL/glext.h>
 struct cached { uint32_t epoch,key[17],output[3],attenuation[3]; };
 static struct cached cache[1024];
 static uint32_t epoch;
@@ -94,6 +96,117 @@ static void draw(uint32_t *args,struct hres *r)
  if(pthread_main_np() && !(++draws%200))fprintf(stderr,"[lambert-cache] calls=%llu hits=%llu verified=%llu mismatches=%llu original_calls=%llu original_ms=%.3f\n",(unsigned long long)calls,(unsigned long long)hits,(unsigned long long)verified,(unsigned long long)mismatches,(unsigned long long)original_calls,original_ns/1e6);
 }
 static uint64_t mesh_calls,mesh_vertices;
+static uint64_t array_meshes,array_vertices;
+static int use_mesh_arrays;
+enum { MESH_ARRAY_CAPACITY=32768 };
+struct mesh_vertex {
+ GLfloat texcoord[2],color[4],position[3];
+};
+static struct mesh_vertex vertices[MESH_ARRAY_CAPACITY];
+static GLint array_first[MESH_ARRAY_CAPACITY];
+static GLsizei array_count[MESH_ARRAY_CAPACITY];
+static GLenum array_mode[MESH_ARRAY_CAPACITY];
+static CGLContextObj array_context;
+static GLuint array_vao;
+static int supports_arrays,supports_vertex_program;
+
+static int has_gl_extension(const char *extensions,const char *name)
+{
+ if(!extensions)return 0;
+ size_t length=strlen(name);
+ for(const char *match=extensions;(match=strstr(match,name));match+=length) {
+  if((match==extensions || match[-1]==' ') &&
+     (match[length]==' ' || match[length]=='\0'))return 1;
+ }
+ return 0;
+}
+
+static int mesh_array_state(void)
+{
+ CGLContextObj context=CGLGetCurrentContext();
+ if(!context)return 0;
+ if(context!=array_context) {
+  CGLRetainContext(context);
+  if(array_context)CGLReleaseContext(array_context);
+  array_context=context;
+  array_vao=0;
+  const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
+  const char *version=(const char *)glGetString(GL_VERSION);
+  supports_arrays=version && version[0]>='2' &&
+                  has_gl_extension(extensions,"GL_APPLE_vertex_array_object");
+  supports_vertex_program=has_gl_extension(extensions,"GL_ARB_vertex_program");
+ }
+ if(!supports_arrays)return 0;
+ GLint list=0,mode=0,program=0;
+ glGetIntegerv(GL_LIST_INDEX,&list);
+ glGetIntegerv(GL_RENDER_MODE,&mode);
+ glGetIntegerv(GL_CURRENT_PROGRAM,&program);
+ return !list && mode==GL_RENDER && !program && !glIsEnabled(GL_COLOR_MATERIAL) &&
+        (!supports_vertex_program || !glIsEnabled(GL_VERTEX_PROGRAM_ARB));
+}
+
+static int begin_mesh_arrays(GLint *previous)
+{
+ glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE,previous);
+ if(!array_vao) {
+  glGenVertexArraysAPPLE(1,&array_vao);
+  if(!array_vao)return 0;
+  GLint buffer,client_texture;
+  glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&buffer);
+  glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client_texture);
+  glBindVertexArrayAPPLE(array_vao);
+  glBindBuffer(GL_ARRAY_BUFFER,0);
+  glClientActiveTexture(GL_TEXTURE0);
+  glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+  glEnableClientState(GL_COLOR_ARRAY);
+  glEnableClientState(GL_VERTEX_ARRAY);
+  glTexCoordPointer(2,GL_FLOAT,sizeof *vertices,vertices[0].texcoord);
+  glColorPointer(4,GL_FLOAT,sizeof *vertices,vertices[0].color);
+  glVertexPointer(3,GL_FLOAT,sizeof *vertices,vertices[0].position);
+  glBindBuffer(GL_ARRAY_BUFFER,buffer);
+  glClientActiveTexture(client_texture);
+ } else {
+  glBindVertexArrayAPPLE(array_vao);
+ }
+ return 1;
+}
+
+static int mesh_array_ranges(const int16_t *commands,int count,int limit)
+{
+ int total=0,ranges=0;
+ do {
+  int length=count<0?-count:count;
+  if(length>MESH_ARRAY_CAPACITY-total)return 0;
+  for(int i=0;i<length;i++,commands+=4) {
+   if(commands[0]<0 || commands[1]<0 || commands[1]>=limit)return 0;
+  }
+  array_first[ranges]=total;
+  array_count[ranges]=length;
+  array_mode[ranges++]=count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP;
+  total+=length;
+  count=*commands++;
+ }while(count);
+ return ranges;
+}
+
+static void end_mesh_arrays(GLint previous,int ranges,int used)
+{
+ for(int start=0;start<ranges;) {
+  GLenum mode=array_mode[start];
+  int end=start+1;
+  while(end<ranges && array_mode[end]==mode)end++;
+  if(end==start+1)glDrawArrays(mode,array_first[start],array_count[start]);
+  else glMultiDrawArrays(mode,array_first+start,array_count+start,end-start);
+  start=end;
+ }
+ glBindVertexArrayAPPLE(previous);
+ // Array draws leave the current attributes indeterminate.
+ glTexCoord2fv(vertices[used-1].texcoord);
+ glColor4fv(vertices[used-1].color);
+ array_meshes++;
+ array_vertices+=used;
+}
+
 static void mesh(uint32_t *args,struct hres *r)
 {
  uint32_t *regs=G2H(args[0]);
@@ -105,12 +218,23 @@ static void mesh(uint32_t *args,struct hres *r)
  g32 normals=*(g32 *)G2H(frame-0x54);
  int flip=*(int *)G2H(frame-0x5c),remaining=0;
  int limit=(int)*(uint8_t *)G2H(pic+0x1aca9b)<<11;
+ int ranges=0,used=0;
+ GLint previous=0;
+ if(use_mesh_arrays && pthread_main_np()) {
+  int n=*(int *)G2H(numlights);
+  if(n>=0 && n<=3 && mesh_array_state()) {
+   ranges=mesh_array_ranges(commands,count,limit);
+   if(ranges && !begin_mesh_arrays(&previous))ranges=0;
+  }
+ }
  do {
   remaining=count<0?-count:count;
-  glBegin(count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP);
+  if(!ranges)glBegin(count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP);
   while(remaining>0 && commands[1]<limit) {
    int vertex=commands[0],normal=commands[1];
-   glTexCoord2f((float)((long double)scale_s*commands[2]),(float)((long double)scale_t*commands[3]));
+   float s=(float)((long double)scale_s*commands[2]);
+   float t=(float)((long double)scale_t*commands[3]);
+   if(!ranges)glTexCoord2f(s,t);
    g32 normal_ptr=normals+12*normal;
    if(flip) {
     float *source=G2H(normal_ptr),*mirror=G2H(frame-0x28);
@@ -123,16 +247,24 @@ static void mesh(uint32_t *args,struct hres *r)
    if(n>=0 && n<=3)native_lambert(values,n);
    else call_original(values,r);
    float *rgb=G2H(frame-0x1c);
-   glColor4f(rgb[0],rgb[1],rgb[2],*(float *)G2H(*(g32 *)G2H(pic+0x1489ab)));
+   float alpha=*(float *)G2H(*(g32 *)G2H(pic+0x1489ab));
+   if(!ranges)glColor4f(rgb[0],rgb[1],rgb[2],alpha);
    g32 positions=*(g32 *)G2H(*(g32 *)G2H(pic+0x148a13));
-   float *v=G2H(positions+12*vertex);glVertex3f(v[0],v[1],v[2]);
+   float *v=G2H(positions+12*vertex);
+   if(ranges) {
+    vertices[used++]=(struct mesh_vertex){{s,t},{rgb[0],rgb[1],rgb[2],alpha},{v[0],v[1],v[2]}};
+   } else {
+    glVertex3f(v[0],v[1],v[2]);
+   }
    commands+=4;remaining--;mesh_vertices++;
   }
-  glEnd();count=*commands++;
+  if(!ranges)glEnd();
+  count=*commands++;
  }while(count);
+ if(ranges)end_mesh_arrays(previous,ranges,used);
  // esi and edi are the two loop-carried registers on exit.
  regs[1]=H2G(commands);regs[0]=remaining;
- if(!(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices);
+ if(!(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
 }
 static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
 static struct hfn light_entry=R("mac32_cached_lambert",lambert),draw_entry=R("mac32_lambert_epoch",draw);
@@ -144,7 +276,10 @@ static g32 copy_prologue(g32 at,unsigned n)
 static int apply(struct image *img)
 {
  const char *enabled=getenv("MAC32_LAMBERT_CACHE"),*mesh_enabled=getenv("MAC32_STUDIO_MESH");
- int use_cache=enabled&&!strcmp(enabled,"1"),use_mesh=mesh_enabled&&!strcmp(mesh_enabled,"1");
+ const char *arrays_enabled=getenv("MAC32_STUDIO_MESH_ARRAYS");
+ use_mesh_arrays=arrays_enabled&&!strcmp(arrays_enabled,"1");
+ int use_cache=enabled&&!strcmp(enabled,"1");
+ int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
  if(!use_cache&&!use_mesh)return 0;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
