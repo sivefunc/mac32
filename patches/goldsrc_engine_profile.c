@@ -4,7 +4,7 @@
 #include <sys/mman.h>
 #include <time.h>
 struct stage { const char *name; uint32_t stack; g32 original; uint64_t count; double total; };
-static struct stage stages[]={{"_SV_Frame",0x2c},{"_SCR_UpdateScreen",0x6c},{"_S_Update",0x2c},{"_R_RenderView",0x3c},{"_R_RenderScene",0x1c},{"_R_DrawWorld",0xbdc},{"_R_DrawEntitiesOnList",0x1c},{"_R_DrawViewModel",0x8c},{"_R_PreDrawViewModel",0x0c}};
+static struct stage stages[]={{"_SV_Frame",0x2c},{"_SCR_UpdateScreen",0x6c},{"_S_Update",0x2c},{"_R_RenderView",0x3c},{"_R_RenderScene",0x1c},{"_R_DrawWorld",0xbdc},{"_R_DrawEntitiesOnList",0x1c},{"_R_DrawViewModel",0x8c},{"_R_PreDrawViewModel",0x0c},{"_R_GLStudioDrawPoints",0x9c},{"_DrawTextureChains",0x1c},{"_R_BlendLightmaps",0x6c},{"_R_DrawDecals",0x5c}};
 static double epoch;
 static g32 findvar, capname, overridename;
 static double now(void){struct timespec t;clock_gettime(CLOCK_MONOTONIC,&t);return t.tv_sec+t.tv_nsec/1e9;}
@@ -12,7 +12,7 @@ static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
 {
  struct stage *s=(struct stage *)fn->ctx;
  double start=now();
- r->rax=gcallv(s->original,strcmp(s->name,"_S_Update")==0?4:0,args,NULL);
+ r->rax=gcallv(s->original,strcmp(s->name,"_S_Update")==0?4:strcmp(s->name,"_R_DrawDecals")==0?1:0,args,NULL);
  double end=now();s->total+=end-start;s->count++;
  if(!epoch)epoch=end;
  if(end-epoch<5)return;

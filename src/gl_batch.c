@@ -145,6 +145,12 @@ int gl_batch_test(struct image *img)
 	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,texture,0);
 	int ok=glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT;
 	glViewport(0,0,16,16);glDisable(GL_DITHER);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
+	GLuint saved_buffer;glGenBuffers(1,&saved_buffer);glBindBuffer(GL_ARRAY_BUFFER,saved_buffer);
+	float buffer_data[64]={0};glBufferData(GL_ARRAY_BUFFER,sizeof buffer_data,buffer_data,GL_STATIC_DRAW);
+	glEnableClientState(GL_VERTEX_ARRAY);glVertexPointer(3,GL_FLOAT,0,(void *)0);
+	glEnableClientState(GL_COLOR_ARRAY);glColorPointer(4,GL_FLOAT,0,(void *)16);
+	glClientActiveTexture(GL_TEXTURE1);glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	glTexCoordPointer(2,GL_FLOAT,0,(void *)32);
 	g32 begin=host_lookup("_glBegin"),end=host_lookup("_glEnd");
 	g32 vertex=host_lookup("_glVertex3fv"), color=host_lookup("_glColor4f");
 	g32 v=gcalloc(3,4);float *vp=G2H(v);
@@ -169,6 +175,26 @@ int gl_batch_test(struct image *img)
 	}
 	float normal[3];glGetFloatv(GL_CURRENT_NORMAL,normal);
 	if(normal[0]!=0 || normal[1]!=0 || normal[2]!=1 || glGetError()!=GL_NO_ERROR)ok=0;
+	// Invalid boundaries must report the same errors after ordered replay.
+	gcall(end,0);
+	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION)ok=0;
+	gcall(begin,1,GL_POINTS);gcall(begin,1,GL_POINTS);gcall(end,0);
+	if(gcall(host_lookup("_glGetError"),0)!=GL_INVALID_OPERATION)ok=0;
+	// Compile-only lists must not update current attributes until executed.
+	GLuint list=glGenLists(1);
+	float before[4],after[4];glGetFloatv(GL_CURRENT_COLOR,before);
+	gcall(host_lookup("_glNewList"),2,list,GL_COMPILE);
+	gcall(color,4,0x3f800000,0,0x3f800000,0x3f800000);
+	gcall(host_lookup("_glEndList"),0);
+	if(gcall(host_lookup("_glGetError"),0)!=GL_NO_ERROR)ok=0;
+	glGetFloatv(GL_CURRENT_COLOR,after);
+	if(memcmp(before,after,sizeof before))ok=0;
+	glDeleteLists(list,1);
+	GLint restored_buffer=0,restored_unit=0;void *restored_pointer=NULL;
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&restored_buffer);
+	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&restored_unit);glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&restored_pointer);
+	if(restored_buffer!=(GLint)saved_buffer || restored_unit!=GL_TEXTURE1 || restored_pointer!=(void *)32 || !glIsEnabled(GL_VERTEX_ARRAY) || !glIsEnabled(GL_COLOR_ARRAY) || !glIsEnabled(GL_TEXTURE_COORD_ARRAY))ok=0;
+	glDeleteBuffers(1,&saved_buffer);
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	if(rec){atomic_store(&rec->active,0);rec->stack_lo=rec->stack_hi=0;have_owner=0;context=NULL;}
