@@ -1,0 +1,90 @@
+#!/usr/bin/env python3
+"""Measure frame pacing while playing a normal-speed CS 1.6 demo (never timedemo)."""
+import argparse
+import csv
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import time
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--recording', type=Path, default=Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/dHb_gg_rec_2.dem')
+parser.add_argument('--engine', type=Path)
+parser.add_argument('--offset', type=float, default=10, help='Playback seconds to skip before measurement')
+parser.add_argument('--seconds', type=float, default=20)
+parser.add_argument('--width', type=int, default=1024)
+parser.add_argument('--height', type=int, default=768)
+parser.add_argument('--fps-max', type=float, default=1000)
+parser.add_argument('--output', type=Path, required=True)
+args = parser.parse_args()
+if args.offset < 0 or args.seconds <= 0:
+    parser.error('--offset must be nonnegative and --seconds positive')
+root = Path(__file__).resolve().parents[1]
+args.output.mkdir(parents=True, exist_ok=True)
+recording = args.recording.expanduser().resolve()
+if not recording.is_file():
+    parser.error(f'recording does not exist: {recording}')
+# GoldSrc playdemo accepts the demo basename from the game directory.
+if recording.parent.name != 'cstrike':
+    parser.error('recording must be in the installed cstrike directory')
+log = (args.output/'replay.log').resolve()
+frames = (args.output/'replay.csv').resolve()
+results_path = args.output/'results.json'
+for path in (log, frames, results_path):
+    path.unlink(missing_ok=True)
+env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
+if args.engine:
+    env['MAC32_ENGINE'] = str(args.engine.resolve())
+cmd = [str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life', '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa',
+       '+fps_override', '1', '+fps_max', str(args.fps_max), '+playdemo', recording.stem]
+process = subprocess.Popen(cmd, env=env, cwd=recording.parent)
+try:
+    # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
+    deadline = time.monotonic()+60
+    play_re = re.compile(r'(playing demo|demo playback|playing.*\.dem)', re.I)
+    while time.monotonic() < deadline:
+        if process.poll() is not None:
+            raise RuntimeError(f'Game exited before demo playback; see {log}')
+        if log.exists() and play_re.search(log.read_text(errors='replace')):
+            break
+        time.sleep(.2)
+    else:
+        raise RuntimeError(f'Demo playback was not confirmed in log: {log}')
+    time.sleep(args.offset)
+    started = time.monotonic()
+    time.sleep(args.seconds)
+    ended = time.monotonic()
+    # Frame CSV may be buffered by the engine; wait for its timestamp range to flush.
+    samples = []
+    deadline = time.monotonic()+8
+    while time.monotonic() < deadline:
+        try:
+            with frames.open(newline='') as stream:
+                rows = list(csv.reader(stream))
+            samples = [(float(r[0]), float(r[1])) for r in rows if len(r) == 2]
+        except (OSError, ValueError):
+            samples = []
+        selected = [(stamp, dt) for stamp, dt in samples if started+.5 <= stamp <= ended-.1]
+        if selected and selected[-1][0] >= ended-.2:
+            break
+        time.sleep(.25)
+    if len(selected) < 50 or selected[-1][0]-selected[0][0] < (ended-started)*.70:
+        raise RuntimeError(f'Insufficient fresh frame coverage ({len(selected)} samples); benchmark discarded')
+    intervals = sorted(dt for _, dt in selected)
+    if any(dt <= 0 for dt in intervals):
+        raise RuntimeError('Non-positive frame interval; benchmark discarded')
+    over = sum(dt > 10 for dt in intervals)
+    result = dict(recording=str(recording), offset=args.offset, seconds=args.seconds, frames=len(intervals), fps=len(intervals)*1000/sum(intervals),
+                  median_ms=intervals[len(intervals)//2], p95_ms=intervals[int((len(intervals)-1)*.95)], p99_ms=intervals[int((len(intervals)-1)*.99)],
+                  max_ms=intervals[-1], over_10ms=over, over_10ms_pct=over*100/len(intervals), log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
+    results_path.write_text(json.dumps(result, indent=2)+'\n')
+    print(json.dumps(result), flush=True)
+finally:
+    if process.poll() is None:
+        process.terminate()
+        try:
+            process.wait(timeout=10)
+        except subprocess.TimeoutExpired:
+            process.kill(); process.wait()
