@@ -275,6 +275,8 @@ static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
 /* The engine's vertex loop applies three rows of a 3x4 matrix per vertex.
    Keep this opt-in: the x87 reference remains the default. */
 static uint64_t transform_vertices;
+static uint64_t transform_verified,transform_mismatches;
+static double transform_max_error;
 static void transform(uint32_t *args,struct hres *r)
 {
  uint32_t *regs=G2H(args[0]);
@@ -300,6 +302,33 @@ static void transform(uint32_t *args,struct hres *r)
  (void)r;
 }
 static struct hfn transform_entry=R("mac32_native_studio_transform",transform);
+static void verify_transform(uint32_t *args,struct hres *r)
+{
+ uint32_t *regs=G2H(args[0]);
+ int count=(int)regs[0];
+ float *src=(float *)G2H(regs[6])-3*count;
+ float *dst=(float *)G2H(regs[5])-3*count,*mat=G2H(regs[1]);
+ uint8_t *frame=G2H(regs[2]);
+ uint8_t *indices=G2H(*(g32 *)(frame-0x4c));
+ uint64_t bad=0; double maximum=0;
+ for(int i=0;i<count;i++) {
+  float *m=mat+12*indices[i];
+  for(int row=0;row<3;row++) {
+   double value=(double)src[0]*m[0]+(double)src[1]*m[1]+(double)src[2]*m[2]+m[3];
+   double error=fabs((double)dst[row]-(double)(float)value);
+   if(error>maximum)maximum=error;
+   if(error!=0)bad++;
+   m+=4;
+  }
+  src+=3;dst+=3;
+ }
+ transform_verified+=count;transform_mismatches+=bad;
+ if(maximum>transform_max_error)transform_max_error=maximum;
+ if(transform_verified<=(uint64_t)count || !(transform_verified%(1u<<20)))
+  fprintf(stderr,"[studio-transform] verify vertices=%llu mismatches=%llu max_abs_error=%.9g\n",(unsigned long long)transform_verified,(unsigned long long)transform_mismatches,transform_max_error);
+ (void)r;
+}
+static struct hfn verify_transform_entry=R("mac32_verify_studio_transform",verify_transform);
 static struct hfn light_entry=R("mac32_cached_lambert",lambert),draw_entry=R("mac32_lambert_epoch",draw);
 static g32 copy_prologue(g32 at,unsigned n)
 {
@@ -317,6 +346,9 @@ static int apply(struct image *img)
  int use_cache=enabled&&!strcmp(enabled,"1");
  int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
  int use_transform=transform_enabled&&!strcmp(transform_enabled,"1");
+ const char *verify_enabled=getenv("MAC32_STUDIO_TRANSFORM_VERIFY");
+ int verify_transform_mode=verify_enabled&&!strcmp(verify_enabled,"1");
+ use_transform|=verify_transform_mode;
  if(!use_cache&&!use_mesh&&!use_transform)return 0;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
@@ -343,16 +375,31 @@ static int apply(struct image *img)
  if(use_transform) {
   g32 at=render+0x210, resume=render+0x287;
   const uint8_t actual[]={
-   0x8b,0x45,0xb4,0x0f,0xb6,0x04,0x38,0xd9,0x01,
-   0xd8,0x06,0xd9,0x41,0x04,0xd8,0x46,0x04,0xde,0xc1,
-   0xd9,0x41,0x08,0xd8,0x46,0x08,0xde,0xc1,0xd8,0x40,0x0c,
-   0xd9,0x1a
+   0x8b,0x45,0xb4,0x0f,0xb6,0x04,0x38,0xd9,0x01,0x6b,0xc0,0x30,0xd8,0x0c,0x06,0xd9,
+   0x41,0x04,0xd8,0x4c,0x06,0x04,0xde,0xc1,0xd9,0x41,0x08,0xd8,0x4c,0x06,0x08,0xde,
+   0xc1,0xd8,0x44,0x06,0x0c,0xd9,0x1a,0xd9,0x01,0xd8,0x4c,0x06,0x10,0xd9,0x41,0x04,
+   0xd8,0x4c,0x06,0x14,0xde,0xc1,0xd9,0x41,0x08,0xd8,0x4c,0x06,0x18,0xde,0xc1,0xd8,
+   0x44,0x06,0x1c,0xd9,0x5a,0x04,0xd9,0x01,0xd8,0x4c,0x06,0x20,0xd9,0x41,0x04,0xd8,
+   0x4c,0x06,0x24,0xde,0xc1,0xd9,0x41,0x08,0xd8,0x4c,0x06,0x28,0xde,0xc1,0xd8,0x44,
+   0x06,0x2c,0xd9,0x5a,0x08,0x47,0x8b,0x83,0xa7,0xbe,0x17,0x00,0x83,0xc1,0x0c,0x83,
+   0xc2,0x0c,0x3b,0x78,0x50,0x7c,0x89
   };
   const uint8_t continuation[]={0x83,0x78,0x50,0x00,0x7e};
   if(memcmp(G2H(at),actual,sizeof actual)||memcmp(G2H(resume),continuation,sizeof continuation))return 0;
-  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&transform_entry);
-  uint8_t *p=G2H(wrapper);p[0]=0x60;p[1]=0x54;p[2]=0xe8;int32_t rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
-  const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
+  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);uint8_t *p=G2H(wrapper);int32_t rel;
+  if(verify_transform_mode) {
+   /* Preserve the original short backward branch by keeping the whole loop contiguous. */
+   g32 reference=wrapper+0x100;uint8_t *q=G2H(reference);memcpy(q,G2H(at),sizeof actual);
+   g32 verify=wrapper+0x200,stub=hfn_stub(&verify_transform_entry);q=G2H(verify);
+   q[0]=0x60;q[1]=0x54;q[2]=0xe8;rel=stub-(verify+7);memcpy(q+3,&rel,4);
+   const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(q+7,tail,5);rel=resume-(verify+16);memcpy(q+12,&rel,4);
+   q=G2H(reference+sizeof actual);q[0]=0xe9;rel=verify-(reference+sizeof actual+5);memcpy(q+1,&rel,4);
+   p[0]=0xe9;rel=reference-wrapper-5;memcpy(p+1,&rel,4);
+   fprintf(stderr,"[studio-transform] shadow verification enabled\n");
+  } else {
+   g32 stub=hfn_stub(&transform_entry);p[0]=0x60;p[1]=0x54;p[2]=0xe8;rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
+   const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
+  }
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
  }
  if(!use_cache)return 1;
