@@ -177,6 +177,12 @@ void cpu_thread_init(uint32_t stack_size)
 	pthread_setspecific(stack_key, (void *)(uintptr_t)base);
 }
 
+void cpu_guest_stack_bounds(g32 *lo, g32 *hi)
+{
+	*lo=(g32)(uintptr_t)pthread_getspecific(stack_key);
+	*hi=guest_stack_top;
+}
+
 // Where the next guest call's arguments go: well under the current stack
 // pointer if we are already running on a guest stack (inside a host call),
 // else at the top of this thread's guest stack. The gap must cover what

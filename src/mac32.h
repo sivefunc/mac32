@@ -47,6 +47,7 @@ typedef void (*rawfn)(uint32_t *args, struct hres *r);
 void cpu_init(void);
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);
+void cpu_guest_stack_bounds(g32 *lo, g32 *hi);
 uint64_t cpu_tsd_get(void);				// host stack slot of t_call32; restore it after
 void cpu_tsd_set(uint64_t v);				// a longjmp out of guest code			// call cdecl guest code, 32-bit args
 double gcall_fp(g32 fn, int nargs, ...);		// same, returns st(0)

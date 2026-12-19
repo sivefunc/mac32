@@ -66,3 +66,12 @@ The live benchmark uses `fps_override 1` and `fps_max 1000` by default to expose
 rendering headroom; `--fps-max 99.5` reproduces the normal play cap. These are
 launch-time overrides. The normal profile remains at 99.5. The benchmark logs
 both active cvars and records the requested cap in its JSON output.
+
+Experimental rendering-call batching is available with `MAC32_GL_BATCH=1`.
+It records common immediate-mode attributes/vertices in guest code on the main
+rendering thread, snapshots vector arguments, and flushes before other host
+calls. Secondary threads and display-list compilation use ordinary bridges.
+It is disabled by default while wider compatibility is evaluated.
+`MAC32_GL_BATCH=1 MAC32_GL_BATCH_TEST=1 bin/mac32 selftest` checks framebuffer
+output, vector snapshots, ordered fallback, and queue overflow through guest
+stubs. This test needs a working macOS OpenGL context.

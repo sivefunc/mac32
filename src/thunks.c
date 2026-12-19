@@ -69,7 +69,7 @@ static g32 bind_entry(struct hfn *f)
 	if (!f->addr) {
 		f->idx = nhfn;
 		table[nhfn++] = f;
-		f->addr = make_stub(f->idx);
+		f->addr = gl_batch_stub(f->name, make_stub(f->idx));
 	}
 	return f->addr;
 }
@@ -331,6 +331,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	struct hfn *h = table[idx];
 	uint64_t before = profile_calls ? profile_now() : 0;
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
+	gl_batch_before();
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	switch (h->kind) {
@@ -340,6 +341,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
+	gl_batch_after(h, args);
 	if (profile_calls) {
 		uint64_t after = profile_now();
 		profile_count[idx]++; profile_ns[idx] += after - before;

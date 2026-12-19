@@ -58,3 +58,9 @@ char *gvformat_objc(const char *fmt, const uint32_t *ap, int *len, const char *(
 // guest FILE objects (libc.c)
 FILE *gfile_host(g32 gf);
 g32 gfile_new(FILE *h);
+
+// Optional guest-side immediate-mode command buffer.
+g32 gl_batch_stub(const char *name, g32 fallback);
+void gl_batch_before(void);
+void gl_batch_after(const struct hfn *h, const uint32_t *args);
+int gl_batch_test(struct image *img);
