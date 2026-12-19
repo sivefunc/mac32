@@ -51,3 +51,8 @@ comparison build, and `--width 800 --height 600` for a resolution comparison.
 `MAC32_PROFILE_CALLS=1` additionally reports inclusive time and counts for the
 busiest host-call bridges. Profiling adds overhead and should be disabled
 when comparing frame delivery.
+
+`MAC32_PROFILE_ENGINE=1` reports inclusive timings for the exact supported
+GoldSrc engine build: server simulation, screen update, audio, render scene,
+world, entities, and first-person weapon passes. Nested stages overlap; do not
+sum them. Profiling adds overhead, so compare FPS with profiling disabled.
