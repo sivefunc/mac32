@@ -4,6 +4,7 @@
 // 20 ns per instruction, so a player model's bone setup costs about 1 ms. These
 // leaf functions (Half-Life SDK mathlib and StudioModelRenderer) are pure, so
 // each runs on the host with SSE for about the price of one bridge crossing.
+// The rotation loop dispatches both leaf functions together for the entire model.
 // MAC32_CLIENT_MATH=0 disables the patch; MAC32_CLIENT_MATH_VERIFY=1 runs the
 // original guest code too, keeps its results and reports any native mismatch.
 #include "../src/patches.h"
@@ -243,17 +244,174 @@ static void bone_position_outputs(uint32_t *args, float **a, unsigned *na, float
 // ---- patch machinery ------------------------------------------------------------
 
 #define FN(sym, pro, n, nat, out) { .symbol = sym, .prologue = pro, .nargs = n, .native = nat, .outputs = out }
+static const char bone_quaternion_symbol[] =
+	"__ZN20CStudioModelRenderer23StudioCalcBoneQuaterionEifP13mstudiobone_tP13mstudioanim_tPfS4_";
+static const char bone_position_symbol[] =
+	"__ZN20CStudioModelRenderer22StudioCalcBonePositionEifP13mstudiobone_tP13mstudioanim_tPfS4_";
 static struct sdk_fn fns[] = {
 	FN("__Z15QuaternionSlerpPfS_fS_", 5, 4, quaternion_slerp, slerp_outputs),
 	FN("__Z15AngleQuaternionPfS_", 5, 2, angle_quaternion, angle_quaternion_outputs),
 	FN("__Z16QuaternionMatrixPfPA4_f", 0, 2, quaternion_matrix, matrix_outputs),
 	FN("__Z11AngleMatrixPKfPA4_f", 5, 2, angle_matrix, matrix_outputs),
 	FN("__Z16ConcatTransformsPA4_fS0_S0_", 8, 3, concat_transforms, concat_outputs),
-	FN("__ZN20CStudioModelRenderer23StudioCalcBoneQuaterionEifP13mstudiobone_tP13mstudioanim_tPfS4_", 5, 7, calc_bone_quaternion, bone_quaternion_outputs),
-	FN("__ZN20CStudioModelRenderer22StudioCalcBonePositionEifP13mstudiobone_tP13mstudioanim_tPfS4_", 7, 7, calc_bone_position, bone_position_outputs),
+	FN(bone_quaternion_symbol, 5, 7, calc_bone_quaternion, bone_quaternion_outputs),
+	FN(bone_position_symbol, 7, 7, calc_bone_position, bone_position_outputs),
 };
 enum { NFNS = sizeof fns / sizeof fns[0] };
 static int verify;
+
+#if defined(__x86_64__)
+_Static_assert(sizeof(struct bone) == 112, "client bone stride");
+
+static void rotation_bones(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	uint32_t bone_args[7];
+	memcpy(bone_args, args, sizeof bone_args);
+	g32 position = args[7];
+	unsigned count = args[8];
+	for (unsigned i = 0; i < count; ++i) {
+		g32 quaternion = bone_args[6];
+		calc_bone_quaternion(bone_args);
+		bone_args[6] = position;
+		calc_bone_position(bone_args);
+		bone_args[3] += sizeof(struct bone);
+		bone_args[4] += 12;
+		bone_args[6] = quaternion + 16;
+		position += 12;
+	}
+}
+
+extern const uint8_t rotation_start[], rotation_end[], rotation_q_target[],
+                     rotation_p_target[], rotation_call[], rotation_tail[],
+                     rotation_resume[];
+
+__asm__(
+	".text\n.code32\n"
+	"_rotation_start:\n"
+	"cmpl $0, -0x58(%ebp)\n"
+	"jne 1f\n"
+	"movl (%ecx), %esi\n"
+	".byte 0x81, 0x7e, 0x40\n"
+	"_rotation_q_target: .long 0\n"
+	"jne 1f\n"
+	".byte 0x81, 0x7e, 0x44\n"
+	"_rotation_p_target: .long 0\n"
+	"jne 1f\n"
+	"movl 0x40(%ecx), %esi\n"
+	"movl 0x8c(%esi), %esi\n"
+	"testl %esi, %esi\n"
+	"jle 1f\n"
+	"cmpl $128, %esi\n"
+	"ja 1f\n"
+
+	// Assemble the first pair of leaf arguments and the bone count.
+	"subl $48, %esp\n"
+	"movl %ecx, (%esp)\n"
+	"movl -0x68(%ebp), %ecx\n"
+	"movl %ecx, 4(%esp)\n"
+	"fldl -0x50(%ebp)\n"
+	"fstl -0x50(%ebp)\n"
+	"fstps 8(%esp)\n"
+	"movl %edx, 12(%esp)\n"
+	"movl %eax, 16(%esp)\n"
+	"leal -0x30(%ebp), %edx\n"
+	"movl %edx, 20(%esp)\n"
+	"movl %edi, 24(%esp)\n"
+	"movl -0x5c(%ebp), %edx\n"
+	"movl %edx, 28(%esp)\n"
+	"movl %esi, 32(%esp)\n"
+	".byte 0xe8\n"
+	"_rotation_call: .long 0\n"
+
+	// Recreate the last position call's scratch and use the original loop tail.
+	"movl (%esp), %edi\n"
+	"movl (%edi), %eax\n"
+	"movl %eax, -0x64(%ebp)\n"
+	"movl 32(%esp), %ebx\n"
+	"decl %ebx\n"
+	"movl %ebx, -0x58(%ebp)\n"
+	"imull $112, %ebx, %edx\n"
+	"addl 12(%esp), %edx\n"
+	"movl %edx, -0x54(%ebp)\n"
+	"movl %ebx, %eax\n"
+	"shll $4, %eax\n"
+	"addl 24(%esp), %eax\n"
+	"movl %eax, -0x60(%ebp)\n"
+	"imull $12, %ebx, %eax\n"
+	"movl 28(%esp), %ecx\n"
+	"addl %eax, %ecx\n"
+	"movl %ecx, -0x5c(%ebp)\n"
+	"movl %ecx, 72(%esp)\n"
+	"movl 16(%esp), %esi\n"
+	"addl %eax, %esi\n"
+	"movl %esi, 64(%esp)\n"
+	"movl %edi, 48(%esp)\n"
+	"movl 4(%esp), %eax\n"
+	"movl %eax, 52(%esp)\n"
+	"movl 8(%esp), %eax\n"
+	"movl %eax, 56(%esp)\n"
+	"movl %edx, 60(%esp)\n"
+	"movl 20(%esp), %eax\n"
+	"movl %eax, 68(%esp)\n"
+	"addl $48, %esp\n"
+	".byte 0xe9\n"
+	"_rotation_tail: .long 0\n"
+
+	"1: movl %edi, -0x60(%ebp)\n"
+	"movl %edx, -0x54(%ebp)\n"
+	".byte 0xe9\n"
+	"_rotation_resume: .long 0\n"
+	"_rotation_end:\n.code64\n");
+
+static size_t rotation_offset(const uint8_t *label)
+{
+	return (uintptr_t)label - (uintptr_t)rotation_start;
+}
+
+static void rotation_word(g32 at, uint32_t word)
+{
+	memcpy(G2H(at), &word, sizeof word);
+}
+
+static void rotation_relative(g32 at, g32 target)
+{
+	rotation_word(at, target - (at + 4));
+}
+
+static int install_rotations(struct image *img)
+{
+	static struct hfn entry = R("mac32_client_rotation_bones", rotation_bones);
+	static const uint8_t enter[] = {0x89,0x7d,0xa0,0x89,0x55,0xac,0x8b,0x31};
+	static const uint8_t quaternion_call[] = {0xff,0x50,0x40};
+	static const uint8_t position_call[] = {0xff,0x50,0x44,0x8b,0x55,0xac,0x89,0xf9};
+	static const uint8_t leave[] = {0x3b,0x9e,0x8c,0,0,0,0x0f,0x8c,0x6b,0xff,0xff,0xff,0xdd,0x45,0xb0};
+	g32 quaternion = macho_local_sym(img, bone_quaternion_symbol);
+	g32 position = macho_local_sym(img, bone_position_symbol);
+	g32 calc = macho_local_sym(img, "__ZN20CStudioModelRenderer19StudioCalcRotationsEPA3_fPA4_fP16mstudioseqdesc_tP13mstudioanim_tf");
+	g32 site = calc + 0x100;
+	if (!quaternion || !position || !calc || memcmp(G2H(site), enter, sizeof enter) ||
+	    memcmp(G2H(calc + 0x139), quaternion_call, sizeof quaternion_call) ||
+	    memcmp(G2H(calc + 0x165), position_call, sizeof position_call) ||
+	    memcmp(G2H(calc + 0x189), leave, sizeof leave))
+		return 0;
+	g32 stub = hfn_stub(&entry);
+	if (!stub) return 0;
+	size_t size = rotation_offset(rotation_end);
+	g32 code = low_pages((uint32_t)size, PROT_READ | PROT_WRITE | PROT_EXEC);
+	memcpy(G2H(code), rotation_start, size);
+	rotation_word(code + rotation_offset(rotation_q_target), quaternion);
+	rotation_word(code + rotation_offset(rotation_p_target), position);
+	rotation_relative(code + rotation_offset(rotation_call), stub);
+	rotation_relative(code + rotation_offset(rotation_tail), calc + 0x168);
+	rotation_relative(code + rotation_offset(rotation_resume), site + 6);
+	uint8_t jump[] = {0xe9,0,0,0,0,0x90};
+	uint32_t relative = code - (site + 5);
+	memcpy(jump + 1, &relative, sizeof relative);
+	memcpy(G2H(site), jump, sizeof jump);
+	return 1;
+}
+#endif
 
 static int close_enough(const float *a, const float *b, unsigned n)
 {
@@ -333,6 +491,12 @@ static int apply(struct image *img)
 		fns[i].entry = (struct hfn){ .name = fns[i].symbol, .kind = 'C', .fn = (void *)run, .ctx = &fns[i] };
 		if (!patch_jump(img, fns[i].symbol, &fns[i].entry)) return 0;
 	}
+#if defined(__x86_64__)
+	if (!verify) {
+		if (install_rotations(img)) fprintf(stderr, "[client-rotations] enabled\n");
+		else fprintf(stderr, "[client-rotations] loop guard failed\n");
+	}
+#endif
 	return 1;
 }
 
