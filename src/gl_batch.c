@@ -25,6 +25,20 @@ static int have_owner, compiling_list, compiling_executes;
 static CGLContextObj context;
 static g32 rec_base;
 
+/* A context switch loses knowledge; an observed end re-establishes the
+   outside state even if the preceding begin was not observed. */
+struct primitive_watch { CGLContextObj context; int active; };
+static _Thread_local struct primitive_watch replay_primitive;
+
+static void primitive_watch_step(struct primitive_watch *s, CGLContextObj ctx,
+	int begin, unsigned mode, int uncertain)
+{
+	if (s->context != ctx) { s->context = ctx; s->active = -1; }
+	if (!ctx || uncertain) { s->active = -1; return; }
+	if (!begin) { s->active = 0; return; }
+	if (mode <= GL_POLYGON && s->active == 0) s->active = 1;
+}
+
 _Static_assert(offsetof(struct recorder, active) == 0 &&
                offsetof(struct recorder, stack_lo) == 4 &&
                offsetof(struct recorder, stack_hi) == 8 &&
@@ -442,8 +456,12 @@ static void flush(void)
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN: glBegin(p->a[0]); break;
-		case OP_END: glEnd(); break;
+		case OP_BEGIN:
+			primitive_watch_step(&replay_primitive, context, 1, p->a[0], compiling_list);
+			glBegin(p->a[0]); break;
+		case OP_END:
+			primitive_watch_step(&replay_primitive, context, 0, 0, compiling_list);
+			glEnd(); break;
 		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); vgui_can_merge = -1; break;
@@ -1003,6 +1021,22 @@ static void texture_watch_test_notify(void) { texture_watch_test_count++; }
 
 int gl_batch_test(struct image *img)
 {
+	struct primitive_watch primitive = {0};
+	CGLContextObj c1 = (CGLContextObj)(uintptr_t)1, c2 = (CGLContextObj)(uintptr_t)2;
+	primitive_watch_step(&primitive, c1, 1, GL_TRIANGLES, 0);
+	if (primitive.active != -1) return 0;
+	primitive_watch_step(&primitive, c1, 0, 0, 0);
+	primitive_watch_step(&primitive, c1, 1, GL_POLYGON + 1, 0);
+	if (primitive.active != 0) return 0;
+	primitive_watch_step(&primitive, c1, 1, GL_TRIANGLES, 0);
+	primitive_watch_step(&primitive, c1, 1, GL_LINES, 0);
+	if (primitive.active != 1) return 0;
+	primitive_watch_step(&primitive, c1, 0, 0, 0);
+	if (primitive.active != 0) return 0;
+	primitive_watch_step(&primitive, c2, 1, GL_TRIANGLES, 0);
+	if (primitive.active != -1) return 0;
+	primitive_watch_step(&primitive, c2, 0, 0, 1);
+	if (primitive.active != -1) return 0;
 	struct watch_framebuffer state = {0};
 	watch_framebuffer_bind(&state, 1, 0, 0);
 	if (watch_framebuffer_alias(&state, 5) != 0) return 0;
