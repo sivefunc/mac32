@@ -300,6 +300,57 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 	maybe_report();
 }
 
+// --- Unaccounted-write marking: the two direct R_BuildLightMap callers -------
+//
+// R_ReUploadLightmap extends the dirty rect to the full surface extent before
+// R_BuildLightMap writes, so those writes are accounted for by the rect. Two
+// callers write the atlas through R_BuildLightMap WITHOUT extending the rect —
+// R_RenderBrushPoly (0xd8256) and _GL_CreateSurfaceLightmap (0xd9a6f) — so a
+// narrow upload that skips the side columns could leave stale GPU bytes there.
+// A kind-'R' wrapper marks the touched atlas rows unsafe before forwarding to
+// the original; the narrow-upload gate refuses to narrow a band carrying any
+// unsafe row (see lm_rect_safety_narrow_ok).
+//
+// Surface lightmap fields, verified against R_ReUploadLightmap and
+// GL_CreateSurfaceLightmap in the installed binary: lightmap index at +0x38,
+// atlas y at +0x20, signed height extent at +0x1a. The lightmap height in
+// texture rows is (height_extent >> 4) + 1, the engine's own packing formula.
+static lm_rect_row_safety lm_safety;	// conservative: all-unsafe until a full strip clears
+static g32 lm_build_orig;			// original _R_BuildLightMap (guest)
+
+static void lm_rect_build_write(uint32_t *args, struct hres *r)
+{
+	uint8_t *surf = G2H(args[0]);
+	if (surf) {
+		unsigned atlas = *(const uint32_t *)(surf + 0x38);
+		unsigned top = *(const uint32_t *)(surf + 0x20);
+		int16_t hext = *(const int16_t *)(surf + 0x1a);
+		lm_rect_safety_mark_unaccounted(&lm_safety, atlas, top,
+			(unsigned)((hext >> 4) + 1));
+	}
+	r->rax = gcallv(lm_build_orig, 3, args, NULL);
+}
+
+// Rewrite one `call _R_BuildLightMap` site to the wrapper stub. The site must
+// be an E8 whose rel32 currently resolves to the original; on any mismatch the
+// site is left untouched and the hook fails, so the caller aborts the patch and
+// an unhooked writer can never leave unsafe rows looking safe.
+static int valid_build_site(g32 site)
+{
+	uint8_t *call = G2H(site);
+	if (!call || *call != 0xe8) return 0;
+	int32_t rel;
+	memcpy(&rel, call + 1, sizeof rel);
+	return (g32)(site + 5 + rel) == lm_build_orig;
+}
+
+static void hook_build_site(g32 site, g32 host)
+{
+	uint8_t *call = G2H(site);
+	int32_t nrel = (int32_t)(host - (site + 5));
+	memcpy(call + 1, &nrel, sizeof nrel);
+}
+
 static int apply(struct image *img)
 {
 	const char *enabled = getenv("MAC32_LIGHTMAP_RECT");
@@ -311,11 +362,32 @@ static int apply(struct image *img)
 	static const uint8_t expected[] = { 0x8b, 0x45, 0xc4, 0xff, 0x10 };
 	if (memcmp(G2H(site), expected, sizeof expected)) return 0;
 
+	// Hook the two direct R_BuildLightMap writers that bypass the dirty rect
+	// (R_RenderBrushPoly, _GL_CreateSurfaceLightmap) so their writes mark the
+	// touched atlas rows unsafe. Both must hook or the patch aborts before the
+	// upload stub is installed: an unhooked writer would leave unsafe rows
+	// looking safe to the narrow gate.
+	lm_build_orig = macho_local_sym(img, "_R_BuildLightMap");
+	if (!lm_build_orig) return 0;
+	static struct hfn build_entry = { .name = "_LightmapRectBuildWrite", .kind = 'R',
+		.fn = (void *)lm_rect_build_write };
+	g32 bhost = hfn_stub(&build_entry);
+	if (!bhost) return 0;
+	g32 brush = macho_local_sym(img, "_R_RenderBrushPoly");
+	g32 createsurf = macho_local_sym(img, "_GL_CreateSurfaceLightmap");
+	if (!brush || !createsurf) return 0;
+	if (!valid_build_site(brush + 0x216) || !valid_build_site(createsurf + 0x18f)) return 0;
+	lm_rect_safety_init(&lm_safety);
+
 	static struct hfn entry = { .name = "_LightmapRectUpload", .kind = 'C', .fn = (void *)rect_upload };
 	g32 host = hfn_stub(&entry);
 	if (!host) return 0;
 	g32 stub = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
 	if (!stub) return 0;
+	hook_build_site(brush + 0x216, bhost);
+	hook_build_site(createsurf + 0x18f, bhost);
+	fprintf(stderr, "[lightmap-rect] build-writers hooked: orig=%#x brush=%#x createsurf=%#x\n",
+		lm_build_orig, brush + 0x216, createsurf + 0x18f);
 	// Replace the 5-byte `mov eax,[ebp-0x3c]; call [eax]` with a call into
 	// this stub. The stub pushes the captured dirty rect (width, left) and the
 	// QGL texsub entry point, calls the handler, then pops. Layout seen by the
