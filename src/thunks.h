@@ -64,13 +64,6 @@ g32 gl_batch_stub(const char *name, g32 fallback);
 void gl_batch_before(const char *name);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
-// Texture-mutation generation (gl_batch.c). Bumped before every host call
-// except the exact name "_LightmapSkipTexSub", independent of MAC32_GL_BATCH.
-// A skip consumer saves gl_texture_epoch() after forwarding a real upload and
-// may skip an identical repeat upload only while the generation is unchanged;
-// any other host call, batch replay, or explicit bump invalidates that belief.
-uint64_t gl_texture_epoch(void);
-void gl_texture_epoch_bump(void);
 int gl_state_cache_query(const char *name, const uint32_t *args, uint32_t *out);
 int gl_batch_test(struct image *img);
 g32 gl_batch_vgui_text_stub(void);

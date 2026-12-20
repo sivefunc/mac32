@@ -25,16 +25,6 @@ static int have_owner, compiling_list, compiling_executes;
 static CGLContextObj context;
 static g32 rec_base;
 
-// Texture-mutation generation. Bumped before every host call except the
-// lightmap skip wrapper (_LightmapSkipTexSub), and on batch replay, so any
-// intervening call invalidates a cached "this texture already holds these
-// bytes" belief. Deliberately conservative: a skip consumer saves the epoch
-// after forwarding a real upload and may skip an identical repeat only while
-// it is unchanged. Low hit rate is acceptable; correctness comes first.
-static _Atomic uint64_t texture_epoch = 1;
-uint64_t gl_texture_epoch(void) { return atomic_load(&texture_epoch); }
-void gl_texture_epoch_bump(void) { atomic_fetch_add(&texture_epoch, 1); }
-
 _Static_assert(offsetof(struct recorder, active) == 0 &&
                offsetof(struct recorder, stack_lo) == 4 &&
                offsetof(struct recorder, stack_hi) == 8 &&
@@ -519,9 +509,6 @@ static void flush(void)
 	}
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
 	rec->write=rec_base;
-	// Replay issued native GL outside hostcall_dispatch (including draws
-	// synthesized at flush time); invalidate cached texture beliefs.
-	gl_texture_epoch_bump();
 }
 
 // Called before every ordinary host call; also drains the queue when full.
@@ -535,10 +522,6 @@ static int batch_on(void)
 
 void gl_batch_before(const char *name)
 {
-	// Before every guard: invalidation must work with batching disabled too.
-	// The skip wrapper is excluded so its forwarded upload's own bump (via
-	// _glTexSubImage2D) is the generation the consumer saves afterwards.
-	if(strcmp(name,"_LightmapSkipTexSub")) atomic_fetch_add(&texture_epoch,1);
 	if(!batch_on())return;
 	if(!rec || !have_owner || !atomic_load(&rec->active))return;
 	if(rec->write==rec_base)return;
@@ -943,83 +926,6 @@ static int test_vgui_text(void)
 	return ok && glGetError() == GL_NO_ERROR;
 }
 
-// Adversarial texture-epoch test: the generation must change on every
-// mutating or unknown host call and stay put only for the exact skip
-// wrapper name, across overlapping strip uploads, texture delete/reuse,
-// redefinition, render-to-texture clears, and display lists.
-static int test_texture_epoch(void)
-{
-	int ok=1;
-	uint64_t e,saved;
-	g32 idp=gcalloc(1,4), strip=gcalloc(128*64*4,1);
-	g32 tex=host_lookup("_glGenTextures"), del=host_lookup("_glDeleteTextures");
-	g32 bind=host_lookup("_glBindTexture"), img=host_lookup("_glTexImage2D");
-	g32 sub=host_lookup("_glTexSubImage2D"), clear=host_lookup("_glClear");
-	g32 nlist=host_lookup("_glNewList"), endl=host_lookup("_glEndList"), call=host_lookup("_glCallList");
-	GLuint atlas=0,list=0;
-	if(!idp||!strip){fprintf(stderr,"epoch: oom\n");return 0;}
-	if(!tex||!del||!bind||!img||!sub||!clear||!nlist||!endl||!call){
-		fprintf(stderr,"epoch: missing thunks\n");ok=0;goto done;
-	}
-	// Name semantics: exact wrapper excluded; near misses and real calls bump.
-	gl_batch_before("_glFinish");	// drain: a queued flush would itself bump
-	e=gl_texture_epoch();
-	gl_batch_before("_LightmapSkipTexSub");
-	if(gl_texture_epoch()!=e){fprintf(stderr,"epoch: wrapper bumped\n");ok=0;}
-	gl_batch_before("_LightmapSkipTexSubX");
-	if(gl_texture_epoch()<=e){fprintf(stderr,"epoch: near miss did not bump\n");ok=0;}
-	e=gl_texture_epoch();
-	gl_batch_before("_malloc");
-	if(gl_texture_epoch()<=e){fprintf(stderr,"epoch: unknown call did not bump\n");ok=0;}
-	// Forward a strip upload through the same dispatch the game uses; the
-	// consumer saves the epoch afterwards, like the lightmap skip slot does.
-	gcall(tex,2,1,idp); atlas=*(GLuint *)G2H(idp);
-	gcall(bind,2,GL_TEXTURE_2D,atlas);
-	gcall(img,9,GL_TEXTURE_2D,0,GL_RGBA8,128,128,0,GL_RGBA,GL_UNSIGNED_BYTE,0);
-	gcall(sub,9,GL_TEXTURE_2D,0,0,0,128,64,GL_RGBA,GL_UNSIGNED_BYTE,strip);
-	saved=gl_texture_epoch();
-	gl_batch_before("_glFinish");	// drain before the wrapper-only repeat
-	e=gl_texture_epoch();
-	gl_batch_before("_LightmapSkipTexSub");
-	if(gl_texture_epoch()!=e){fprintf(stderr,"epoch: wrapper repeat moved\n");ok=0;}
-	// Overlapping strip upload invalidates the saved belief.
-	gcall(sub,9,GL_TEXTURE_2D,0,0,32,128,64,GL_RGBA,GL_UNSIGNED_BYTE,strip);
-	if(gl_texture_epoch()==saved){fprintf(stderr,"epoch: overlapping strip did not invalidate\n");ok=0;}
-	// Delete and regenerate: the name may come back; beliefs must not survive.
-	saved=gl_texture_epoch();
-	gcall(del,2,1,idp);
-	gcall(tex,2,1,idp);
-	atlas=*(GLuint *)G2H(idp);
-	if(gl_texture_epoch()==saved){fprintf(stderr,"epoch: delete/reuse did not invalidate\n");ok=0;}
-	// Redefinition and render-to-texture clear through dispatch invalidate.
-	saved=gl_texture_epoch();
-	gcall(bind,2,GL_TEXTURE_2D,atlas);
-	gcall(img,9,GL_TEXTURE_2D,0,GL_RGBA8,128,128,0,GL_RGBA,GL_UNSIGNED_BYTE,0);
-	if(gl_texture_epoch()==saved){fprintf(stderr,"epoch: redefinition did not invalidate\n");ok=0;}
-	GLuint fb=0;
-	glGenFramebuffersEXT(1,&fb);
-	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb);
-	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,atlas,0);
-	saved=gl_texture_epoch();
-	gcall(clear,1,GL_COLOR_BUFFER_BIT);
-	if(gl_texture_epoch()==saved){fprintf(stderr,"epoch: render-to-texture clear did not invalidate\n");ok=0;}
-	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,0);
-	glDeleteFramebuffersEXT(1,&fb);
-	// A display list call invalidates even though its contents ran natively.
-	list=glGenLists(1);
-	gcall(nlist,2,list,GL_COMPILE);
-	gcall(sub,9,GL_TEXTURE_2D,0,64,0,128,64,GL_RGBA,GL_UNSIGNED_BYTE,strip);
-	gcall(endl,0);
-	saved=gl_texture_epoch();
-	gcall(call,1,list);
-	if(gl_texture_epoch()==saved){fprintf(stderr,"epoch: call list did not invalidate\n");ok=0;}
-done:
-	if(list)glDeleteLists(list,1);
-	if(atlas)glDeleteTextures(1,&atlas);
-	gfree(idp);gfree(strip);
-	return ok;
-}
-
 // Optional offscreen test, run through the same guest stubs used by games.
 int gl_batch_test(struct image *img)
 {
@@ -1120,7 +1026,6 @@ int gl_batch_test(struct image *img)
 	gfree(rgb);
 	if (!test_particle_triangle()) { fprintf(stderr, "packed particle replay differs\n"); ok = 0; }
 	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
-	if (!test_texture_epoch()) { fprintf(stderr, "texture epoch invalidation differs\n"); ok = 0; }
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
