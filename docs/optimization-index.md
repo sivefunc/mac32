@@ -8,6 +8,8 @@ Preserve original gameplay, visuals, effects, input, and networking while achiev
 
 Use [Xash3D FWGS upstream](https://github.com/FWGS/xash3d-fwgs) as a primary source reference when understanding GoldSrc rendering, lightmaps, dynamic lights, particles, BSP traversal, studio models, and engine state. Consult relevant upstream routines before repeatedly reconstructing an algorithm solely from disassembly.
 
+A shallow local clone is available at `/Users/vakesz/projects/references/xash3d-fwgs`. Search it with `rg` and record its current commit when citing implementation details. It is a reference checkout outside the Mac32 repository.
+
 Confirm differences against the installed Steam engine and its disassembly. Similar source does not establish identical layouts, side effects, texture lifetime, or update order. Review licensing before reusing implementation code.
 
 ## Verification
