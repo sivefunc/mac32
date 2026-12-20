@@ -521,10 +521,12 @@ static int batch_on(void)
 }
 
 static void (*texture_invalidate)(void);
+static int texture_framebuffer_seen;
 
 void gl_texture_watch(void (*invalidate)(void))
 {
 	texture_invalidate = invalidate;
+	texture_framebuffer_seen = 0;
 }
 
 static int texture_mutation(const char *name)
@@ -549,7 +551,11 @@ void gl_batch_before(const char *name)
 		flush();
 		if(current!=context)CGLSetCurrentContext(current);
 	}
-	if (texture_invalidate && texture_mutation(name)) texture_invalidate();
+	if (texture_invalidate) {
+		if (!strncmp(name, "_glBindFramebuffer", 18) ||
+		    !strncmp(name, "_glFramebufferTexture", 21)) texture_framebuffer_seen = 1;
+		if (texture_framebuffer_seen || texture_mutation(name)) texture_invalidate();
+	}
 }
 
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
@@ -953,16 +959,20 @@ int gl_batch_test(struct image *img)
 {
 	static const char *const watched[] = { "_glTexImage2D", "_glTexSubImage2D",
 		"_glDeleteTextures", "_glCopyTexSubImage2D", "_glCompressedTexImage2DARB",
-		"_glFramebufferTexture2DEXT", "_glCallList", "_CGLDestroyContext",
+		"_glCallList", "_CGLDestroyContext",
 		"_SDL_GL_DeleteContext" };
 	texture_watch_test_count = 0;
 	gl_texture_watch(texture_watch_test_notify);
 	for (unsigned i = 0; i < sizeof watched / sizeof watched[0]; i++) gl_batch_before(watched[i]);
 	gl_batch_before("_glColor4f");
 	unsigned watch_count = texture_watch_test_count;
+	gl_batch_before("_glBindFramebufferEXT");
+	gl_batch_before("_glColor4f");
+	unsigned framebuffer_count = texture_watch_test_count;
 	gl_texture_watch(NULL);
 	gl_batch_before("_glTexImage2D");
-	if (watch_count != sizeof watched / sizeof watched[0] || texture_watch_test_count != watch_count) {
+	if (watch_count != sizeof watched / sizeof watched[0] || framebuffer_count != watch_count + 2 ||
+	    texture_watch_test_count != framebuffer_count) {
 		fprintf(stderr, "texture watch notifications: WRONG\n");
 		return 0;
 	}

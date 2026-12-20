@@ -210,11 +210,25 @@ static int readback(uint32_t format)
 static lm_rect_row_safety lm_safety;
 static CGLContextObj lm_context;
 static struct { uint32_t base; GLint texture; int known; } lm_identity[LM_RECT_MAX_ATLASES];
+static unsigned lm_own_upload_depth;
 
 static void lm_reset(void)
 {
 	lm_rect_safety_init(&lm_safety);
 	memset(lm_identity, 0, sizeof lm_identity);
+}
+
+static void lm_invalidate(void)
+{
+	if (!lm_own_upload_depth) lm_reset();
+}
+
+static uint64_t lm_forward_upload(g32 func, uint32_t *args)
+{
+	lm_own_upload_depth++;
+	uint64_t result = gcallv(func, 9, args, NULL);
+	lm_own_upload_depth--;
+	return result;
 }
 
 static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
@@ -291,7 +305,7 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 		GLint saved_rowlen = 0;
 		glGetIntegerv(GL_UNPACK_ROW_LENGTH, &saved_rowlen);
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, 128);
-		r->rax = gcallv(func, 9, ngl, NULL);
+		r->rax = lm_forward_upload(func, ngl);
 		glPixelStorei(GL_UNPACK_ROW_LENGTH, saved_rowlen);
 		n_narrowed++;
 		// Post-upload verification (bounded to the first 32 narrow uploads):
@@ -322,7 +336,7 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 			}
 		}
 	} else {
-		r->rax = gcallv(func, 9, gl, NULL);
+		r->rax = lm_forward_upload(func, gl);
 		if (!fwd_only && lm_rect_callshape_ok(gl[0], gl[1], gl[2], gl[4], gl[6], gl[7], left, width) &&
 		    transfer_identity() && lm_rect_band_fits((unsigned)rb_height, gl[3], gl[5]) &&
 		    G2H(gl[8]) && readback(gl[6])) {
@@ -467,6 +481,7 @@ static int apply(struct image *img)
 	rel = stub - (site + 5);
 	memcpy(call + 1, &rel, 4);
 	memcpy(G2H(site), call, sizeof call);
+	gl_texture_watch(lm_invalidate);
 	fprintf(stderr, "[lightmap-rect] installed: site=%#x stub=%#x host=%#x\n", site, stub, host);
 	atexit(rect_report);
 	return 1;
