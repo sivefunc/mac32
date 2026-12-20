@@ -9,7 +9,7 @@
 // ---- the list: one entry per file in patches/ ----------------------------------
 extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_frametimes, patch_goldsrc_engine_profile, patch_goldsrc_lambert, patch_goldsrc_client_profile, patch_goldsrc_client_math, patch_goldsrc_particles;
 extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
-extern const struct guest_patch patch_goldsrc_world;
+extern const struct guest_patch patch_goldsrc_world, patch_goldsrc_vgui_text;
 static const struct guest_patch *const all[] = {
 	&patch_source2024_vguimatsurface,
 	&patch_css2024_launcher,
@@ -25,6 +25,7 @@ static const struct guest_patch *const all[] = {
 	&patch_goldsrc_client_math,
 	&patch_goldsrc_particles,
 	&patch_goldsrc_world,
+	&patch_goldsrc_vgui_text,
 	&patch_goldsrc_engine_profile,
 };
 

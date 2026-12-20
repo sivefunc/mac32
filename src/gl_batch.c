@@ -25,6 +25,13 @@ static int have_owner, compiling_list, compiling_executes;
 static CGLContextObj context;
 static g32 rec_base;
 
+_Static_assert(offsetof(struct recorder, active) == 0 &&
+               offsetof(struct recorder, stack_lo) == 4 &&
+               offsetof(struct recorder, stack_hi) == 8 &&
+               offsetof(struct recorder, write) == 12 &&
+               sizeof(struct command) == 20,
+               "particle queue guest layout");
+
 enum {
 	OP_VERTEX3F, OP_VERTEX3FV, OP_TEXCOORD2F, OP_TEXCOORD2FV,
 	OP_MULTITEXCOORD2FARB, OP_MULTITEXCOORD2F,
@@ -39,7 +46,7 @@ enum {
 	OP_DEPTH_FUNC, OP_CULL_FACE, OP_FRONT_FACE, OP_POLYGON_MODE,
 	OP_SHADE_MODEL, OP_HINT, OP_LINE_WIDTH, OP_POINT_SIZE, OP_POLYGON_OFFSET,
 	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI,
-	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER, NOPS
+	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER, NOPS, OP_PARTICLE_TRIANGLE = NOPS
 };
 struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
@@ -255,6 +262,7 @@ static int filt_enable(GLenum cap,int on)
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
+static uint64_t bstats_text_glyphs, bstats_text_draws;
 static double bstats_epoch;
 static const char *bstats_trig_name[32];
 static uint64_t bstats_trig_count[32];
@@ -275,10 +283,116 @@ static void bstats_report(double now)
 	bstats_ntrig=0;
 	fprintf(stderr," ops:");
 	for(int i=0;i<NOPS;i++)if(bstats_cmds[i])fprintf(stderr," %s=%llu",ops[i].name+1,(unsigned long long)bstats_cmds[i]);
+	if (bstats_text_glyphs) fprintf(stderr, " text_glyphs=%llu text_draws=%llu", bstats_text_glyphs, bstats_text_draws);
 	fprintf(stderr,"\n");
+	bstats_text_glyphs = bstats_text_draws = 0;
 	for(int i=0;i<NOPS;i++)bstats_cmds[i]=0;
 	bstats_flushes=bstats_total_cmds=bstats_ns=0;bstats_epoch=now;
 }
+
+enum { OP_VGUI_TEXT = NOPS + 1, VGUI_TEXT_SLOTS = 4, VGUI_MAX_GLYPHS = 128 };
+
+struct vgui_text_record {
+	uint32_t op, color, original_vertices, reserved;
+	float vertices[4][4];
+};
+
+_Static_assert(sizeof(struct vgui_text_record) == VGUI_TEXT_SLOTS * sizeof(struct command),
+               "VGUI record size must match its slots");
+
+static int vgui_text_arrays(void)
+{
+	static const GLenum other_arrays[] = {
+		GL_COLOR_ARRAY, GL_NORMAL_ARRAY, GL_EDGE_FLAG_ARRAY, GL_INDEX_ARRAY,
+		GL_SECONDARY_COLOR_ARRAY, GL_FOG_COORD_ARRAY,
+	};
+	for (unsigned i = 0; i < sizeof other_arrays / sizeof other_arrays[0]; ++i)
+		if (glIsEnabled(other_arrays[i])) return 0;
+	GLint program, original_unit, units;
+	glGetIntegerv(GL_CURRENT_PROGRAM, &program);
+	if (program) return 0;
+	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE, &original_unit);
+	glGetIntegerv(GL_MAX_TEXTURE_UNITS, &units);
+	int ok = 1;
+	for (GLint unit = GL_TEXTURE0; unit < GL_TEXTURE0 + units; ++unit) {
+		if (unit == original_unit) continue;
+		glClientActiveTexture(unit);
+		if (glIsEnabled(GL_TEXTURE_COORD_ARRAY)) {
+			ok = 0;
+			break;
+		}
+	}
+	glClientActiveTexture(original_unit);
+	return ok;
+}
+
+static void vgui_text_state(uint32_t color)
+{
+	glEnableClientState(GL_VERTEX_ARRAY);
+	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+	if (filt_enable(GL_TEXTURE_2D, 1)) glEnable(GL_TEXTURE_2D);
+	if (filt_enable(GL_BLEND, 1)) glEnable(GL_BLEND);
+	int u = filt_unit();
+	if (u < 0 || !filt.env_ok[u] || filt.env_mode[u] != GL_MODULATE) {
+		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		if (u >= 0) {
+			filt.env_ok[u] = 1;
+			filt.env_mode[u] = GL_MODULATE;
+		}
+	}
+	if (!filt.blend_ok || filt.blend_s != GL_SRC_ALPHA || filt.blend_d != GL_ONE_MINUS_SRC_ALPHA) {
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		filt.blend_ok = 1;
+		filt.blend_s = GL_SRC_ALPHA;
+		filt.blend_d = GL_ONE_MINUS_SRC_ALPHA;
+	}
+	glColor4ub(color, color >> 8, color >> 16, color >> 24);
+}
+
+static void vgui_text_pointers(const float (*vertices)[4])
+{
+	glVertexPointer(2, GL_FLOAT, sizeof *vertices, (const uint8_t *)vertices + 2 * sizeof(float));
+	glTexCoordPointer(2, GL_FLOAT, sizeof *vertices, vertices);
+}
+
+static const struct command *vgui_text_draw(const struct command *first, const struct command *end,
+                                           GLint *array_buffer, int *can_merge, int stats)
+{
+	static float vertices[4 * VGUI_MAX_GLYPHS][4];
+	const uint32_t color = first->a[0], guest_vertices = first->a[1];
+	const struct command *next = first + VGUI_TEXT_SLOTS;
+	unsigned glyphs = 1;
+	if (*array_buffer < 0) glGetIntegerv(GL_ARRAY_BUFFER_BINDING, array_buffer);
+	int unit = filt_unit();
+	uint32_t texture = unit >= 0 && filt.bound_ok[unit] ? filt.bound[unit] : 0;
+	if (!*array_buffer) {
+		memcpy(vertices, (const uint8_t *)first + offsetof(struct vgui_text_record, vertices), sizeof vertices[0] * 4);
+		while (glyphs < VGUI_MAX_GLYPHS && next < end) {
+			const struct command *quad = next;
+			if (texture && quad->op == OP_BIND_TEXTURE && quad->a[0] == GL_TEXTURE_2D && quad->a[1] == texture)
+				++quad;
+			if (end - quad < VGUI_TEXT_SLOTS || quad->op != OP_VGUI_TEXT ||
+			    quad->a[0] != color || quad->a[1] != guest_vertices) break;
+			if (*can_merge < 0) *can_merge = !compiling_list && vgui_text_arrays();
+			if (!*can_merge) break;
+			memcpy(vertices + glyphs * 4, (const uint8_t *)quad + offsetof(struct vgui_text_record, vertices),
+			       sizeof vertices[0] * 4);
+			++glyphs;
+			next = quad + VGUI_TEXT_SLOTS;
+		}
+	}
+	vgui_text_state(color);
+	vgui_text_pointers(*array_buffer ? G2H(guest_vertices) : vertices);
+	glDrawArrays(GL_QUADS, 0, glyphs * 4);
+	if (!*array_buffer) vgui_text_pointers(G2H(guest_vertices));
+	if (filt_enable(GL_BLEND, 0)) glDisable(GL_BLEND);
+	if (stats) {
+		bstats_text_glyphs += glyphs;
+		bstats_text_draws++;
+	}
+	return next;
+}
+
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
@@ -286,7 +400,35 @@ static void flush(void)
 	double t0=0;
 	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
+	GLint vgui_array_buffer = -1;
+	int vgui_can_merge = -1;
 	for(struct command *p=rec->commands;p<end;p++) {
+		if (p->op == OP_VGUI_TEXT) {
+			p = (struct command *)vgui_text_draw(p, end, &vgui_array_buffer, &vgui_can_merge, stats) - 1;
+			continue;
+		}
+		if (p->op == OP_PARTICLE_TRIANGLE) {
+			float origin[3], first[3], second[3];
+			const uint32_t color = p[0].a[0];
+			memcpy(origin, p[0].a + 1, sizeof origin);
+			memcpy(first, p[1].a, sizeof first);
+			memcpy(second, p[2].a, sizeof second);
+			glColor3ub((GLubyte)color, (GLubyte)(color >> 8), (GLubyte)(color >> 16));
+			glTexCoord2f(0, 0);
+			glVertex3fv(origin);
+			glTexCoord2f(1, 0);
+			glVertex3fv(first);
+			glTexCoord2f(0, 1);
+			glVertex3fv(second);
+			if (stats) {
+				bstats_cmds[OP_COLOR3UBV]++;
+				bstats_cmds[OP_TEXCOORD2F] += 3;
+				bstats_cmds[OP_VERTEX3FV]++;
+				bstats_cmds[OP_VERTEX3F] += 2;
+			}
+			p += 2;
+			continue;
+		}
 		if(stats)bstats_cmds[p->op]++;
 		float f[4]; memcpy(f,p->a,sizeof f);
 		switch(p->op) {
@@ -304,8 +446,8 @@ static void flush(void)
 		case OP_END: glEnd(); break;
 		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
-		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); break;
-		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); break;
+		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); vgui_can_merge = -1; break;
+		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); vgui_can_merge = -1; break;
 		case OP_BIND_TEXTURE: {
 			int u=filt_unit();
 			if(p->a[0]==GL_TEXTURE_2D && u>=0) {
@@ -572,6 +714,96 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	return code;
 }
 
+g32 gl_batch_vgui_text_stub(void)
+{
+	if (!rec || !batch_on()) return 0;
+	g32 code = low_pages(256, PROT_READ | PROT_WRITE | PROT_EXEC);
+	uint8_t *p = G2H(code), *branches[4];
+#define BYTE(x) (*p++ = (x))
+#define IMM(x) do { uint32_t v = (x); memcpy(p, &v, 4); p += 4; } while (0)
+#define JCC(i, op) do { BYTE(op); branches[i] = p++; } while (0)
+	BYTE(0x89); BYTE(0xe0);                         // mov eax,esp
+	BYTE(0x3b); BYTE(0x05); IMM(H2G(&rec->stack_lo)); // cmp eax,[stack_lo]
+	JCC(0, 0x72);                                 // jb fallback
+	BYTE(0x3b); BYTE(0x05); IMM(H2G(&rec->stack_hi));
+	JCC(1, 0x73);                                 // jae fallback
+	BYTE(0x83); BYTE(0x3d); IMM(H2G(&rec->active)); BYTE(1);
+	JCC(2, 0x75);                                 // jne fallback
+	BYTE(0xa1); IMM(H2G(&rec->write));              // mov eax,[write]
+	BYTE(0x3d); IMM(H2G(rec->commands + CAPACITY - VGUI_TEXT_SLOTS));
+	JCC(3, 0x77);                                 // ja fallback
+	BYTE(0xc7); BYTE(0x00); IMM(OP_VGUI_TEXT);      // mov [eax],op
+	BYTE(0x8b); BYTE(0x54); BYTE(0x24); BYTE(4);    // mov edx,[esp+4]
+	BYTE(0x8b); BYTE(0x4c); BYTE(0x24); BYTE(8);    // mov ecx,[esp+8]
+	BYTE(0x89); BYTE(0x48); BYTE(4);                // mov [eax+4],ecx
+	BYTE(0x89); BYTE(0x50); BYTE(8);                // mov [eax+8],edx
+	for (unsigned i = 0; i < 4; ++i) {
+		BYTE(0x0f); BYTE(0x10); BYTE(0x42); BYTE(16 * i);       // movups xmm0,[edx+i*16]
+		BYTE(0x0f); BYTE(0x11); BYTE(0x40); BYTE(16 + 16 * i);  // movups [eax+16+i*16],xmm0
+	}
+	BYTE(0x83); BYTE(0xc0); BYTE(sizeof(struct vgui_text_record));
+	BYTE(0xa3); IMM(H2G(&rec->write));               // mov [write],eax
+	BYTE(0xb8); IMM(1); BYTE(0xc3);                  // return 1
+	for (unsigned i = 0; i < 4; ++i) *branches[i] = p - (branches[i] + 1);
+	BYTE(0x31); BYTE(0xc0); BYTE(0xc3);             // return 0, queue untouched
+#undef JCC
+#undef IMM
+#undef BYTE
+	return code;
+}
+
+int gl_batch_particle_queue(struct gl_particle_queue *queue)
+{
+	if (!rec) return 0;
+	*queue = (struct gl_particle_queue) {
+		.base = H2G(rec),
+		.last = H2G(rec->commands + CAPACITY - 3),
+		.opcode = OP_PARTICLE_TRIANGLE,
+	};
+	return 1;
+}
+
+static int test_particle_triangle(void)
+{
+	if (!rec) return 1;
+	struct command baseline[] = {
+		{OP_BEGIN, {GL_TRIANGLES}},
+		{OP_COLOR3UBV, {0xe517729e}},
+		{OP_TEXCOORD2F, {0, 0}},
+		{OP_VERTEX3FV, {0xbf400000, 0xbf400000, 0}},
+		{OP_TEXCOORD2F, {0x3f800000, 0}},
+		{OP_VERTEX3F, {0x3f400000, 0xbf400000, 0}},
+		{OP_TEXCOORD2F, {0, 0x3f800000}},
+		{OP_VERTEX3F, {0, 0x3f400000, 0}},
+		{OP_END, {0}},
+	};
+	struct command packed[] = {
+		baseline[0],
+		{OP_PARTICLE_TRIANGLE, {0xe517729e, 0xbf400000, 0xbf400000, 0}},
+		{0, {0x3f400000, 0xbf400000, 0}},
+		{0, {0, 0x3f400000, 0}},
+		baseline[8],
+	};
+	unsigned char pixels[2][16 * 16 * 4];
+	GLfloat color[2][4], uv[2][4];
+	const struct command *commands[] = {baseline, packed};
+	const size_t sizes[] = {sizeof baseline, sizeof packed};
+	for (unsigned i = 0; i < 2; ++i) {
+		glClear(GL_COLOR_BUFFER_BIT);
+		memcpy(rec->commands, commands[i], sizes[i]);
+		rec->write = rec_base + sizes[i];
+		flush();
+		glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[i]);
+		glGetFloatv(GL_CURRENT_COLOR, color[i]);
+		glGetFloatv(GL_CURRENT_TEXTURE_COORDS, uv[i]);
+		if (glGetError() != GL_NO_ERROR) return 0;
+	}
+	return pixels[0][4 * (8 * 16 + 8)] == 0x9e &&
+	       !memcmp(pixels[0], pixels[1], sizeof pixels[0]) &&
+	       !memcmp(color[0], color[1], sizeof color[0]) &&
+	       !memcmp(uv[0], uv[1], sizeof uv[0]);
+}
+
 static int test_array_pointers(GLuint buffer)
 {
 	g32 bind=host_lookup("_glBindBuffer"),unit=host_lookup("_glClientActiveTexture");
@@ -614,6 +846,84 @@ static int test_array_pointers(GLuint buffer)
 	gfree(data);
 	if(!ok)fprintf(stderr,"GL array pointer batching or ordering failed\n");
 	return ok;
+}
+
+static int test_vgui_text(void)
+{
+	if (!rec) return 1;
+	const float quads[2][4][4] = {
+		{{0,0,-1,-1}, {1,0,0.5,-1}, {1,1,0.5,0.5}, {0,1,-1,0.5}},
+		{{0,0,-0.5,-0.5}, {1,0,1,-0.5}, {1,1,1,1}, {0,1,-0.5,1}},
+	};
+	const uint32_t color = 0x80e169b8;
+	const uint8_t atlas[] = {255,153,85,255, 115,255,155,205,
+	                         85,102,255,172, 238,187,255,225};
+	GLuint texture;
+	glGenTextures(1, &texture);
+	gcall(host_lookup("_glActiveTexture"), 1, GL_TEXTURE0);
+	gcall(host_lookup("_glBindTexture"), 2, GL_TEXTURE_2D, texture);
+	gcall(host_lookup("_glFinish"), 0);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 2, 2, 0, GL_RGBA, GL_UNSIGNED_BYTE, atlas);
+	glClientActiveTexture(GL_TEXTURE1);
+	glDisableClientState(GL_TEXTURE_COORD_ARRAY);
+	glClientActiveTexture(GL_TEXTURE0);
+	glDisableClientState(GL_COLOR_ARRAY);
+
+	uint8_t pixels[2][16 * 16 * 4];
+	glClear(GL_COLOR_BUFFER_BIT);
+	for (unsigned i = 0; i < 2; ++i) {
+		glEnableClientState(GL_VERTEX_ARRAY);
+		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+		glEnable(GL_TEXTURE_2D);
+		glEnable(GL_BLEND);
+		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
+		glColor4ub(0xb8, 0x69, 0xe1, 0x80);
+		glVertexPointer(2, GL_FLOAT, sizeof quads[i][0], &quads[i][0][2]);
+		glTexCoordPointer(2, GL_FLOAT, sizeof quads[i][0], &quads[i][0][0]);
+		glDrawArrays(GL_QUADS, 0, 4);
+		glDisable(GL_BLEND);
+	}
+	glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[0]);
+
+	glClear(GL_COLOR_BUFFER_BIT);
+	g32 original = gcalloc(1, sizeof quads[0]);
+	g32 record = gl_batch_vgui_text_stub();
+	for (unsigned i = 0; i < 2; ++i) {
+		memcpy(G2H(original), quads[i], sizeof quads[i]);
+		if (!gcall(record, 2, original, color)) {
+			gfree(original);
+			glDeleteTextures(1, &texture);
+			return 0;
+		}
+	}
+	GLint buffer = -1;
+	int can_merge = -1;
+	const struct command *end = G2H(rec->write);
+	const struct command *next = vgui_text_draw(rec->commands, end, &buffer, &can_merge, 0);
+	rec->write = rec_base;
+	glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[1]);
+	void *vertex, *uv;
+	glGetPointerv(GL_VERTEX_ARRAY_POINTER, &vertex);
+	glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER, &uv);
+	int ok = next == end && can_merge == 1 && pixels[0][0] != 0 &&
+	         !memcmp(pixels[0], pixels[1], sizeof pixels[0]) &&
+	         vertex == G2H(original + 8) && uv == G2H(original) &&
+	         !glIsEnabled(GL_BLEND) && glGetError() == GL_NO_ERROR;
+	struct command *second = rec->commands + VGUI_TEXT_SLOTS;
+	second->a[0] ^= 1;
+	if (vgui_text_draw(rec->commands, end, &buffer, &can_merge, 0) != second) ok = 0;
+	second->a[0] ^= 1;
+	memmove(second + 1, second, VGUI_TEXT_SLOTS * sizeof *second);
+	*second = (struct command){OP_BIND_TEXTURE, {GL_TEXTURE_2D, texture}};
+	if (vgui_text_draw(rec->commands, end + 1, &buffer, &can_merge, 0) != end + 1) ok = 0;
+	second->a[1] = 0;
+	if (vgui_text_draw(rec->commands, end + 1, &buffer, &can_merge, 0) != second) ok = 0;
+	gfree(original);
+	glDeleteTextures(1, &texture);
+	return ok && glGetError() == GL_NO_ERROR;
 }
 
 // Optional offscreen test, run through the same guest stubs used by games.
@@ -714,6 +1024,8 @@ int gl_batch_test(struct image *img)
 		fprintf(stderr,"color3ubv %f %f %f %f\n",current_color[0],current_color[1],current_color[2],current_color[3]);ok=0;
 	}
 	gfree(rgb);
+	if (!test_particle_triangle()) { fprintf(stderr, "packed particle replay differs\n"); ok = 0; }
+	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;

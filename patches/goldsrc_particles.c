@@ -85,6 +85,8 @@ extern const uint8_t particle_projection_start[], particle_projection_end[];
 extern const uint8_t particle_projection_resume[], particle_projection_constants[];
 extern const uint8_t particle_first_start[], particle_first_end[], particle_first_resume[];
 extern const uint8_t particle_second_start[], particle_second_end[], particle_second_resume[];
+extern const uint8_t particle_submit_start[], particle_submit_constants[], particle_submit_fallback_resume[];
+extern const uint8_t particle_submit_middle[], particle_submit_finish[], particle_submit_resume[], particle_submit_end[];
 __asm__(
 	".text\n\t.code32\n\t"
 	"_particle_projection_start:\n\t"
@@ -153,6 +155,70 @@ __asm__(
 	"_particle_second_start:\n\t"
 	PARTICLE_CORNER("_particle_second", "-0x58", "-0x50")
 	"_particle_second_end:\n\t"
+	"_particle_submit_start:\n\t"
+	".byte 0xba\n\t"
+	"_particle_submit_constants: .long 0\n\t"
+	"mov (%edx), %eax\n\t"
+	"lea -4(%esp), %ecx\n\t"
+	"cmp 4(%eax), %ecx\n\t"
+	"jb 1f\n\t"
+	"cmp 8(%eax), %ecx\n\t"
+	"jae 1f\n\t"
+	"cmpl $1, (%eax)\n\t"
+	"jne 1f\n\t"
+	"mov 12(%eax), %eax\n\t"
+	"cmp 4(%edx), %eax\n\t"
+	"ja 1f\n\t"
+	"mov 0xa727b(%edi), %ecx\n\t"
+	"mov (%ecx), %ecx\n\t"
+	"cmp 12(%edx), %ecx\n\t"
+	"jne 1f\n\t"
+	"mov 0xa66f7(%edi), %ecx\n\t"
+	"mov %ecx, -0xdc(%ebp)\n\t"
+	"mov (%ecx), %ecx\n\t"
+	"cmp 16(%edx), %ecx\n\t"
+	"jne 1f\n\t"
+	"mov 0xa6707(%edi), %ecx\n\t"
+	"mov (%ecx), %ecx\n\t"
+	"cmp 20(%edx), %ecx\n\t"
+	"jne 1f\n\t"
+	"mov 0xa6703(%edi), %ecx\n\t"
+	"mov (%ecx), %ecx\n\t"
+	"cmp 24(%edx), %ecx\n\t"
+	"je 2f\n\t"
+	"1: mov 0xa727b(%edi), %eax\n\t"
+	PARTICLE_RESUME("_particle_submit_fallback")
+	"2: mov %eax, %ebx\n\t"
+	"mov 8(%edx), %eax\n\t"
+	"mov %eax, (%ebx)\n\t"
+	"mov -0x5c(%ebp), %eax\n\t"
+	"mov %eax, 4(%ebx)\n\t"
+	"mov (%esi), %eax\n\t"
+	"mov %eax, 8(%ebx)\n\t"
+	"mov 4(%esi), %eax\n\t"
+	"mov %eax, 12(%ebx)\n\t"
+	"mov 8(%esi), %eax\n\t"
+	"mov %eax, 16(%ebx)\n\t"
+	"_particle_submit_middle:\n\t"
+	"mov (%esp), %eax\n\t"
+	"mov %eax, 24(%ebx)\n\t"
+	"mov 4(%esp), %eax\n\t"
+	"mov %eax, 28(%ebx)\n\t"
+	"mov 8(%esp), %eax\n\t"
+	"mov %eax, 32(%ebx)\n\t"
+	"_particle_submit_finish:\n\t"
+	"mov (%esp), %eax\n\t"
+	"mov %eax, 44(%ebx)\n\t"
+	"mov 4(%esp), %eax\n\t"
+	"mov %eax, 48(%ebx)\n\t"
+	"mov 8(%esp), %eax\n\t"
+	"mov %eax, 52(%ebx)\n\t"
+	"lea 60(%ebx), %eax\n\t"
+	"mov (%edx), %edx\n\t"
+	"mov %eax, 12(%edx)\n\t"
+	"mov 0xa6703(%edi), %ebx\n\t"
+	PARTICLE_RESUME("_particle_submit")
+	"_particle_submit_end:\n\t"
 	".code64\n");
 
 static void particle_jump(g32 from, g32 to)
@@ -161,6 +227,56 @@ static void particle_jump(g32 from, g32 to)
 	uint32_t rel = to - (from + 5);
 	code[0] = 0xe9;
 	memcpy(code + 1, &rel, sizeof rel);
+}
+
+static g32 particle_copy(g32 at, const uint8_t *start, const uint8_t *end)
+{
+	size_t length = (uintptr_t)end - (uintptr_t)start;
+	memcpy(G2H(at), start, length);
+	return at + (g32)length;
+}
+
+static g32 particle_submit_corner(g32 at, const uint8_t *start, const uint8_t *end,
+                                  const uint8_t *resume, const uint8_t *original, size_t length)
+{
+	g32 fallback = particle_copy(at, start, end);
+	memcpy(G2H(fallback), original, length);
+	g32 next = fallback + (g32)length;
+	particle_jump(at + ((uintptr_t)resume - (uintptr_t)start), next);
+	return next;
+}
+
+static void install_submission(g32 fn, g32 at, const uint8_t *first, size_t first_len,
+                               const uint8_t *second, size_t second_len)
+{
+	const char *enabled = getenv("MAC32_GL_PARTICLE_RECORD");
+	if (!enabled || strcmp(enabled, "1")) return;
+	g32 entry = fn + 0xe0113 - 0xdfc90;
+	if (memcmp(G2H(entry), "\x8b\x87\x7b\x72\x0a\x00", 6)) return;
+	struct {
+		struct gl_particle_queue queue;
+		g32 color, uv, origin, corner;
+	} constants = {
+		.color = host_lookup("_glColor3ubv"),
+		.uv = host_lookup("_glTexCoord2f"),
+		.origin = host_lookup("_glVertex3fv"),
+		.corner = host_lookup("_glVertex3f"),
+	};
+	if (!constants.color || !constants.uv || !constants.origin || !constants.corner ||
+	    !gl_batch_particle_queue(&constants.queue)) return;
+
+	memcpy(G2H(at), &constants, sizeof constants);
+	g32 start = at + sizeof constants;
+	g32 next = particle_copy(start, particle_submit_start, particle_submit_middle);
+	g32 data_field = start + ((uintptr_t)particle_submit_constants - (uintptr_t)particle_submit_start);
+	memcpy(G2H(data_field), &at, sizeof at);
+	particle_jump(start + ((uintptr_t)particle_submit_fallback_resume - (uintptr_t)particle_submit_start), entry + 6);
+	next = particle_submit_corner(next, particle_first_start, particle_first_end, particle_first_resume, first, first_len);
+	next = particle_copy(next, particle_submit_middle, particle_submit_finish);
+	next = particle_submit_corner(next, particle_second_start, particle_second_end, particle_second_resume, second, second_len);
+	particle_copy(next, particle_submit_finish, particle_submit_end);
+	particle_jump(next + ((uintptr_t)particle_submit_resume - (uintptr_t)particle_submit_finish), fn + 0xe01d5 - 0xdfc90);
+	particle_jump(entry, start);
 }
 
 static int install_geometry(g32 fn)
@@ -231,6 +347,7 @@ static int install_geometry(g32 fn)
 		particle_jump(at, copy);
 		copy += fast_length + blocks[i].length + 5;
 	}
+	install_submission(fn, copy, first, sizeof first, second, sizeof second);
 	return 1;
 }
 #endif
