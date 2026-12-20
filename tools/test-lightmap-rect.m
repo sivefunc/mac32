@@ -91,6 +91,37 @@ int main(void) {
   if (!lm_rect_band_fits(128, 0, 75) || !lm_rect_band_fits(128, 100, 28) ||
       lm_rect_band_fits(128, 100, 29) || lm_rect_band_fits(128, 129, 0) ||
       lm_rect_band_fits(0, 0, 5)) { fprintf(stderr, "band fits failed\n"); return 1; }
-  puts("lightmap rectangle parity passed (RGBA/BGRA, edges, overlap, side-column check, callshape guard, transfer fallbacks, band bounds)"); return 0;
+  // Row-safety metadata: conservative init, unaccounted-write marking,
+  // full-strip clearing, and the narrow gate. Same helpers the patch uses.
+  {
+   lm_rect_row_safety rs;
+   lm_rect_safety_init(&rs);
+   // Initial state is all-unsafe: narrow must fall back everywhere.
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "safety init not conservative\n"); return 1; }
+   // Full strip over the whole block restores it to safe; narrow then allowed.
+   lm_rect_safety_full_strip(&rs, 0, 0, 128);
+   if (!lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "full strip did not clear\n"); return 1; }
+   // A direct (unaccounted) write to one row makes that row unsafe: a narrow
+   // band covering it must fall back, while a band avoiding it stays allowed.
+   lm_rect_safety_mark_unaccounted(&rs, 0, 40, 8);   // rows 40..47
+   if (lm_rect_safety_narrow_ok(&rs, 0, 38, 4)) { fprintf(stderr, "unaccounted write not caught (band above)\n"); return 1; }
+   if (!lm_rect_safety_narrow_ok(&rs, 0, 30, 10)) { fprintf(stderr, "clean band wrongly blocked\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 40, 8)) { fprintf(stderr, "unaccounted write not caught (band over)\n"); return 1; }
+   // Full strip over the dirty band clears it again.
+   lm_rect_safety_full_strip(&rs, 0, 40, 8);
+   if (!lm_rect_safety_narrow_ok(&rs, 0, 40, 8)) { fprintf(stderr, "full strip did not clear dirty band\n"); return 1; }
+   // Bounds: out-of-range atlas and bands past the row count => fallback.
+   if (lm_rect_safety_narrow_ok(&rs, LM_RECT_MAX_ATLASES, 0, 8)) { fprintf(stderr, "oob atlas allowed\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 121, 8)) { fprintf(stderr, "oob band allowed\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 128, 1)) { fprintf(stderr, "oob band start allowed\n"); return 1; }
+   // Marking/clearing out-of-range bands must be ignored, not corrupt state.
+   // Clear atlas 1 fully, then attempt out-of-range ops and confirm it is untouched.
+   lm_rect_safety_full_strip(&rs, 1, 0, 128);
+   lm_rect_safety_mark_unaccounted(&rs, LM_RECT_MAX_ATLASES, 0, 8);  // oob atlas
+   lm_rect_safety_mark_unaccounted(&rs, 1, 121, 8);                  // oob band (121+8 > 128)
+   lm_rect_safety_full_strip(&rs, LM_RECT_MAX_ATLASES, 0, 8);        // oob atlas
+   if (!lm_rect_safety_narrow_ok(&rs, 1, 0, 128)) { fprintf(stderr, "oob mark corrupted state\n"); return 1; }
+  }
+  puts("lightmap rectangle parity passed (RGBA/BGRA, edges, overlap, side-column check, callshape guard, transfer fallbacks, band bounds, row safety)"); return 0;
  }
 }

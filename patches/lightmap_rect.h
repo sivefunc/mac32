@@ -71,3 +71,76 @@ static int lm_rect_band_fits(unsigned rb_height, unsigned top, unsigned height)
 {
  return rb_height > 0 && top <= rb_height && height <= rb_height - top;
 }
+
+/* Row-safety metadata for the narrow-upload candidate.
+ *
+ * The engine's dirty rect only accounts for lightmap writes routed through
+ * R_ReUploadLightmap, which extends the rect to the full surface extent in
+ * the same call before R_BuildLightMap writes. Two callers write the atlas
+ * through R_BuildLightMap WITHOUT extending the rect — R_RenderBrushPoly
+ * (0xd8256) and _GL_CreateSurfaceLightmap (0xd9a6f) — so those writes are
+ * "unaccounted": the rect does not describe them, and a narrow upload that
+ * skips the side columns could leave stale GPU bytes there (see
+ * tools/lightmap-rect-invariants.md).
+ *
+ * This is a deliberately coarse, conservative model — no pixel/tile caches:
+ *  - unsafe[atlas][row] is set when an unaccounted write touches that row of
+ *    that atlas block since the last full-strip upload of the row.
+ *  - a full 128-wide strip upload rewrites every column of its rows, so it
+ *    clears them back to safe.
+ *  - a narrow upload may skip the side columns only while every row of the
+ *    band is safe; any unsafe row forces the original full strip.
+ *  - the initial / map-reset / creation state is all-unsafe, so nothing is
+ *    narrowed until a real full upload proves the rows match.
+ *
+ * Writes accounted by the engine rect (the R_ReUploadLightmap path) never
+ * call lm_rect_safety_mark_unaccounted; only the two direct callers do. The
+ * atlas index is the engine's per-surface lightmap index (surface+0x38);
+ * out-of-range indices are treated as unsafe so narrow always falls back. */
+#define LM_RECT_MAX_ATLASES 1024
+#define LM_RECT_ROWS 128
+
+typedef struct {
+ uint8_t unsafe[LM_RECT_MAX_ATLASES][LM_RECT_ROWS];
+} lm_rect_row_safety;
+
+/* Conservative init: every row unsafe until a full upload clears it. */
+static void lm_rect_safety_init(lm_rect_row_safety *s)
+{
+ memset(s->unsafe, 1, sizeof s->unsafe);
+}
+
+/* Record an unaccounted (direct R_BuildLightMap) write touching rows
+ * [top, top+height) of atlas block `atlas`. Out-of-range bands are ignored:
+ * the narrow check treats unknown/out-of-range state as unsafe anyway. */
+static void lm_rect_safety_mark_unaccounted(lm_rect_row_safety *s,
+ unsigned atlas, unsigned top, unsigned height)
+{
+ if (atlas >= LM_RECT_MAX_ATLASES) return;
+ if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) return;
+ memset(&s->unsafe[atlas][top], 1, height);
+}
+
+/* A full 128-wide strip upload rewrites every column of rows [top, top+height):
+ * those rows now match the CPU atlas and are safe. Out-of-range bands ignored. */
+static void lm_rect_safety_full_strip(lm_rect_row_safety *s,
+ unsigned atlas, unsigned top, unsigned height)
+{
+ if (atlas >= LM_RECT_MAX_ATLASES) return;
+ if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) return;
+ memset(&s->unsafe[atlas][top], 0, height);
+}
+
+/* Narrow upload of rows [top, top+height) may skip the side columns only if
+ * no row of the band carries an unaccounted write since the last full upload.
+ * Returns 1 when narrowing is allowed, 0 when the caller must fall back to the
+ * original full strip. Unknown atlas or a band past the row count => 0. */
+static int lm_rect_safety_narrow_ok(const lm_rect_row_safety *s,
+ unsigned atlas, unsigned top, unsigned height)
+{
+ if (atlas >= LM_RECT_MAX_ATLASES) return 0;
+ if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) return 0;
+ for (unsigned r = top; r < top + height; r++)
+  if (s->unsafe[atlas][r]) return 0;
+ return 1;
+}
