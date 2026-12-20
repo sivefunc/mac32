@@ -523,6 +523,52 @@ static int batch_on(void)
 static void (*texture_invalidate)(void);
 static int texture_framebuffer_seen;
 
+enum { WATCH_ATTACHMENTS = 18 };
+struct watch_framebuffer {
+	uintptr_t context_id;
+	uint32_t framebuffer;
+	uint32_t texture[WATCH_ATTACHMENTS];
+	int known;
+};
+
+static void watch_framebuffer_unknown(struct watch_framebuffer *s, uintptr_t context_id)
+{
+	memset(s, 0, sizeof *s);
+	s->context_id = context_id;
+}
+
+/* A caller may mark a nonzero framebuffer known only after proving its
+   complete attachment state, for example immediately after fresh creation. */
+static void watch_framebuffer_bind(struct watch_framebuffer *s, uintptr_t context_id,
+	uint32_t framebuffer, int complete)
+{
+	if (s->context_id != context_id || s->framebuffer != framebuffer) {
+		watch_framebuffer_unknown(s, context_id);
+		s->framebuffer = framebuffer;
+		s->known = context_id && (!framebuffer || complete);
+	} else if (!context_id) s->known = 0;
+}
+
+static void watch_framebuffer_attachment(struct watch_framebuffer *s,
+	unsigned slot, uint32_t texture)
+{
+	if (!s->known || !s->framebuffer || slot >= WATCH_ATTACHMENTS) {
+		s->known = 0;
+		return;
+	}
+	s->texture[slot] = texture;
+}
+
+/* -1 means unknown, 0 means no alias, 1 means the texture is attached. */
+static int watch_framebuffer_alias(const struct watch_framebuffer *s, uint32_t texture)
+{
+	if (!s->known || !texture) return -1;
+	if (!s->framebuffer) return 0;
+	for (unsigned i = 0; i < WATCH_ATTACHMENTS; i++)
+		if (s->texture[i] == texture) return 1;
+	return 0;
+}
+
 void gl_texture_watch(void (*invalidate)(void))
 {
 	texture_invalidate = invalidate;
@@ -957,6 +1003,23 @@ static void texture_watch_test_notify(void) { texture_watch_test_count++; }
 
 int gl_batch_test(struct image *img)
 {
+	struct watch_framebuffer state = {0};
+	watch_framebuffer_bind(&state, 1, 0, 0);
+	if (watch_framebuffer_alias(&state, 5) != 0) return 0;
+	watch_framebuffer_bind(&state, 1, 9, 1);
+	watch_framebuffer_attachment(&state, 0, 7);
+	watch_framebuffer_attachment(&state, 16, 8);
+	if (watch_framebuffer_alias(&state, 5) != 0 || watch_framebuffer_alias(&state, 7) != 1 ||
+	    watch_framebuffer_alias(&state, 8) != 1) return 0;
+	watch_framebuffer_attachment(&state, 0, 0);
+	if (watch_framebuffer_alias(&state, 7) != 0) return 0;
+	watch_framebuffer_bind(&state, 2, 9, 0);
+	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
+	watch_framebuffer_bind(&state, 2, 10, 1);
+	watch_framebuffer_attachment(&state, WATCH_ATTACHMENTS, 5);
+	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
+	watch_framebuffer_bind(&state, 0, 0, 0);
+	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
 	static const char *const watched[] = { "_glTexImage2D", "_glTexSubImage2D",
 		"_glDeleteTextures", "_glCopyTexSubImage2D", "_glCompressedTexImage2DARB",
 		"_glCallList", "_CGLDestroyContext",
