@@ -4,6 +4,7 @@
 #include <sys/mman.h>
 #include <pthread.h>
 #include <time.h>
+#include <float.h>
 #include <math.h>
 #include <xmmintrin.h>
 #include <OpenGL/OpenGL.h>
@@ -15,6 +16,7 @@ static uint32_t epoch;
 static g32 original_lambert,original_draw,numlights,radii,colors,linear_gamma,screen_gamma;
 static float gamma_scale;
 static uint64_t calls,hits,verified,mismatches,original_ns,original_calls;
+static int enable_lambert_double,verify_native_mesh;
 static void call_original(uint32_t *args,struct hres *r)
 {
  struct timespec before,after;
@@ -23,7 +25,14 @@ static void call_original(uint32_t *args,struct hres *r)
  r->rax=gcallv(original_lambert,4,args,NULL);
  if(timing){clock_gettime(CLOCK_MONOTONIC,&after);original_ns+=(after.tv_sec-before.tv_sec)*1000000000ull+after.tv_nsec-before.tv_nsec;original_calls++;}
 }
-static void native_lambert(uint32_t *args,int n)
+static int lambert_rounding_supported(void)
+{
+ uint16_t cw;
+ __asm__ volatile("fnstcw %0" : "=m"(cw));
+ return (cw&0x0f3f)==0x033f && (_mm_getcsr()&0xffc0)==0x1f80;
+}
+
+static void lambert_extended(uint32_t *args,int n)
 {
  float *positions=G2H(args[0]),*normal=G2H(args[1]),*base=G2H(args[2]),*output=G2H(args[3]);
  float totals[3]={0};
@@ -48,23 +57,112 @@ static void native_lambert(uint32_t *args,int n)
   output[c]=value>=1024?1:(float)((long double)((int *)G2H(screen_gamma))[value]/gamma_scale);
  }
 }
+
+static int lambert_round_float(double value,double error,float *result)
+{
+ float rounded=(float)(value-error);
+ if(!(rounded<=FLT_MAX) || rounded!=(float)(value+error))return 0;
+ *result=rounded==0 ? (float)value : rounded;
+ return 1;
+}
+
+static int lambert_double(uint32_t *args,int n)
+{
+ float *positions=G2H(args[0]),*output=G2H(args[3]);
+ const float *normal=G2H(args[1]),*base=G2H(args[2]),*radius=G2H(radii);
+ const int *color=G2H(colors),*linear=G2H(linear_gamma),*screen=G2H(screen_gamma);
+ float totals[3]={0},attenuation[3],rgb[3];
+ unsigned changed=0;
+ // Products of two floats are exact in double. Allow 64 double epsilons
+ // for the rounded operations, bounding the dot by the sum of magnitudes.
+ const double margin=0x1p-46;
+ for(int i=0;i<n;i++) {
+  const float *v=positions+4*i;
+  double x=(double)v[0]*normal[0],y=(double)v[1]*normal[1],z=(double)v[2]*normal[2];
+  double dot=x+y+z;
+  double dot_error=(fabs(x)+fabs(y)+fabs(z))*margin;
+  if(dot>=dot_error)continue;
+  if(!(dot < -dot_error))return 0;
+  double factor=v[3];
+  if(factor==0) {
+   double length=(double)v[0]*v[0]+(double)v[1]*v[1]+(double)v[2]*v[2];
+   factor=radius[i]/(length*sqrt(length));
+   if(factor==0)attenuation[i]=(float)factor;
+   else if(!(factor>0) || !lambert_round_float(factor,factor*margin,&attenuation[i]))return 0;
+   changed|=1u<<i;
+  } else if(!(factor>0 && factor<=FLT_MAX))return 0;
+  double light=-dot*factor;
+  double light_error=2*dot_error*factor+light*margin;
+  for(int c=0;c<3;c++) {
+   int channel=color[3*i+c];
+   if(channel<0)return 0;
+   double sum=totals[c]+light*channel;
+   if(!lambert_round_float(sum,light_error*channel+sum*margin,&totals[c]))return 0;
+  }
+ }
+ if(totals[0]==0 && totals[1]==0 && totals[2]==0) {
+  memcpy(rgb,base,sizeof rgb);
+ } else {
+  if(!(gamma_scale>0))return 0;
+  for(int c=0;c<3;c++) {
+   double scaled=(double)base[c]*gamma_scale;
+   if(!(scaled>=0 && scaled<1024))return 0;
+   int offset=linear[(int)scaled];
+   if((unsigned)offset>=1024)return 0;
+   // The total is a nonnegative float. Below 1024 its integer part can
+   // be added separately without changing truncation in the x87 path.
+   int value=totals[c]>=1024 ? 1024 : (int)totals[c]+offset;
+   if(value>=1024) {
+    rgb[c]=1;
+   } else {
+    double shade=(double)screen[value]/gamma_scale;
+    if(!(shade>=0) || !lambert_round_float(shade,shade*margin,&rgb[c]))return 0;
+   }
+  }
+ }
+ // Publish scratch and RGB together so fallback receives the original input.
+ for(int i=0;i<n;i++)if(changed&(1u<<i))positions[4*i+3]=attenuation[i];
+ memcpy(output,rgb,sizeof rgb);
+ return 1;
+}
+
+static int native_lambert(uint32_t *args,int n,int use_double)
+{
+ if(use_double && lambert_double(args,n))return 1;
+ lambert_extended(args,n);
+ return 0;
+}
+
+static int verify_lambert(uint32_t *args,int n,int use_double,struct hres *r,
+                          uint64_t *checks,uint64_t *failures,const char *label)
+{
+ uint32_t saved[3],candidate[3],rgb[3];
+ for(int i=0;i<n;i++)memcpy(&saved[i],G2H(args[0]+16*i+12),4);
+ int used_double=native_lambert(args,n,use_double);
+ memcpy(rgb,G2H(args[3]),sizeof rgb);
+ for(int i=0;i<n;i++) {
+  void *scratch=G2H(args[0]+16*i+12);
+  memcpy(&candidate[i],scratch,4);
+  memcpy(scratch,&saved[i],4);
+ }
+ call_original(args,r);
+ ++*checks;
+ int different=memcmp(rgb,G2H(args[3]),sizeof rgb)!=0;
+ for(int i=0;i<n;i++)if(memcmp(&candidate[i],G2H(args[0]+16*i+12),4))different=1;
+ if(different && !(*failures)++)fprintf(stderr,"[%s] NATIVE OUTPUT MISMATCH\n",label);
+ return used_double;
+}
 static void lambert(uint32_t *args,struct hres *r)
 {
  int n=*(int *)G2H(numlights);
  if(!pthread_main_np() || n<1 || n>3){call_original(args,r);return;}
  const char *native=getenv("MAC32_LAMBERT_NATIVE");
  if(native && !strcmp(native,"1")) {
-  uint32_t saved_attenuation[3],native_attenuation[3],native_output[3];
-  for(int i=0;i<n;i++)memcpy(&saved_attenuation[i],G2H(args[0]+16*i+12),4);
-  native_lambert(args,n);calls++;
+  int use_double=enable_lambert_double && lambert_rounding_supported();
+  calls++;
   if(getenv("MAC32_LAMBERT_VERIFY")) {
-   memcpy(native_output,G2H(args[3]),12);
-   for(int i=0;i<n;i++) {memcpy(&native_attenuation[i],G2H(args[0]+16*i+12),4);memcpy(G2H(args[0]+16*i+12),&saved_attenuation[i],4);}
-   call_original(args,r);verified++;
-   int different=memcmp(native_output,G2H(args[3]),12)!=0;
-   for(int i=0;i<n;i++)if(memcmp(&native_attenuation[i],G2H(args[0]+16*i+12),4))different=1;
-   if(different && !mismatches++)fprintf(stderr,"[lambert-cache] NATIVE OUTPUT MISMATCH\n");
-  }
+   verify_lambert(args,n,use_double,r,&verified,&mismatches,"lambert-cache");
+  } else native_lambert(args,n,use_double);
   return;
  }
  uint32_t key[17]={args[0],(uint32_t)n};
@@ -97,6 +195,7 @@ static void draw(uint32_t *args,struct hres *r)
  if(pthread_main_np() && !(++draws%200))fprintf(stderr,"[lambert-cache] calls=%llu hits=%llu verified=%llu mismatches=%llu original_calls=%llu original_ms=%.3f\n",(unsigned long long)calls,(unsigned long long)hits,(unsigned long long)verified,(unsigned long long)mismatches,(unsigned long long)original_calls,original_ns/1e6);
 }
 static uint64_t mesh_calls,mesh_vertices;
+static uint64_t mesh_lambert_verified,mesh_lambert_double,mesh_lambert_mismatches;
 static uint64_t array_meshes,array_vertices;
 static int use_mesh_arrays;
 static int mesh_stats;
@@ -225,6 +324,9 @@ static void mesh(uint32_t *args,struct hres *r)
  float alpha=*(float *)G2H(*(g32 *)G2H(pic+0x1489ab));
  g32 positions=*(g32 *)G2H(*(g32 *)G2H(pic+0x148a13));
  int nlights=*(int *)G2H(numlights);
+ int native_lights=nlights>0 && nlights<=3;
+ int use_double=native_lights && enable_lambert_double && lambert_rounding_supported();
+ uint64_t previous_verified=mesh_lambert_verified;
  int ranges=0,used=0;
  GLint previous=0;
  if(use_mesh_arrays && pthread_main_np()) {
@@ -251,8 +353,10 @@ static void mesh(uint32_t *args,struct hres *r)
    if(nlights==0)memcpy(G2H(frame-0x1c),G2H(base),12);
    else {
     uint32_t values[]={pic+0x1aca9f+48*vertex,normal_ptr,base,frame-0x1c};
-    if(nlights>0 && nlights<=3)native_lambert(values,nlights);
-    else call_original(values,r);
+    if(!native_lights)call_original(values,r);
+    else if(verify_native_mesh)
+     mesh_lambert_double+=verify_lambert(values,nlights,use_double,r,&mesh_lambert_verified,&mesh_lambert_mismatches,"studio-mesh-lambert");
+    else native_lambert(values,nlights,use_double);
    }
    float *rgb=G2H(frame-0x1c);
    if(!ranges)glColor4f(rgb[0],rgb[1],rgb[2],alpha);
@@ -268,6 +372,11 @@ static void mesh(uint32_t *args,struct hres *r)
   count=*commands++;
  }while(count);
  if(ranges)end_mesh_arrays(previous,ranges,used);
+ if(verify_native_mesh && mesh_lambert_verified &&
+    (!previous_verified || (previous_verified>>18)!=(mesh_lambert_verified>>18)))
+  fprintf(stderr,"[studio-mesh-lambert] verified=%llu double=%llu mismatches=%llu\n",
+          (unsigned long long)mesh_lambert_verified,(unsigned long long)mesh_lambert_double,
+          (unsigned long long)mesh_lambert_mismatches);
  // esi and edi are the two loop-carried registers on exit.
  regs[1]=H2G(commands);regs[0]=remaining;
  if(mesh_stats && !(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
@@ -799,6 +908,9 @@ static int apply(struct image *img)
  mesh_stats=stats_enabled&&!strcmp(stats_enabled,"1");
  int use_cache=enabled&&!strcmp(enabled,"1");
  int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
+ const char *double_enabled=getenv("MAC32_LAMBERT_DOUBLE");
+ enable_lambert_double=!double_enabled || strcmp(double_enabled,"0");
+ verify_native_mesh=use_mesh && getenv("MAC32_LAMBERT_VERIFY")!=NULL;
  int use_transform=transform_enabled&&!strcmp(transform_enabled,"1");
  const char *verify_enabled=getenv("MAC32_STUDIO_TRANSFORM_VERIFY");
  int verify_transform_mode=verify_enabled&&!strcmp(verify_enabled,"1");
