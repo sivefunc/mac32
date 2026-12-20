@@ -62,9 +62,6 @@ g32 gfile_new(FILE *h);
 // Optional guest-side immediate-mode command buffer.
 g32 gl_batch_stub(const char *name, g32 fallback);
 void gl_batch_before(const char *name);
-void gl_texture_watch(void (*invalidate)(void));
-void gl_texture_watch_target(int (*matches)(uint32_t));
-void gl_texture_observe(const struct hfn *h, const uint32_t *args);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
 int gl_state_cache_query(const char *name, const uint32_t *args, uint32_t *out);

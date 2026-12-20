@@ -84,3 +84,15 @@ Every eligible call narrowed; the full 128-wide band (sides AND dirty columns) m
 the source on all 32 post-upload verifies per demo. The pre-existing pending `0x501`
 (GL_INVALID_VALUE) is consumed before querying and is not caused by the guard's queries
 (`err=0` after the query sequence, `pass`).
+
+## Hybrid experiment rejected
+
+The readback-seeded row-safety candidate was compared with the original path
+using the same signed engine, normal-speed rec_2 playback, a 10-second offset,
+and complete 20-second windows, in ABBA order. The original path measured
+128.75 and 129.74 FPS, p95 11.531 and 11.238 ms, p99 16.065 and 16.045 ms,
+and 302 and 307 frames over 10 ms. The candidate measured 78.53 and 78.71 FPS,
+p95 22.781 and 22.766 ms, p99 37.809 and 37.497 ms, and 1142 and 1133 frames
+over 10 ms. It is removed; no performance gain was demonstrated. A separate
+instrumented run measured substantial watcher dispatch and upload-handler cost;
+those measurements describe the rejected candidate, not the baseline engine.

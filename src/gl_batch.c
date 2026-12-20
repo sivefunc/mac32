@@ -25,20 +25,6 @@ static int have_owner, compiling_list, compiling_executes;
 static CGLContextObj context;
 static g32 rec_base;
 
-/* A context switch loses knowledge; an observed end re-establishes the
-   outside state even if the preceding begin was not observed. */
-struct primitive_watch { CGLContextObj context; int active; };
-static _Thread_local struct primitive_watch replay_primitive;
-
-static void primitive_watch_step(struct primitive_watch *s, CGLContextObj ctx,
-	int begin, unsigned mode, int uncertain)
-{
-	if (s->context != ctx) { s->context = ctx; s->active = -1; }
-	if (!ctx || uncertain) { s->active = -1; return; }
-	if (!begin) { s->active = 0; return; }
-	if (mode <= GL_POLYGON && s->active == 0) s->active = 1;
-}
-
 _Static_assert(offsetof(struct recorder, active) == 0 &&
                offsetof(struct recorder, stack_lo) == 4 &&
                offsetof(struct recorder, stack_hi) == 8 &&
@@ -456,12 +442,8 @@ static void flush(void)
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN:
-			primitive_watch_step(&replay_primitive, context, 1, p->a[0], compiling_list);
-			glBegin(p->a[0]); break;
-		case OP_END:
-			primitive_watch_step(&replay_primitive, context, 0, 0, compiling_list);
-			glEnd(); break;
+		case OP_BEGIN: glBegin(p->a[0]); break;
+		case OP_END: glEnd(); break;
 		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); vgui_can_merge = -1; break;
@@ -538,153 +520,17 @@ static int batch_on(void)
 	return on;
 }
 
-static void (*texture_invalidate)(void);
-static int (*texture_matches)(uint32_t);
-static int texture_framebuffer_seen;
-
-enum { WATCH_ATTACHMENTS = 18 };
-struct watch_framebuffer {
-	uintptr_t context_id;
-	uint32_t framebuffer;
-	uint32_t texture[WATCH_ATTACHMENTS];
-	int known;
-};
-
-static void watch_framebuffer_unknown(struct watch_framebuffer *s, uintptr_t context_id)
-{
-	memset(s, 0, sizeof *s);
-	s->context_id = context_id;
-}
-
-/* A caller may mark a nonzero framebuffer known only after proving its
-   complete attachment state, for example immediately after fresh creation. */
-static void watch_framebuffer_bind(struct watch_framebuffer *s, uintptr_t context_id,
-	uint32_t framebuffer, int complete)
-{
-	if (s->context_id != context_id || s->framebuffer != framebuffer) {
-		watch_framebuffer_unknown(s, context_id);
-		s->framebuffer = framebuffer;
-		s->known = context_id && (!framebuffer || complete);
-	} else if (!context_id) s->known = 0;
-}
-
-static void watch_framebuffer_attachment(struct watch_framebuffer *s,
-	unsigned slot, uint32_t texture)
-{
-	if (!s->known || !s->framebuffer || slot >= WATCH_ATTACHMENTS) {
-		s->known = 0;
-		return;
-	}
-	s->texture[slot] = texture;
-}
-
-/* -1 means unknown, 0 means no alias, 1 means the texture is attached. */
-static int watch_framebuffer_alias(const struct watch_framebuffer *s, uint32_t texture)
-{
-	if (!s->known || !texture) return -1;
-	if (!s->framebuffer) return 0;
-	for (unsigned i = 0; i < WATCH_ATTACHMENTS; i++)
-		if (s->texture[i] == texture) return 1;
-	return 0;
-}
-
-static _Thread_local struct watch_framebuffer texture_snapshot;
-
-static void texture_snapshot_refresh(void)
-{
-	CGLContextObj ctx = CGLGetCurrentContext();
-	watch_framebuffer_unknown(&texture_snapshot, (uintptr_t)ctx);
-	if (!ctx || replay_primitive.context != ctx || replay_primitive.active != 0) return;
-	const char *version = (const char *)glGetString(GL_VERSION);
-	const char *ext = (const char *)glGetString(GL_EXTENSIONS);
-	if (!version || version[0] != '2' || !ext || !strstr(ext, "GL_EXT_framebuffer_object")) return;
-	GLint fbo = -1, max = -1;
-	glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &fbo);
-	if (fbo < 0) return;
-	watch_framebuffer_bind(&texture_snapshot, (uintptr_t)ctx, (uint32_t)fbo, 1);
-	texture_snapshot.known = 1;
-	if (!fbo) return;
-	glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS_EXT, &max);
-	if (max < 0 || max > 16) { texture_snapshot.known = 0; return; }
-	for (int i = 0; i < max + 2; i++) {
-		GLenum attachment = i < max ? GL_COLOR_ATTACHMENT0_EXT + i :
-			(i == max ? GL_DEPTH_ATTACHMENT_EXT : GL_STENCIL_ATTACHMENT_EXT);
-		GLint type = -1, name = -1;
-		glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, attachment,
-			GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT, &type);
-		if (type == GL_NONE || type == GL_RENDERBUFFER_EXT) continue;
-		if (type != GL_TEXTURE) { texture_snapshot.known = 0; return; }
-		glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, attachment,
-			GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &name);
-		if (name <= 0) { texture_snapshot.known = 0; return; }
-		texture_snapshot.texture[i < max ? i : 16 + i - max] = (uint32_t)name;
-	}
-}
-
-void gl_texture_observe(const struct hfn *h, const uint32_t *args)
-{
-	if (!texture_invalidate) return;
-	CGLContextObj ctx = CGLGetCurrentContext();
-	if (!strcmp(h->name, "_CGLDestroyContext") || !strcmp(h->name, "_SDL_GL_DeleteContext")) {
-		watch_framebuffer_unknown(&texture_snapshot, 0);
-		replay_primitive.context = NULL;
-		replay_primitive.active = -1;
-		return;
-	}
-	if (!strcmp(h->name, "_glBegin")) primitive_watch_step(&replay_primitive, ctx, 1, args[0], compiling_list);
-	else if (!strcmp(h->name, "_glEnd")) {
-		primitive_watch_step(&replay_primitive, ctx, 0, 0, compiling_list);
-		if (!texture_snapshot.known || texture_snapshot.context_id != (uintptr_t)ctx) texture_snapshot_refresh();
-	}
-	if (!strncmp(h->name, "_glBindFramebuffer", 18) ||
-	    !strncmp(h->name, "_glFramebuffer", 14) || !strncmp(h->name, "_glDeleteFramebuffers", 21))
-		texture_snapshot_refresh();
-}
-
-void gl_texture_watch(void (*invalidate)(void))
-{
-	texture_invalidate = invalidate;
-	texture_framebuffer_seen = 0;
-	watch_framebuffer_unknown(&texture_snapshot, 0);
-}
-
-void gl_texture_watch_target(int (*matches)(uint32_t)) { texture_matches = matches; }
-
-static int texture_mutation(const char *name)
-{
-	static const char *const prefixes[] = { "_glTexImage", "_glTexSubImage",
-		"_glCopyTexImage", "_glCopyTexSubImage", "_glCompressedTexImage",
-		"_glCompressedTexSubImage", "_glFramebufferTexture" };
-	for (unsigned i = 0; i < sizeof prefixes / sizeof prefixes[0]; i++)
-		if (!strncmp(name, prefixes[i], strlen(prefixes[i]))) return 1;
-	return !strcmp(name, "_glDeleteTextures") || !strcmp(name, "_glCallList") ||
-		!strcmp(name, "_glCallLists") || !strcmp(name, "_CGLDestroyContext") ||
-		!strcmp(name, "_SDL_GL_DeleteContext");
-}
-
 void gl_batch_before(const char *name)
 {
-	if (texture_invalidate && texture_matches) {
-		CGLContextObj ctx = CGLGetCurrentContext();
-		int invalidate = !ctx || texture_snapshot.context_id != (uintptr_t)ctx || !texture_snapshot.known;
-		for (unsigned i = 0; !invalidate && i < WATCH_ATTACHMENTS; i++)
-			if (texture_snapshot.texture[i] && texture_matches(texture_snapshot.texture[i])) invalidate = 1;
-		if (invalidate) texture_invalidate();
-	}
-	if(batch_on() && rec && have_owner && atomic_load(&rec->active) &&
-	   rec->write!=rec_base && pthread_main_np()) {
-		if(bstats_on())bstats_trigger(name);
-		CGLContextObj current=CGLGetCurrentContext();
-		if (texture_invalidate && current != context) texture_invalidate();
-		if(current!=context)CGLSetCurrentContext(context);
-		flush();
-		if(current!=context)CGLSetCurrentContext(current);
-	}
-	if (texture_invalidate) {
-		if (!strncmp(name, "_glBindFramebuffer", 18) ||
-		    !strncmp(name, "_glFramebufferTexture", 21)) texture_framebuffer_seen = 1;
-		if ((!texture_matches && texture_framebuffer_seen) || texture_mutation(name)) texture_invalidate();
-	}
+	if(!batch_on())return;
+	if(!rec || !have_owner || !atomic_load(&rec->active))return;
+	if(rec->write==rec_base)return;
+	if(!pthread_main_np())return;
+	if(bstats_on())bstats_trigger(name);
+	CGLContextObj current=CGLGetCurrentContext();
+	if(current!=context)CGLSetCurrentContext(context);
+	flush();
+	if(current!=context)CGLSetCurrentContext(current);
 }
 
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
@@ -1081,65 +927,8 @@ static int test_vgui_text(void)
 }
 
 // Optional offscreen test, run through the same guest stubs used by games.
-static unsigned texture_watch_test_count;
-static void texture_watch_test_notify(void) { texture_watch_test_count++; }
-static uint32_t texture_watch_test_target;
-static int texture_watch_test_matches(uint32_t texture) { return texture == texture_watch_test_target; }
-
 int gl_batch_test(struct image *img)
 {
-	struct primitive_watch primitive = {0};
-	CGLContextObj c1 = (CGLContextObj)(uintptr_t)1, c2 = (CGLContextObj)(uintptr_t)2;
-	primitive_watch_step(&primitive, c1, 1, GL_TRIANGLES, 0);
-	if (primitive.active != -1) return 0;
-	primitive_watch_step(&primitive, c1, 0, 0, 0);
-	primitive_watch_step(&primitive, c1, 1, GL_POLYGON + 1, 0);
-	if (primitive.active != 0) return 0;
-	primitive_watch_step(&primitive, c1, 1, GL_TRIANGLES, 0);
-	primitive_watch_step(&primitive, c1, 1, GL_LINES, 0);
-	if (primitive.active != 1) return 0;
-	primitive_watch_step(&primitive, c1, 0, 0, 0);
-	if (primitive.active != 0) return 0;
-	primitive_watch_step(&primitive, c2, 1, GL_TRIANGLES, 0);
-	if (primitive.active != -1) return 0;
-	primitive_watch_step(&primitive, c2, 0, 0, 1);
-	if (primitive.active != -1) return 0;
-	struct watch_framebuffer state = {0};
-	watch_framebuffer_bind(&state, 1, 0, 0);
-	if (watch_framebuffer_alias(&state, 5) != 0) return 0;
-	watch_framebuffer_bind(&state, 1, 9, 1);
-	watch_framebuffer_attachment(&state, 0, 7);
-	watch_framebuffer_attachment(&state, 16, 8);
-	if (watch_framebuffer_alias(&state, 5) != 0 || watch_framebuffer_alias(&state, 7) != 1 ||
-	    watch_framebuffer_alias(&state, 8) != 1) return 0;
-	watch_framebuffer_attachment(&state, 0, 0);
-	if (watch_framebuffer_alias(&state, 7) != 0) return 0;
-	watch_framebuffer_bind(&state, 2, 9, 0);
-	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
-	watch_framebuffer_bind(&state, 2, 10, 1);
-	watch_framebuffer_attachment(&state, WATCH_ATTACHMENTS, 5);
-	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
-	watch_framebuffer_bind(&state, 0, 0, 0);
-	if (watch_framebuffer_alias(&state, 5) != -1) return 0;
-	static const char *const watched[] = { "_glTexImage2D", "_glTexSubImage2D",
-		"_glDeleteTextures", "_glCopyTexSubImage2D", "_glCompressedTexImage2DARB",
-		"_glCallList", "_CGLDestroyContext",
-		"_SDL_GL_DeleteContext" };
-	texture_watch_test_count = 0;
-	gl_texture_watch(texture_watch_test_notify);
-	for (unsigned i = 0; i < sizeof watched / sizeof watched[0]; i++) gl_batch_before(watched[i]);
-	gl_batch_before("_glColor4f");
-	unsigned watch_count = texture_watch_test_count;
-	gl_batch_before("_glBindFramebufferEXT");
-	gl_batch_before("_glColor4f");
-	unsigned framebuffer_count = texture_watch_test_count;
-	gl_texture_watch(NULL);
-	gl_batch_before("_glTexImage2D");
-	if (watch_count != sizeof watched / sizeof watched[0] || framebuffer_count != watch_count + 2 ||
-	    texture_watch_test_count != framebuffer_count) {
-		fprintf(stderr, "texture watch notifications: WRONG\n");
-		return 0;
-	}
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
 	CGLPixelFormatObj format=NULL; GLint count=0;
 	CGLContextObj gl=NULL;
@@ -1153,28 +942,6 @@ int gl_batch_test(struct image *img)
 	glGenFramebuffersEXT(1,&fb);glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb);
 	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,texture,0);
 	int ok=glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT;
-	{
-		struct hfn bind = { .name = "_glBindFramebufferEXT" };
-		uint32_t args[2] = { GL_FRAMEBUFFER_EXT, fb };
-		gl_texture_watch(texture_watch_test_notify);
-		gl_texture_watch_target(texture_watch_test_matches);
-		primitive_watch_step(&replay_primitive, gl, 0, 0, 0);
-		gl_texture_observe(&bind, args);
-		texture_watch_test_target = texture + 1;
-		unsigned before = texture_watch_test_count;
-		gl_batch_before("_glDrawArrays");
-		if (texture_watch_test_count != before) { fprintf(stderr, "unrelated framebuffer watch failed\n"); ok = 0; }
-		texture_watch_test_target = texture;
-		gl_batch_before("_glDrawArrays");
-		if (texture_watch_test_count != before + 1) { fprintf(stderr, "aliased framebuffer watch failed\n"); ok = 0; }
-		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
-		gl_texture_observe(&bind, args);
-		gl_batch_before("_glDrawArrays");
-		if (texture_watch_test_count != before + 1) { fprintf(stderr, "default framebuffer watch failed\n"); ok = 0; }
-		gl_texture_watch_target(NULL);
-		gl_texture_watch(NULL);
-		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
-	}
 	glViewport(0,0,16,16);glDisable(GL_DITHER);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
 	GLuint saved_buffer;glGenBuffers(1,&saved_buffer);glBindBuffer(GL_ARRAY_BUFFER,saved_buffer);
 	float buffer_data[64]={0};glBufferData(GL_ARRAY_BUFFER,sizeof buffer_data,buffer_data,GL_STATIC_DRAW);

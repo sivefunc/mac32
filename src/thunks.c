@@ -359,7 +359,6 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	default: die("bad host entry %s", h->name);
 	}
 	gl_batch_after(h, args, r->rax);
-	gl_texture_observe(h, args);
 	if (profile_calls) {
 		uint64_t after = profile_now();
 		profile_count[idx]++; profile_ns[idx] += after - before;
