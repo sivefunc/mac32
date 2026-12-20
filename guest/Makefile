@@ -29,6 +29,9 @@ else
 	@false
 endif
 
+clean:
+	@echo "guest dylibs are committed to the repo; not removing (toolchain lacks i386 support)"
+
 else
 # Toolchain can link i386. Build normally.
 
@@ -52,11 +55,6 @@ libmac32ios.dylib: iostream.cpp libSystem.tbd
 	  -dynamiclib -nostdlib -Wl,-w -Wl,-undefined,dynamic_lookup -Wl,-not_for_dyld_shared_cache -install_name /usr/lib/libmac32ios.dylib \
 	  iostream.cpp libSystem.tbd -o $@
 
-clean:
-ifneq ($(CAN_LINK_I386),no)
-	rm -f *.dylib
-endif
-
 # LLVM libunwind + libc++abi for the guest (C++ exceptions, RTTI, dynamic_cast)
 libmac32cxx.dylib: cxxrt/build.sh cxxrt/libSystem.tbd
 	cxxrt/build.sh
@@ -67,5 +65,8 @@ extest.dylib: extest.cpp libmac32cxx.dylib libSystem.tbd
 	$(CC)++ -target i386-apple-macos10.7 -O1 -fno-stack-protector -fexceptions -frtti -nostdinc++ \
 	  -I$(LLVM)/libcxxabi/include -dynamiclib -nostdlib -Wl,-w \
 	  extest.cpp libmac32cxx.dylib cxxrt/libSystem.tbd -o $@
+
+clean:
+	rm -f *.dylib
 
 endif  # CAN_LINK_I386
