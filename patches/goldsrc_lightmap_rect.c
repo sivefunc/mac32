@@ -225,6 +225,10 @@ static void lm_invalidate(void)
 
 static uint64_t lm_forward_upload(g32 func, uint32_t *args)
 {
+	if (func != host_lookup("_glTexSubImage2D")) {
+		lm_reset();
+		return gcallv(func, 9, args, NULL);
+	}
 	lm_own_upload_depth++;
 	uint64_t result = gcallv(func, 9, args, NULL);
 	lm_own_upload_depth--;
@@ -268,7 +272,8 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 		// Diagnostic isolation mode: prove the stub/ABI boundary and the
 		// argument layout with zero GL queries and a plain forward.
 		n_full++;
-	} else if (lm_rect_callshape_ok(gl[0], gl[1], gl[2], gl[4], gl[6], gl[7], left, width)) {
+	} else if (func == host_lookup("_glTexSubImage2D") &&
+	           lm_rect_callshape_ok(gl[0], gl[1], gl[2], gl[4], gl[6], gl[7], left, width)) {
 		if (width == 128) {
 			// Full width already: nothing to narrow, forward untouched.
 			n_full++;
