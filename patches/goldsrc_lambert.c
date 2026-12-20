@@ -630,6 +630,10 @@ static int install_strength_loop(g32 render,g32 strength,int verify)
 }
 
 enum { STUDIO_NORMAL_CAPACITY=2048, STUDIO_NORMAL_WARMUP=16 };
+enum normal_mode {
+ NORMAL_NO_CHROME, NORMAL_CHROME_LIT, NORMAL_MIXED_LIT,
+ NORMAL_CHROME_BLEND, NORMAL_MIXED_BLEND, NORMAL_MODE_COUNT
+};
 enum normal_local {
  NORMAL_INTENSITY, NORMAL_DESTINATION, NORMAL_VECTOR, NORMAL_BONE,
  NORMAL_FLAGS, NORMAL_MESH_COUNT_PTR, NORMAL_CHROME, NORMAL_MESH_INDEX,
@@ -645,10 +649,18 @@ static const unsigned normal_locals[NORMAL_LOCAL_COUNT]={
 };
 static struct normal_handoff normal_expected;
 static float normal_rgb[STUDIO_NORMAL_CAPACITY][3];
-static g32 normal_output,normal_frame,normal_pending;
+static g32 normal_output,normal_frame,normal_pending,normal_chrome_batch,normal_chrome_calls;
 static unsigned normal_count;
 static int normal_verify,normal_disabled;
-static uint64_t normal_checks,normal_applied,normal_fallbacks;
+static enum normal_mode normal_pending_mode;
+static uint64_t normal_checks[NORMAL_MODE_COUNT],normal_applied[NORMAL_MODE_COUNT],normal_fallbacks;
+static const char *const normal_mode_names[NORMAL_MODE_COUNT]={
+ [NORMAL_NO_CHROME]="no chrome",
+ [NORMAL_CHROME_LIT]="lit chrome",
+ [NORMAL_MIXED_LIT]="mixed lit chrome",
+ [NORMAL_CHROME_BLEND]="constant-color chrome",
+ [NORMAL_MIXED_BLEND]="mixed constant-color chrome",
+};
 static const double studio_gamma_scale=0x1.0040100401004p-10;
 
 static int studio_light_value(const float *normal,const float *light,int flags,int ambient,
@@ -753,7 +765,9 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
  memcpy(end->arguments,G2H(regs[3]),sizeof end->arguments);
  memcpy(&end->locals[NORMAL_RENDER_THRESHOLD],&threshold,4);
  end->locals[NORMAL_RENDER_CVAR]=render_cvar;
- unsigned written=0;
+ unsigned written=0,chrome_count=0;
+ uint32_t (*chrome_calls)[3]=G2H(normal_chrome_calls);
+ g32 chrome_output=pic+0x1c4a9f;
  for(int m=0;m<meshes;m++,mesh+=5) {
   int flags=(entity_flags|*(int *)G2H(textures+80*skin[mesh[2]]+0x40))&mask;
   int n=mesh[3];
@@ -763,18 +777,34 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   end->locals[NORMAL_MESH_COUNT_PTR]=normal_limit;
   end->registers[0]=normal_limit;
   if(n<=0)continue;
-  if((flags&2) || written+(unsigned)n>(unsigned)count || written+(unsigned)n>capacity)goto fallback;
+  int chrome=flags&2;
+  if((chrome && !normal_chrome_batch) || written+(unsigned)n>(unsigned)count || written+(unsigned)n>capacity)goto fallback;
   end->registers[0]=n;
   if(constant_color) {
-   end->locals[NORMAL_FLAGS]=0;
+   end->locals[NORMAL_FLAGS]=chrome;
+   unsigned bone=0;
+   if(chrome) {
+    bone=*(const uint8_t *)G2H(bones);
+    if(bone>=STUDIO_LIGHT_BONES)goto fallback;
+   }
    for(int i=0;i<n;i++,written++) {
     normal_rgb[written][0]=blend;
     normal_rgb[written][1]=blend;
     normal_rgb[written][2]=blend;
+    if(chrome) {
+     chrome_calls[chrome_count][0]=chrome_output+8*written;
+     chrome_calls[chrome_count][1]=bone;
+     chrome_calls[chrome_count][2]=normals;
+     chrome_count++;
+    }
+   }
+   if(chrome) {
+    end->locals[NORMAL_DESTINATION]=output+12*(written-1);
+    memcpy(end->arguments,chrome_calls[chrome_count-1],sizeof chrome_calls[0]);
    }
    continue;
   }
-  end->locals[NORMAL_CHROME]=0;
+  end->locals[NORMAL_CHROME]=chrome;
   unsigned bone=0;
   float value=0;
   for(int i=0;i<n;i++,written++,bones++,normals+=12) {
@@ -787,6 +817,12 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
     value=(float)(gamma[index]*studio_gamma_scale);
    } else if(!studio_light_value(normal,light,flags,ambient,shade,lambert,gamma,&value))goto fallback;
    for(int c=0;c<3;c++)normal_rgb[written][c]=value*color[c];
+   if(chrome) {
+    chrome_calls[chrome_count][0]=chrome_output+8*written;
+    chrome_calls[chrome_count][1]=bone;
+    chrome_calls[chrome_count][2]=normals;
+    chrome_count++;
+   }
   }
   memcpy(&end->locals[NORMAL_INTENSITY],&value,4);
   end->locals[NORMAL_DESTINATION]=output+12*(written-1);
@@ -794,6 +830,7 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   end->arguments[1]=bone;
   end->arguments[2]=flags;
   end->arguments[3]=normals-12;
+  if(chrome)memcpy(end->arguments,chrome_calls[chrome_count-1],sizeof chrome_calls[0]);
  }
  end->locals[NORMAL_VECTOR]=normals;
  end->locals[NORMAL_BONE]=bones;
@@ -801,7 +838,13 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
  end->registers[5]=normals;
  end->registers[6]=meshes;
  end->registers[1]=output+12*written;
- if(normal_verify || normal_checks<STUDIO_NORMAL_WARMUP) {
+ enum normal_mode mode=NORMAL_NO_CHROME;
+ if(chrome_count==written && chrome_count)
+  mode=constant_color ? NORMAL_CHROME_BLEND : NORMAL_CHROME_LIT;
+ else if(chrome_count)
+  mode=constant_color ? NORMAL_MIXED_BLEND : NORMAL_MIXED_LIT;
+ if(normal_verify || normal_checks[mode]<STUDIO_NORMAL_WARMUP) {
+  normal_pending_mode=mode;
   normal_output=output;
   normal_count=written;
   normal_frame=frame;
@@ -809,14 +852,20 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   return;
  }
 
+ // Replay only after the draw is accepted. Chrome updates the guest's per-bone cache.
+ if(chrome_count) {
+  uint32_t chrome_args[]={normal_chrome_calls,H2G(chrome_calls+chrome_count)};
+  gcallv(normal_chrome_batch,2,chrome_args,NULL);
+ }
  memcpy(G2H(output),normal_rgb,12*written);
  memcpy(G2H(regs[3]),end->arguments,sizeof end->arguments);
  for(unsigned i=0;i<NORMAL_LOCAL_COUNT;i++)
   memcpy(G2H(frame-normal_locals[i]),&end->locals[i],4);
  memcpy(regs,end->registers,sizeof end->registers);
- if(++normal_applied==1 || !(normal_applied%4096))
-  fprintf(stderr,"[studio-normals] native draws=%llu fallback draws=%llu\n",
-          (unsigned long long)normal_applied,(unsigned long long)normal_fallbacks);
+ uint64_t applied=++normal_applied[mode];
+ if(applied==1 || !(applied%4096))
+  fprintf(stderr,"[studio-normals] native draws=%llu (%s) fallback draws=%llu\n",
+          (unsigned long long)applied,normal_mode_names[mode],(unsigned long long)normal_fallbacks);
  r->rax=1;
  return;
 
@@ -840,17 +889,50 @@ static void verify_studio_normals(uint32_t *args,struct hres *r)
   if(*(uint32_t *)G2H(normal_frame-normal_locals[i])!=end->locals[i])locals|=1u<<i;
  int arguments=memcmp(G2H(regs[3]),end->arguments,sizeof end->arguments)!=0;
  if(colors || registers || locals || arguments)normal_disabled=1;
- normal_checks++;
- if(normal_disabled || normal_checks==1 || normal_checks==STUDIO_NORMAL_WARMUP || !(normal_checks%4096))
-  fprintf(stderr,"[studio-normals] verified draws=%llu RGB mismatch=%d register mismatch=0x%x local mismatch=0x%x argument mismatch=%d%s\n",
-          (unsigned long long)normal_checks,colors,registers,locals,arguments,normal_disabled ? " (guest fallback enabled)" : "");
+ uint64_t checks=++normal_checks[normal_pending_mode];
+ if(normal_disabled || checks==1 || checks==STUDIO_NORMAL_WARMUP || !(checks%4096))
+  fprintf(stderr,"[studio-normals] verified draws=%llu (%s) RGB mismatch=%d register mismatch=0x%x local mismatch=0x%x argument mismatch=%d%s\n",
+          (unsigned long long)checks,normal_mode_names[normal_pending_mode],colors,registers,locals,
+          arguments,normal_disabled ? " (guest fallback enabled)" : "");
  (void)r;
 }
 
 static struct hfn normal_entry=R("mac32_native_studio_normals",studio_normal_loop);
 static struct hfn normal_verify_entry=R("mac32_verify_studio_normals",verify_studio_normals);
 
-static int install_normal_loop(g32 render,g32 lighting,int verify)
+static int normal_calls_chrome(g32 call,g32 chrome)
+{
+ int32_t relative;
+ memcpy(&relative,G2H(call+1),sizeof relative);
+ return *(const uint8_t *)G2H(call)==0xe8 && call+5+relative==chrome;
+}
+
+static void install_normal_chrome(g32 batch,g32 render,g32 chrome)
+{
+ const char *enabled=getenv("MAC32_STUDIO_NORMALS_CHROME");
+ if((enabled && !strcmp(enabled,"0")) || !chrome || chrome!=render-0x4210 ||
+    !normal_calls_chrome(render+0x3e6,chrome) || !normal_calls_chrome(render+0x499,chrome))return;
+
+ // cdecl batch(start,end): reserve aligned outgoing arguments and call Chrome in order.
+ const uint8_t loop[]={
+  0x56,0x57,                             // push esi; push edi
+  0x83,0xec,0x14,                        // sub esp, 20
+  0x8b,0x74,0x24,0x20,                   // mov esi, [esp+32]
+  0x8b,0x7c,0x24,0x24,                   // mov edi, [esp+36]
+  0x8b,0x06,0x89,0x04,0x24,              // mov eax, [esi]; mov [esp], eax
+  0x8b,0x46,0x04,0x89,0x44,0x24,0x04,    // mov eax, [esi+4]; mov [esp+4], eax
+  0x8b,0x46,0x08,0x89,0x44,0x24,0x08,    // mov eax, [esi+8]; mov [esp+8], eax
+  0xe8,0,0,0,0,                         // call R_StudioChrome
+  0x83,0xc6,0x0c,0x39,0xfe,0x75,0xe1,    // add esi, 12; cmp esi, edi; jne loop
+  0x83,0xc4,0x14,0x5f,0x5e,0xc3,         // add esp, 20; pop edi; pop esi; ret
+ };
+ normal_chrome_calls=low_pages(STUDIO_NORMAL_CAPACITY*3*sizeof(uint32_t),PROT_READ|PROT_WRITE);
+ memcpy(G2H(batch),loop,sizeof loop);
+ studio_branch(batch+32,0xe8,chrome);
+ normal_chrome_batch=batch;
+}
+
+static int install_normal_loop(g32 render,g32 lighting,g32 chrome,int verify)
 {
  const uint8_t begin[]={0x8b,0xb3,0x97,0xca,0x1a,0x00};
  const uint8_t end[]={0x8b,0x83,0x6f,0x89,0x14,0x00};
@@ -862,6 +944,7 @@ static int install_normal_loop(g32 render,g32 lighting,int verify)
  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
  g32 verify_wrapper=wrapper+0x40,continue_draw=verify_wrapper+20;
  normal_pending=wrapper+0x80;
+ install_normal_chrome(wrapper+0x90,render,chrome);
  normal_verify=verify;
  *(uint32_t *)G2H(normal_pending)=0;
 
@@ -888,7 +971,8 @@ static int install_normal_loop(g32 render,g32 lighting,int verify)
  studio_branch(continue_draw+sizeof end,0xe9,resume+sizeof end);
  studio_branch(resume,0xe9,verify_wrapper);
  studio_branch(at,0xe9,wrapper);
- fprintf(stderr,"[studio-normals] %s enabled\n",verify ? "shadow verification" : "native lighting with shadow warmup");
+ fprintf(stderr,"[studio-normals] %s enabled%s\n",verify ? "shadow verification" : "native lighting with shadow warmup",
+         normal_chrome_batch ? " for chrome and non-chrome draws" : "");
  return 1;
 }
 
@@ -930,7 +1014,8 @@ static int apply(struct image *img)
  const uint8_t b[]={0x55,0x89,0xe5,0x53,0x57,0x56,0x81,0xec,0x9c,0,0,0};
  if(memcmp(G2H(light),a,sizeof a)||memcmp(G2H(render),b,sizeof b))return 0;
  if(use_strength && !install_strength_loop(render,macho_local_sym(img,"_R_LightStrength"),verify_strength_mode))return 0;
- if(use_normals && !install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),verify_normal_mode))return 0;
+ if(use_normals && !install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),
+                                        macho_local_sym(img,"_R_StudioChrome"),verify_normal_mode))return 0;
  if(!use_cache&&!use_mesh&&!use_transform)return 1;
  numlights=light+12+0x187c64;
  radii=macho_local_sym(img,"_locallightR2");colors=radii+12;
