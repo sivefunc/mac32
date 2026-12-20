@@ -3,6 +3,22 @@
 #include <string.h>
 #include <ApplicationServices/ApplicationServices.h>
 static g32 video, addmode;
+static g32 window_rect, update_window_vars;
+
+struct window_bounds {
+ int left, right, top, bottom;
+};
+
+static void sync_window_rect(struct window_bounds *bounds, int center_x, int center_y)
+{
+ gcall(update_window_vars, 3, H2G(bounds), center_x, center_y);
+ // The engine caches the fallback before SDL updates the caller's rectangle.
+ if (bounds->right > bounds->left && bounds->bottom > bounds->top)
+  memcpy(G2H(window_rect), bounds, sizeof *bounds);
+}
+
+static struct hfn sync_rect = G("mac32_goldsrc_sync_window_rect", sync_window_rect, "v:pii");
+
 static void setup_modes(uint32_t *args, struct hres *r)
 {
  (void)args;
@@ -35,9 +51,24 @@ static int apply(struct image *img)
  if(!patch_jump(img,"__Z18SetupSDLVideoModesv",&setup))return 0;
  uint32_t desktop=0x1001;
  memcpy(p+1,&desktop,4);
+ g32 load = macho_local_sym(img, "__ZN17CVideoMode_Common18LoadStartupGraphicEv");
+ static const uint8_t compare[] = {0xe8, 0x88, 0x7a, 0x06, 0x00};
+ if (load) goldsrc_patch_background_scale(load + 0x32b, compare);
+ update_window_vars = macho_local_sym(img, "_VID_UpdateWindowVars");
+ window_rect = macho_local_sym(img, "_window_rect");
+ g32 position = macho_local_sym(img, "__ZN17CVideoMode_Common20UpdateWindowPositionEv");
+ if (position && update_window_vars && window_rect) {
+  g32 site = position + 0x7c;
+  uint8_t *call = G2H(site);
+  static const uint8_t original[] = {0xe8, 0x4f, 0x90, 0xfc, 0xff};
+  if (!memcmp(call, original, sizeof original)) {
+   int32_t rel = hfn_stub(&sync_rect) - (site + 5);
+   memcpy(call + 1, &rel, sizeof rel);
+  }
+ }
  return 1;
 }
 const struct guest_patch patch_goldsrc_video={
  .library="hw.dylib", .sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
- .game="GoldSrc", .what="offers classic render resolutions using desktop fullscreen", .apply=apply,
+ .game="GoldSrc", .what="offers classic desktop-fullscreen resolutions and fixes startup and loading display", .apply=apply,
 };

@@ -11,16 +11,21 @@ static int layout_scale(const char *token, const char *expected)
 
 static struct hfn scale = G("mac32_goldsrc_layout_scale", layout_scale, "i:pp");
 
+int goldsrc_patch_background_scale(g32 at, const uint8_t call[5])
+{
+	uint8_t *p = G2H(at);
+	if (memcmp(p, call, 5)) return 0;
+	int32_t rel = (int32_t)(hfn_stub(&scale) - (at + 5));
+	memcpy(p + 1, &rel, sizeof rel);
+	return 1;
+}
+
 static int apply(struct image *img)
 {
 	g32 fn = macho_local_sym(img, "__ZN10CBasePanel19ApplySchemeSettingsEPN5vgui27ISchemeE");
 	if (!fn) return 0;
-	g32 at = fn + 0x43f;
-	uint8_t *p = G2H(at);
 	static const uint8_t call[] = {0xe8, 0x0a, 0x7d, 0x09, 0x00};
-	if (memcmp(p, call, sizeof call)) return 0;
-	int32_t rel = (int32_t)(hfn_stub(&scale) - (at + 5));
-	memcpy(p + 1, &rel, sizeof rel);
+	if (!goldsrc_patch_background_scale(fn + 0x43f, call)) return 0;
 	g32 dialog = macho_local_sym(img, "__ZN14COptionsDialogC2EPN5vgui25PanelE");
 	if (dialog) {
 		uint8_t *height = G2H(dialog + 0x3a);

@@ -15,3 +15,4 @@ struct guest_patch {
 
 // replace the function named fn (local symbols too) with a jump to host code
 int patch_jump(struct image *img, const char *fn, struct hfn *h);
+int goldsrc_patch_background_scale(g32 at, const uint8_t call[5]);
