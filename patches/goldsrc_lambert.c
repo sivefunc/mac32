@@ -540,6 +540,7 @@ static g32 normal_output,normal_frame,normal_pending;
 static unsigned normal_count;
 static int normal_verify,normal_disabled;
 static uint64_t normal_checks,normal_applied,normal_fallbacks;
+static const double studio_gamma_scale=0x1.0040100401004p-10;
 
 static int studio_light_value(const float *normal,const float *light,int flags,int ambient,
                               float shade,float lambert,const int *gamma,float *result)
@@ -564,8 +565,41 @@ static int studio_light_value(const float *normal,const float *light,int flags,i
  }
  if(!isfinite(illumination) || illumination<0)return 0;
  int index=illumination<255 ? (int)(illumination*4) : 1020;
- *result=(float)((long double)gamma[index]*0x1.0040100401004p-10);
+ *result=(float)((long double)gamma[index]*studio_gamma_scale);
  return 1;
+}
+
+static int studio_light_index_fast(const float *normal,const float *light,int flags,int ambient,
+                                   float shade,float lambert)
+{
+ double illumination=ambient;
+ if(flags&1) {
+  illumination=(float)(illumination+shade*0.8);
+ } else {
+  double x=(double)normal[0]*light[0],y=(double)normal[1]*light[1],z=(double)normal[2]*light[2];
+  if(!(fabs(x)+fabs(y)+fabs(z)<=4))return -1;
+  double dot=x+y+z;
+  if(dot>1)dot=1;
+  if(lambert<1) {
+   double portion=((double)lambert-dot)/(1+(double)lambert);
+   if(portion<-0.001)return 4*ambient;
+   if(portion>0)illumination+=portion*shade;
+  } else {
+   illumination+=shade;
+   float portion=(float)((dot+((double)lambert-1))/lambert);
+   if(portion<-0.001f && (double)shade*4==(int)(shade*4))
+    return illumination>=255 ? 1020 : (int)(illumination*4);
+   if(portion>0)illumination-=(double)portion*shade;
+  }
+ }
+ // Under the input bounds, one float ULP changes the scaled lighting by less than 0.00013.
+ const double index_margin=0.001;
+ double scaled=illumination*4;
+ if(scaled>1020+index_margin)return 1020;
+ if(scaled<-index_margin)return 0;
+ int index=(int)scaled;
+ double fraction=scaled-index;
+ return fraction>index_margin && fraction<1-index_margin ? index : -1;
 }
 
 static void studio_normal_loop(uint32_t *args,struct hres *r)
@@ -602,6 +636,7 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
  if(!isfinite(shade) || !isfinite(lambert) || lambert==-1 ||
     !isfinite(blend) || !isfinite(color[0]) || !isfinite(color[1]) || !isfinite(color[2]))goto fallback;
 
+ int bounded=ambient>=0 && ambient<=255 && shade>=0 && shade<=255 && lambert>=0 && lambert<=4;
  struct normal_handoff *end=&normal_expected;
  memcpy(end->registers,regs,sizeof end->registers);
  for(unsigned i=0;i<NORMAL_LOCAL_COUNT;i++)
@@ -635,8 +670,13 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   float value=0;
   for(int i=0;i<n;i++,written++,bones++,normals+=12) {
    bone=*(const uint8_t *)G2H(bones);
-   if(bone>=STUDIO_LIGHT_BONES ||
-      !studio_light_value(G2H(normals),light_vectors+3*bone,flags,ambient,shade,lambert,gamma,&value))goto fallback;
+   if(bone>=STUDIO_LIGHT_BONES)goto fallback;
+   const float *normal=G2H(normals),*light=light_vectors+3*bone;
+   int index=bounded ? studio_light_index_fast(normal,light,flags,ambient,shade,lambert) : -1;
+   if(index>=0 && (unsigned)gamma[index]<=1023) {
+    // The 10-bit gamma values round to the same float using either intermediate precision.
+    value=(float)(gamma[index]*studio_gamma_scale);
+   } else if(!studio_light_value(normal,light,flags,ambient,shade,lambert,gamma,&value))goto fallback;
    for(int c=0;c<3;c++)normal_rgb[written][c]=value*color[c];
   }
   memcpy(&end->locals[NORMAL_INTENSITY],&value,4);
