@@ -1,55 +1,42 @@
-# Mac32 working guide
+# Mac32 agent guide
 
-## Environment
+## Goal and environment
 
-This machine runs macOS with zsh. Write shell commands for zsh and install dependencies with Homebrew. Search source with `rg`.
+- Deliver faithful CS 1.6 gameplay on macOS with consistently below 10 ms frame times, including firefights. Continue improving further. Small reproducible gains count.
+- Preserve gameplay, visuals, effects, input, and networking. Steam server compatibility matters. VAC safety is unproven. Do not bypass anti-cheat.
+- Use zsh, Homebrew for dependencies, and `rg` for searches.
+- Consult Xash3D at `/Users/vakesz/projects/references/xash3d-fwgs` before reconstructing engine algorithms from assembly. Record its commit, check licensing, and verify differences against the installed Steam binary.
 
-## Current goal
+## Execute independently
 
-Deliver enjoyable, faithful Counter-Strike 1.6 gameplay on macOS, with consistently below 10 ms frame times including firefights. Continue optimizing further when possible. Small reproducible gains count. Preserve original gameplay, visuals, effects, input, and networking.
+1. Identify your deliverable, owned files, and next check. Then inspect, edit, test, and fix failures until the deliverable is complete.
+2. An implementation assignment authorizes its necessary edits and focused tests. Choose routine details yourself. Do not ask again or stop at a plan, scaffold, diagnostic, or partial result when implementation was requested.
+3. Resolve uncertainty with a targeted source, header, binary, or command check. Avoid repeated task paraphrases, speculative analysis, and rereading unchanged files. Keep brief notes and move to the next executable step.
+4. After a failed attempt, diagnose and retry a permitted recovery. An aborted tool dispatch is not a user pause. Retry unless an actual user instruction or permission boundary prevents it.
+5. Report a blocker immediately with the exact command/error, attempted recovery, and smallest help needed. Continue independent work. Ask the parent about ownership or dependencies instead of opening routine user questions.
+6. Every five minutes, provide concrete evidence such as a diff, test output, measurement, or specific blocker. Large tasks may take longer. Updates must distinguish implemented, tested, and pending work.
+7. Finish with verified changes and logical commits, staging only your files. State remaining limitations honestly. Compilation alone does not establish correctness or a performance gain.
 
-Steam server compatibility matters. VAC safety has not been established. Do not bypass anti-cheat or claim compatibility based only on a successful launch.
+## Coordination
 
-## Source references
+- The parent orchestrates and reviews. Prefer inexpensive agents. OpenCode Qwen4 Strix is authorized. Codex delegates use only Luna or Terra.
+- Assign file ownership. The parent assigns shared build and game slots. Standalone compilation and offscreen tests may proceed independently when they do not touch shared artifacts or contaminate performance measurements.
+- The parent checks progress about every five minutes, helps with blockers, and narrows or reassigns repeatedly stalled work. Avoid conflicting design changes while an agreed implementation is underway.
+- Continue beyond one experiment. Honor an explicit user pause and disable scheduled supervision while paused.
 
-Use Xash3D FWGS to understand GoldSrc algorithms before repeatedly reconstructing them from assembly. Local reference checkout is `/Users/vakesz/projects/references/xash3d-fwgs`, upstream is https://github.com/FWGS/xash3d-fwgs. Record the reference commit when citing implementation details. Confirm exact installed engine behavior, layouts, and side effects independently. Check licensing before reusing code.
+## Correctness and performance
 
-## Delegation and persistence
+- Preserve rendering and GL state. Texture optimizations must handle identity, overlap, lifetime, context, and transfer state. Hash equality alone proves neither exact bytes nor GPU contents.
+- Use normal-speed `tools/benchmark-cs16-replay.py` with the user's `dHb_gg_rec_1.dem`, `_2.dem`, and `_3.dem` in installed `cstrike`, plus live movement, jumping, and repeated firing. No timedemos. Short demos require shorter windows.
+- Serialize game runs, confirm playback and full measurement coverage, and discard contaminated runs. Back up and restore configs. Leave Godot running.
+- Explicitly select and identify the tested engine. Confirm that the candidate path executes. Separate unprofiled comparisons from tracing, capture, and readback diagnostics.
+- Report p95, p99, frames above 10 ms, and FPS. Keep reproducible gains automatic. Remove failed experiments and unnecessary final flags.
 
-The parent orchestrates and reviews. Prefer inexpensive implementation agents. OpenCode Qwen4 Strix is authorized. Use only Luna or Terra for Codex delegates. Assign separate file ownership and serialize builds and game launches when sharing this checkout. Only the parent assigns the next game slot.
+## Build and install
 
-Check progress approximately every five minutes using supported orchestration messages and notifications. Help resolve blockers. Continue beyond a single experiment. Honor an explicit user pause immediately and stop scheduled supervision while paused.
+- Use `make app`, relevant parity tests, and signed GL/guest selftests. Avoid `make -B app` on this machine because i386 linking is unavailable. Reuse existing guest libraries and disclose that when reporting installation.
+- Install only verified work. Back up `/Applications/Mac32.app`, replace the tested bundle, verify signature and binary identity, and confirm the desktop CS launcher uses it. Never leave a copied executable unsigned.
 
-## Stay focused and deliver
+## Instructions
 
-- Start each assignment with one concrete outcome, the files you own, and the next verification command. Follow the parent's assigned interface and scope unless evidence shows a specific problem.
-- Work in a short loop. Inspect the relevant code, state one testable hypothesis, make the smallest coherent edit, run the focused check, and inspect its result. Expand only when that result requires it.
-- Aim for a concrete artifact within five minutes, such as a patch, compiler result, failing test, measurement, or specific blocker. Large changes can take longer. Send the parent an actual intermediate result rather than repeatedly describing intentions.
-- Read each relevant source range once and retain concise notes. Re-read only after it changes or when a named missing detail matters. Search for an exact symbol or caller before reading another whole file.
-- Limit an unresolved design choice to two plausible approaches. Choose the simplest approach that preserves correctness and test it. If an assigned approach has a concrete flaw, report the failure case and a narrow replacement.
-- Do not repeatedly paraphrase the assignment, speculate about source locations, invent API availability, or cycle through the same options. Inspect the local source, headers, binary, or command output to resolve uncertainty.
-- When blocked, immediately tell the parent the exact failed command or missing dependency, the observed result, what you tried, and the smallest help needed. Continue independent work. Do not silently wait for another agent's interface when a small stub or focused test can advance your part.
-- Updates should state what changed, what was tested, the result, and the next action. Clearly distinguish plans, implemented code, and verified results. Avoid unsupported success claims.
-- Finish an authorized implementation through verification and a logical commit. Do not end after a plan, one failed attempt, or one experiment while useful assigned work remains. Preserve working changes when paused.
-- If a review finds a defect, provide the exact location, a concrete failure case, and the smallest correction. The parent assigns an owner and follows through to a test. Repeatedly reporting the same unresolved warning is not progress.
-- The parent should narrow or reassign a stalled task after repeated checks show no artifact. Keep ownership explicit and avoid sending conflicting design changes while an agent is implementing an agreed approach.
-
-## Verification
-
-Use normal-speed playback through `tools/benchmark-cs16-replay.py` and live movement, jumping, and repeated firing through the live test tools. No timedemos. Test multiple recordings in the installed `cstrike` directory, including `dHb_gg_rec_1.dem`, `dHb_gg_rec_2.dem`, and `dHb_gg_rec_3.dem`. Short local recordings need shorter measurement windows.
-
-Confirm playback and complete frame-data coverage. Preserve and restore game configs around tests. Leave Godot running. Measure unprofiled performance separately from intrusive tracing or capture. Report p95, p99, and the share above 10 ms alongside FPS. Discard overlapping game runs and contaminated measurements.
-
-Prove rendering and state equivalence before enabling changes. Hash equality alone does not establish byte equality or current GPU texture contents. Account for texture identity, overlapping writes, resource lifetime, context, and pixel transfer state when optimizing uploads.
-
-Keep validated improvements automatic. Remove failed experiments and unnecessary final flags. Commit changes in logical batches. Do not install unfinished work merely because it compiles.
-
-## Build and installation
-
-Use `make app` and the relevant parity tests. Avoid `make -B app` on this machine because the current toolchain cannot rebuild i386 guest libraries. Reuse the existing guest libraries and disclose that choice when reporting an installation.
-
-Run signed GL and guest selftests. Back up `/Applications/Mac32.app` before replacement, install the tested bundle, verify its code signature and binary identity, and confirm the desktop CS launcher resolves to it. Do not replace only the executable and leave the bundle unsigned.
-
-## Instruction files
-
-`AGENTS.md` is the canonical guide. Alternate agent instruction filenames and `docs/optimization-index.md` are symlinks to this file. Edit this file to update shared instructions.
+`AGENTS.md` is canonical. Alternate agent filenames and `docs/optimization-index.md` are symlinks. Edit this file only to update the shared guide.
