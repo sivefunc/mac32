@@ -35,6 +35,18 @@ clean:
 
 .PHONY: all guest clean
 
+# Standalone parity test for patches/goldsrc_particles.c against the real
+# i386 hw.dylib (runs the RAMP/LOOP/geometry fast paths side by side with
+# the originals and compares results bit-for-bit). Requires Rosetta 2 and
+# Steam's Half-Life hw.dylib installed.
+HW_DYLIB = $(HOME)/Library/Application Support/Steam/steamapps/common/Half-Life/hw.dylib
+test-particles:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-particles.c src/tramp.s -o /private/tmp/mac32-test-goldsrc-particles
+	codesign --force --sign - /private/tmp/mac32-test-goldsrc-particles
+	arch -x86_64 /private/tmp/mac32-test-goldsrc-particles "$(HW_DYLIB)"
+.PHONY: test-particles
+
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
 APP = Mac32.app
