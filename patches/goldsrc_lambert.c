@@ -1013,26 +1013,37 @@ static int apply(struct image *img)
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};
  const uint8_t b[]={0x55,0x89,0xe5,0x53,0x57,0x56,0x81,0xec,0x9c,0,0,0};
  if(memcmp(G2H(light),a,sizeof a)||memcmp(G2H(render),b,sizeof b))return 0;
- if(use_strength && !install_strength_loop(render,macho_local_sym(img,"_R_LightStrength"),verify_strength_mode))return 0;
- if(use_normals && !install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),
-                                        macho_local_sym(img,"_R_StudioChrome"),verify_normal_mode))return 0;
- if(!use_cache&&!use_mesh&&!use_transform)return 1;
+ int installed=0;
+ /* Each optional loop validates its own complete site before writing. A failed
+  * validation should skip that feature, not make apply() report failure after
+  * another requested feature has already been installed. */
+ if(use_strength) {
+  if(install_strength_loop(render,macho_local_sym(img,"_R_LightStrength"),verify_strength_mode))installed++;
+  else fprintf(stderr,"[studio-strength] skipped (site validation failed)\n");
+ }
+ if(use_normals) {
+  if(install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),
+                         macho_local_sym(img,"_R_StudioChrome"),verify_normal_mode))installed++;
+  else fprintf(stderr,"[studio-normals] skipped (site validation failed)\n");
+ }
+ if(!use_cache&&!use_mesh&&!use_transform)return installed!=0;
  numlights=light+12+0x187c64;
  radii=macho_local_sym(img,"_locallightR2");colors=radii+12;
  linear_gamma=macho_local_sym(img,"_lineargammatable");screen_gamma=macho_local_sym(img,"_screengammatable");
  gamma_scale=*(float *)G2H(light-0x39450+0x16aa58);
- if(!radii||!linear_gamma||!screen_gamma)return 0;
+ if(!radii||!linear_gamma||!screen_gamma)return installed!=0;
  original_lambert=copy_prologue(light,sizeof a);original_draw=copy_prologue(render,sizeof b);
  if(use_mesh) {
   g32 at=render+0x8a0,resume=render+0xbb0;
   const uint8_t expected[]={0x66,0x8b,0x04,0x11,0x66,0x85,0xc0};
   const uint8_t continuation[]={0x83,0x7d,0x84,0};
-  if(memcmp(G2H(at),expected,sizeof expected)||memcmp(G2H(resume),continuation,sizeof continuation))return 0;
+  if(memcmp(G2H(at),expected,sizeof expected)||memcmp(G2H(resume),continuation,sizeof continuation))return installed!=0;
   g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&mesh_entry);
   uint8_t *p=G2H(wrapper);const uint8_t begin[]={0x60,0x54,0xe8};memcpy(p,begin,3);
   int32_t rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
   const uint8_t end[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,end,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
+  installed++;
  }
  if(use_transform) {
   g32 at=render+0x210, resume=render+0x287;
@@ -1047,7 +1058,7 @@ static int apply(struct image *img)
    0xc2,0x0c,0x3b,0x78,0x50,0x7c,0x89
   };
   const uint8_t continuation[]={0x83,0x78,0x50,0x00,0x7e};
-  if(memcmp(G2H(at),actual,sizeof actual)||memcmp(G2H(resume),continuation,sizeof continuation))return 0;
+  if(memcmp(G2H(at),actual,sizeof actual)||memcmp(G2H(resume),continuation,sizeof continuation))return installed!=0;
   g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);uint8_t *p=G2H(wrapper);int32_t rel;
   if(verify_transform_mode) {
    /* Preserve the original short backward branch by keeping the whole loop contiguous. */
@@ -1064,9 +1075,10 @@ static int apply(struct image *img)
    fprintf(stderr,"[studio-transform] native transform enabled\n");
   }
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
+  installed++;
  }
- if(!use_cache)return 1;
- if(!patch_jump(img,"_R_GLStudioDrawPoints",&draw_entry))return 0;
+ if(!use_cache)return installed!=0;
+ if(!patch_jump(img,"_R_GLStudioDrawPoints",&draw_entry))return installed!=0;
  // A zero-light call stays entirely in guest mode, as its original body is tiny.
  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&light_entry);
  uint8_t *p=G2H(wrapper);p[0]=0x83;p[1]=0x3d;memcpy(p+2,&numlights,4);p[6]=0;
