@@ -30,6 +30,7 @@ static uint8_t *rb;
 static size_t rb_cap;
 static int rb_height;				// actual texture height the readback used
 static int fwd_only;				// diagnostic: forward every upload, no GL queries
+static int shadow_all, shadow_failed;
 static int dumped_first;			// one-shot bounded argument dump
 static int guard_dumped;			// one-shot bounded transfer-guard dump
 static unsigned long long n_preerr;			// pending GL errors consumed before querying
@@ -223,6 +224,13 @@ static void lm_invalidate(void)
 	if (!lm_own_upload_depth) lm_reset();
 }
 
+static int lm_texture_matches(uint32_t texture)
+{
+	for (unsigned i = 0; i < LM_RECT_MAX_ATLASES; i++)
+		if (lm_identity[i].known && (uint32_t)lm_identity[i].texture == texture) return 1;
+	return 0;
+}
+
 static uint64_t lm_forward_upload(g32 func, uint32_t *args)
 {
 	if (func != host_lookup("_glTexSubImage2D")) {
@@ -272,7 +280,7 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 		// Diagnostic isolation mode: prove the stub/ABI boundary and the
 		// argument layout with zero GL queries and a plain forward.
 		n_full++;
-	} else if (func == host_lookup("_glTexSubImage2D") &&
+	} else if (!shadow_failed && func == host_lookup("_glTexSubImage2D") &&
 	           lm_rect_callshape_ok(gl[0], gl[1], gl[2], gl[4], gl[6], gl[7], left, width)) {
 		if (width == 128) {
 			// Full width already: nothing to narrow, forward untouched.
@@ -293,6 +301,7 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 				narrow = 1;
 			} else if (fits && src) {
 				n_side_diff++;
+				if (shadow_all) shadow_failed = 1;
 			} else {
 				n_guard++;
 			}
@@ -318,7 +327,7 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 		// band the engine would have written with a full upload — sides AND dirty
 		// columns. This proves the narrow upload wrote the intended dirty pixels,
 		// not merely that the skipped sides were already correct.
-		if (n_strip_checked < 32) {
+		if (shadow_all || n_strip_checked < 32) {
 			uint32_t top = gl[3], height = gl[5];
 			const uint8_t *src = (const uint8_t *)G2H(gl[8]);
 			if (src && readback(gl[6])) {
@@ -332,13 +341,14 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 				}
 				if (bad_row >= 0) {
 					n_strip_mismatch++;
+					shadow_failed = 1;
 					fprintf(stderr, "[lightmap-rect] strip MISMATCH #%llu: left=%u width=%u top=%u height=%u first-bad-row=%d\n",
 						n_strip_checked, left, width, top, height, bad_row);
-				} else {
+				} else if (!shadow_all) {
 					fprintf(stderr, "[lightmap-rect] strip ok #%llu: left=%u width=%u top=%u height=%u (full 128-wide band matches source)\n",
 						n_strip_checked, left, width, top, height);
 				}
-			}
+			} else if (shadow_all) shadow_failed = 1;
 		}
 	} else {
 		r->rax = lm_forward_upload(func, gl);
@@ -423,6 +433,7 @@ static int apply(struct image *img)
 	const char *enabled = getenv("MAC32_LIGHTMAP_RECT");
 	if (!enabled || strcmp(enabled, "1")) return 0;
 	fwd_only = getenv("MAC32_LIGHTMAP_RECT_FWD") != NULL;
+	shadow_all = getenv("MAC32_LIGHTMAP_RECT_SHADOW") != NULL;
 	g32 poly = macho_local_sym(img, "_R_DrawSequentialPoly");
 	if (!poly) return 0;
 	g32 site = poly + 0x6b8;
@@ -487,6 +498,7 @@ static int apply(struct image *img)
 	memcpy(call + 1, &rel, 4);
 	memcpy(G2H(site), call, sizeof call);
 	gl_texture_watch(lm_invalidate);
+	gl_texture_watch_target(lm_texture_matches);
 	fprintf(stderr, "[lightmap-rect] installed: site=%#x stub=%#x host=%#x\n", site, stub, host);
 	atexit(rect_report);
 	return 1;

@@ -539,6 +539,7 @@ static int batch_on(void)
 }
 
 static void (*texture_invalidate)(void);
+static int (*texture_matches)(uint32_t);
 static int texture_framebuffer_seen;
 
 enum { WATCH_ATTACHMENTS = 18 };
@@ -587,11 +588,67 @@ static int watch_framebuffer_alias(const struct watch_framebuffer *s, uint32_t t
 	return 0;
 }
 
+static _Thread_local struct watch_framebuffer texture_snapshot;
+
+static void texture_snapshot_refresh(void)
+{
+	CGLContextObj ctx = CGLGetCurrentContext();
+	watch_framebuffer_unknown(&texture_snapshot, (uintptr_t)ctx);
+	if (!ctx || replay_primitive.context != ctx || replay_primitive.active != 0) return;
+	const char *version = (const char *)glGetString(GL_VERSION);
+	const char *ext = (const char *)glGetString(GL_EXTENSIONS);
+	if (!version || version[0] != '2' || !ext || !strstr(ext, "GL_EXT_framebuffer_object")) return;
+	GLint fbo = -1, max = -1;
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &fbo);
+	if (fbo < 0) return;
+	watch_framebuffer_bind(&texture_snapshot, (uintptr_t)ctx, (uint32_t)fbo, 1);
+	texture_snapshot.known = 1;
+	if (!fbo) return;
+	glGetIntegerv(GL_MAX_COLOR_ATTACHMENTS_EXT, &max);
+	if (max < 0 || max > 16) { texture_snapshot.known = 0; return; }
+	for (int i = 0; i < max + 2; i++) {
+		GLenum attachment = i < max ? GL_COLOR_ATTACHMENT0_EXT + i :
+			(i == max ? GL_DEPTH_ATTACHMENT_EXT : GL_STENCIL_ATTACHMENT_EXT);
+		GLint type = -1, name = -1;
+		glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, attachment,
+			GL_FRAMEBUFFER_ATTACHMENT_OBJECT_TYPE_EXT, &type);
+		if (type == GL_NONE || type == GL_RENDERBUFFER_EXT) continue;
+		if (type != GL_TEXTURE) { texture_snapshot.known = 0; return; }
+		glGetFramebufferAttachmentParameterivEXT(GL_FRAMEBUFFER_EXT, attachment,
+			GL_FRAMEBUFFER_ATTACHMENT_OBJECT_NAME_EXT, &name);
+		if (name <= 0) { texture_snapshot.known = 0; return; }
+		texture_snapshot.texture[i < max ? i : 16 + i - max] = (uint32_t)name;
+	}
+}
+
+void gl_texture_observe(const struct hfn *h, const uint32_t *args)
+{
+	if (!texture_invalidate) return;
+	CGLContextObj ctx = CGLGetCurrentContext();
+	if (!strcmp(h->name, "_CGLDestroyContext") || !strcmp(h->name, "_SDL_GL_DeleteContext")) {
+		watch_framebuffer_unknown(&texture_snapshot, 0);
+		replay_primitive.context = NULL;
+		replay_primitive.active = -1;
+		return;
+	}
+	if (!strcmp(h->name, "_glBegin")) primitive_watch_step(&replay_primitive, ctx, 1, args[0], compiling_list);
+	else if (!strcmp(h->name, "_glEnd")) {
+		primitive_watch_step(&replay_primitive, ctx, 0, 0, compiling_list);
+		if (!texture_snapshot.known || texture_snapshot.context_id != (uintptr_t)ctx) texture_snapshot_refresh();
+	}
+	if (!strncmp(h->name, "_glBindFramebuffer", 18) ||
+	    !strncmp(h->name, "_glFramebuffer", 14) || !strncmp(h->name, "_glDeleteFramebuffers", 21))
+		texture_snapshot_refresh();
+}
+
 void gl_texture_watch(void (*invalidate)(void))
 {
 	texture_invalidate = invalidate;
 	texture_framebuffer_seen = 0;
+	watch_framebuffer_unknown(&texture_snapshot, 0);
 }
+
+void gl_texture_watch_target(int (*matches)(uint32_t)) { texture_matches = matches; }
 
 static int texture_mutation(const char *name)
 {
@@ -607,10 +664,18 @@ static int texture_mutation(const char *name)
 
 void gl_batch_before(const char *name)
 {
+	if (texture_invalidate && texture_matches) {
+		CGLContextObj ctx = CGLGetCurrentContext();
+		int invalidate = !ctx || texture_snapshot.context_id != (uintptr_t)ctx || !texture_snapshot.known;
+		for (unsigned i = 0; !invalidate && i < WATCH_ATTACHMENTS; i++)
+			if (texture_snapshot.texture[i] && texture_matches(texture_snapshot.texture[i])) invalidate = 1;
+		if (invalidate) texture_invalidate();
+	}
 	if(batch_on() && rec && have_owner && atomic_load(&rec->active) &&
 	   rec->write!=rec_base && pthread_main_np()) {
 		if(bstats_on())bstats_trigger(name);
 		CGLContextObj current=CGLGetCurrentContext();
+		if (texture_invalidate && current != context) texture_invalidate();
 		if(current!=context)CGLSetCurrentContext(context);
 		flush();
 		if(current!=context)CGLSetCurrentContext(current);
@@ -618,7 +683,7 @@ void gl_batch_before(const char *name)
 	if (texture_invalidate) {
 		if (!strncmp(name, "_glBindFramebuffer", 18) ||
 		    !strncmp(name, "_glFramebufferTexture", 21)) texture_framebuffer_seen = 1;
-		if (texture_framebuffer_seen || texture_mutation(name)) texture_invalidate();
+		if ((!texture_matches && texture_framebuffer_seen) || texture_mutation(name)) texture_invalidate();
 	}
 }
 
@@ -1018,6 +1083,8 @@ static int test_vgui_text(void)
 // Optional offscreen test, run through the same guest stubs used by games.
 static unsigned texture_watch_test_count;
 static void texture_watch_test_notify(void) { texture_watch_test_count++; }
+static uint32_t texture_watch_test_target;
+static int texture_watch_test_matches(uint32_t texture) { return texture == texture_watch_test_target; }
 
 int gl_batch_test(struct image *img)
 {
@@ -1086,6 +1153,28 @@ int gl_batch_test(struct image *img)
 	glGenFramebuffersEXT(1,&fb);glBindFramebufferEXT(GL_FRAMEBUFFER_EXT,fb);
 	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT,GL_COLOR_ATTACHMENT0_EXT,GL_TEXTURE_2D,texture,0);
 	int ok=glCheckFramebufferStatusEXT(GL_FRAMEBUFFER_EXT)==GL_FRAMEBUFFER_COMPLETE_EXT;
+	{
+		struct hfn bind = { .name = "_glBindFramebufferEXT" };
+		uint32_t args[2] = { GL_FRAMEBUFFER_EXT, fb };
+		gl_texture_watch(texture_watch_test_notify);
+		gl_texture_watch_target(texture_watch_test_matches);
+		primitive_watch_step(&replay_primitive, gl, 0, 0, 0);
+		gl_texture_observe(&bind, args);
+		texture_watch_test_target = texture + 1;
+		unsigned before = texture_watch_test_count;
+		gl_batch_before("_glDrawArrays");
+		if (texture_watch_test_count != before) { fprintf(stderr, "unrelated framebuffer watch failed\n"); ok = 0; }
+		texture_watch_test_target = texture;
+		gl_batch_before("_glDrawArrays");
+		if (texture_watch_test_count != before + 1) { fprintf(stderr, "aliased framebuffer watch failed\n"); ok = 0; }
+		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, 0);
+		gl_texture_observe(&bind, args);
+		gl_batch_before("_glDrawArrays");
+		if (texture_watch_test_count != before + 1) { fprintf(stderr, "default framebuffer watch failed\n"); ok = 0; }
+		gl_texture_watch_target(NULL);
+		gl_texture_watch(NULL);
+		glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+	}
 	glViewport(0,0,16,16);glDisable(GL_DITHER);glClearColor(0,0,0,1);glClear(GL_COLOR_BUFFER_BIT);
 	GLuint saved_buffer;glGenBuffers(1,&saved_buffer);glBindBuffer(GL_ARRAY_BUFFER,saved_buffer);
 	float buffer_data[64]={0};glBufferData(GL_ARRAY_BUFFER,sizeof buffer_data,buffer_data,GL_STATIC_DRAW);
