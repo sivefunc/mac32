@@ -4,7 +4,6 @@
 /build/
 /dist/
 /.deps/
-guest/*.dylib
 guest/cxxrt/obj/
 tools/winid
 tools/probe/probe
