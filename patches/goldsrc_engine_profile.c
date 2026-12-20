@@ -133,7 +133,10 @@ static int apply(struct image *img)
   int32_t rel=(int32_t)((at+n)-(copy+n+5));memcpy(p+n+1,&rel,4);
   stages[i].original=copy;
   entries[i]=(struct hfn){.name=stages[i].name,.kind='C',.fn=(void *)measure,.ctx=&stages[i]};
-  if(!patch_jump(img,stages[i].name,&entries[i]))return 0;
+  // Keep going when one hook cannot be written: earlier stages are already
+  // installed, and reporting failure would mislabel a partial profiler as
+  // unapplied (the pattern fixed for the Lambert patch).
+  if(!patch_jump(img,stages[i].name,&entries[i]))fprintf(stderr,"[engine-profile] skip %s (hook install failed)\n",stages[i].name);
  }
  return 1;
 }

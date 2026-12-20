@@ -367,6 +367,9 @@ static int apply(struct image *img)
 	if (use_cleanup) applied |= install_particle_loop_cleanup(fn);
 #endif
 	if (!use_fisttp) return applied;
+	// Validate every FISTTP site before rewriting any, so a mismatch skips the
+	// feature instead of leaving earlier features patched while apply() reports
+	// failure (the partial-install pattern fixed for the Lambert patch).
 	for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
 		const struct site *s = &sites[i];
 		uint8_t *cw = G2H(fn + s->cw_start - 0xdfc90);
@@ -374,10 +377,16 @@ static int apply(struct image *img)
 		uint8_t *restore = G2H(fn + s->cw_restore - 0xdfc90);
 		if (!exact_setup(cw, s->slot, s->reg) || op[0] != 0xdb || op[1] != 0x5d || op[2] != s->disp ||
 		    restore[0] != 0xd9 || restore[1] != 0xad || restore[2] != s->slot ||
-		    restore[3] != 0xff || restore[4] != 0xff || restore[5] != 0xff) return applied;
+		    restore[3] != 0xff || restore[4] != 0xff || restore[5] != 0xff) {
+			fprintf(stderr, "[particles] FISTTP skipped (site validation failed)\n");
+			return applied;
+		}
 		if (s->fistp == 0xe0019 &&
 		    (*(uint8_t *)G2H(fn + 0xe0017 - 0xdfc90) != 0xd9 ||
-		     *((uint8_t *)G2H(fn + 0xe0017 - 0xdfc90) + 1) != 0xc9)) return applied;
+		     *((uint8_t *)G2H(fn + 0xe0017 - 0xdfc90) + 1) != 0xc9)) {
+			fprintf(stderr, "[particles] FISTTP skipped (site validation failed)\n");
+			return applied;
+		}
 	}
 	for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
 		const struct site *s = &sites[i];
