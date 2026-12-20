@@ -137,6 +137,9 @@ cmd_run() {
 			export MAC32_STUDIO_NORMALS=${MAC32_STUDIO_NORMALS:-1}
 			export MAC32_PARTICLES_SSE2=${MAC32_PARTICLES_SSE2:-1}
 			export MAC32_LAMBERT_NATIVE=${MAC32_LAMBERT_NATIVE:-1}
+			# Native SSE4.1 world frustum culling; shadow-verified against the
+			# guest path (0 mismatches). MAC32_WORLD_CULL=0 falls back to x87.
+			export MAC32_WORLD_CULL=${MAC32_WORLD_CULL:-1}
 			# x87 code is ~20 ns per instruction under Rosetta: run the client's bone math natively
 			export MAC32_CLIENT_MATH=${MAC32_CLIENT_MATH:-1}
 		fi
