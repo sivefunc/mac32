@@ -1,5 +1,6 @@
 // Build and run on macOS with Rosetta 2 and the i386 hw.dylib named by the patch:
 // xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wl,-pagezero_size,0x1000 tools/test-goldsrc-particles.c src/tramp.s -o /tmp/mac32-test-goldsrc-particles
+// codesign --force --sign - /tmp/mac32-test-goldsrc-particles
 // arch -x86_64 /tmp/mac32-test-goldsrc-particles "$HOME/Library/Application Support/Steam/steamapps/common/Half-Life/hw.dylib"
 #include <architecture/i386/table.h>
 #include <assert.h>
@@ -200,17 +201,26 @@ int main(int argc, char **argv)
 	particle[0] = 100;
 	direction[0] = 1;
 	uint32_t *temporary_scale = G2H(frame - 0x68);
+	int supported[sizeof modes / sizeof modes[0]];
 	for (unsigned mode = 0; mode < sizeof modes / sizeof modes[0]; mode++) {
 		*temporary_scale = 0;
 		__asm__ volatile("fldcw %0" : : "m"(modes[mode].x87));
 		_mm_setcsr(modes[mode].mxcsr);
-		execute(base + starts[0], particle_address, output);
-		assert(_mm_getcsr() == modes[mode].mxcsr);
+		supported[mode] = _mm_getcsr() == modes[mode].mxcsr;
+		if (supported[mode]) {
+			execute(base + starts[0], particle_address, output);
+			assert(_mm_getcsr() == modes[mode].mxcsr);
+		}
 		_mm_setcsr(0x1f80);
+		if (!supported[mode]) {
+			printf("Skipping unsupported MXCSR mode %#x\n", modes[mode].mxcsr);
+			continue;
+		}
 		assert((*temporary_scale == 0) == (mode < 2));
 	}
 	unsigned comparisons = 0;
 	for (unsigned mode = 0; mode < sizeof modes / sizeof modes[0]; mode++) {
+		if (!supported[mode]) continue;
 		for (unsigned i = 0; i < 600000; i++) {
 			for (unsigned lane = 0; lane < 3; lane++) {
 				particle[lane] = random_float(i % 2 ? 10000 : 0x1p19f);
