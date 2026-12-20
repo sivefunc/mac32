@@ -47,7 +47,7 @@ for run in range(args.runs):
     userconfig = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/userconfig.cfg'
     original_userconfig = userconfig.read_bytes()
     overrides = ''.join(f'\n{name} "{value}"\n' for name, value in test_cvars.items()).encode()
-    userconfig.write_bytes(original_userconfig + overrides + f'\nfps_override "1"\nfps_max "{args.fps_max}"\n'.encode())
+    userconfig.write_bytes(original_userconfig + overrides + f'\nfps_override "1"\nfps_max "{args.fps_max}"\nbind SPACE "+jump"\n'.encode())
     process = None
     try:
         process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
@@ -97,8 +97,6 @@ for run in range(args.runs):
         subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds), *(['--no-fire'] if args.no_fire else [])], check=True)
         ended = time.clock_gettime(time.CLOCK_MONOTONIC)
         log_text = log.read_text(errors='replace') if log.exists() else ''
-        if re.search(r'MWHEEL(?:UP|DOWN) is unbound\.', log_text, re.I):
-            raise RuntimeError('Wheel input was unbound; benchmark discarded')
         selected = []
         deadline = time.monotonic()+8
         while time.monotonic() < deadline:

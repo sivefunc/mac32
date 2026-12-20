@@ -40,18 +40,15 @@ if arguments.count >= 4 && arguments[2] == "--stress", let seconds = Double(argu
     var held: CGKeyCode = 13
     var tick = 0
     key(held, true)
-    defer { key(13, false); key(1, false); key(15, false) }
+    defer { key(13, false); key(49, false); key(1, false); key(15, false) }
     while Date().timeIntervalSince(started) < seconds {
         if !app.isActive {
-            key(held, false); key(13, false); key(1, false); key(15, false)
+            key(held, false); key(13, false); key(49, false); key(1, false); key(15, false)
             exit(1)
         }
         let next: CGKeyCode = Int(Date().timeIntervalSince(started)) % 8 < 4 ? 13 : 1
         if next != held { key(held, false); held = next; key(held, true) }
-        if tick % 8 == 0 {
-            // macOS/SDL maps a positive delta to MWHEELDOWN for this engine.
-            CGEvent(scrollWheelEvent2Source: source, units: .line, wheelCount: 1, wheel1: 1, wheel2: 0, wheel3: 0)?.post(tap: .cghidEventTap)
-        }
+        if tick % 8 == 0 { key(49, true); usleep(50000); key(49, false) }
         if tick % 24 == 0 { key(15, true); key(15, false) }
         let position = CGEvent(source: nil)?.location ?? .zero
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
