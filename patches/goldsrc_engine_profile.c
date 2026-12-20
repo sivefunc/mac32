@@ -44,14 +44,15 @@ static struct stage stages[]={
  // Spike suspects: dynamic lightmaps, decals and effect spawning on shots.
  // Arity verified against the call sites / prologues in this exact build; gcallv
  // copies exactly this many words, so under-declaring feeds the callee garbage.
- {"_R_BuildLightMap",0x7c,3},{"_R_AddDynamicLights",0,1,.pat=p_addlights,.patlen=7},
+ {"_R_ReUploadLightmap",0x2c,1},{"_R_BuildLightMap",0x7c,3},{"_R_AddDynamicLights",0,1,.pat=p_addlights,.patlen=7},
  {"_R_MarkLights",0x3c,3},{"_R_PushDlights",0x0c,0},
  {"_R_DecalShoot_",0x4c,7},{"_R_DecalShoot",0x1c,5},
  {"_R_MuzzleFlash",0x2c,3},{"_R_SparkEffect",0x1c,4},{"_R_Sprite_Smoke",0x10,3,.pat=p_smoke,.patlen=8},
  {"_R_StudioDrawModel",0x1bc,1},{"_R_StudioRenderModel",0x10,0,.pat=p_rendermodel,.patlen=8},
  {"_R_Clear",0x14,0,.pat=p_clear,.patlen=7},
+ {"_SequentialPolyTexSubImage2D",0,9},
 };
-enum { NSTAGES = sizeof stages / sizeof stages[0] };
+enum { NSTAGES = sizeof stages / sizeof stages[0], TEXSUB_STAGE = NSTAGES - 1 };
 #define MAXCALLS 160
 static __thread struct { struct stage *s; double start, child; } cstack[MAXCALLS];
 static __thread int cdepth;
@@ -69,13 +70,12 @@ static void dump_frame(const char *what,double sec)
  if(!m)fprintf(stderr," (no instrumented stage)");
  fprintf(stderr,"\n");
 }
-static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
+static void measure_stage(struct stage *s,g32 original,uint32_t *args,struct hres *r)
 {
- struct stage *s=(struct stage *)fn->ctx;
  double start=now();
  int pushed=0;
  if(cdepth<MAXCALLS){cstack[cdepth].s=s;cstack[cdepth].start=start;cstack[cdepth].child=0;cdepth++;pushed=1;}
- r->rax=gcallv(s->original,s->args,args,NULL);
+ r->rax=gcallv(original,s->args,args,NULL);
  double end=now();
  s->total+=end-start;s->count++;
  if(pushed){
@@ -101,6 +101,37 @@ static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
  }
  epoch=end;
 }
+static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
+{
+ struct stage *s=(struct stage *)fn->ctx;
+ measure_stage(s,s->original,args,r);
+}
+static void measure_texsub(struct hfn *fn,uint32_t *args,struct hres *r)
+{
+ (void)fn;
+ measure_stage(&stages[TEXSUB_STAGE],args[0],args+2,r);
+}
+static int install_texsub(g32 sequential_poly)
+{
+ static const uint8_t expected[]={0x8b,0x45,0xc4,0xff,0x10};
+ if(!sequential_poly)return 0;
+ g32 site=sequential_poly+0x6b8;
+ if(memcmp(G2H(site),expected,sizeof expected))return 0;
+ static struct hfn entry={.name="_SequentialPolyTexSubImage2D",.kind='C',.fn=(void *)measure_texsub};
+ g32 host=hfn_stub(&entry);
+ if(!host)return 0;
+ g32 stub=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
+ // Read the original QGL target and prepend it to the caller's arguments.
+ uint8_t code[]={0x8b,0x45,0xc4,0xff,0x30,0xe8,0,0,0,0,0x83,0xc4,4,0xc3};
+ uint32_t rel=host-(stub+10);
+ memcpy(code+6,&rel,4);
+ memcpy(G2H(stub),code,sizeof code);
+ uint8_t call[]={0xe8,0,0,0,0};
+ rel=stub-(site+sizeof call);
+ memcpy(call+1,&rel,4);
+ memcpy(G2H(site),call,sizeof call);
+ return 1;
+}
 static struct hfn entries[NSTAGES];
 static int apply(struct image *img)
 {
@@ -115,7 +146,7 @@ static int apply(struct image *img)
  else if(!strcmp(stages[i].name,"_S_Update"))stages[i].watch_ms=s_ms;
  findvar=macho_local_sym(img,"_Cvar_FindVar");capname=gstrdup("fps_max");overridename=gstrdup("fps_override");
  g32 addresses[NSTAGES];
- for(unsigned i=0;i<NSTAGES;i++){
+ for(unsigned i=0;i<TEXSUB_STAGE;i++){
   addresses[i]=macho_local_sym(img,stages[i].name);
   uint8_t expected[12];
   const uint8_t *pat=stages[i].pat;
@@ -138,6 +169,8 @@ static int apply(struct image *img)
   // unapplied (the pattern fixed for the Lambert patch).
   if(!patch_jump(img,stages[i].name,&entries[i]))fprintf(stderr,"[engine-profile] skip %s (hook install failed)\n",stages[i].name);
  }
+ if(!install_texsub(macho_local_sym(img,"_R_DrawSequentialPoly")))
+  fprintf(stderr,"[engine-profile] skip sequential poly glTexSubImage2D site\n");
  return 1;
 }
 const struct guest_patch patch_goldsrc_engine_profile={
