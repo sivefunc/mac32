@@ -36,8 +36,8 @@ clean:
 .PHONY: all guest clean
 
 # Standalone parity test for patches/goldsrc_particles.c against the real
-# i386 hw.dylib (runs the RAMP/LOOP/geometry fast paths side by side with
-# the originals and compares results bit-for-bit). Requires Rosetta 2 and
+# i386 hw.dylib (runs the geometry fast path side by side with the
+# originals and compares results bit-for-bit). Requires Rosetta 2 and
 # Steam's Half-Life hw.dylib installed.
 HW_DYLIB = $(HOME)/Library/Application Support/Steam/steamapps/common/Half-Life/hw.dylib
 test-particles:

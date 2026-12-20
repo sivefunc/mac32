@@ -35,7 +35,6 @@ g32 macho_local_sym(struct image *img, const char *name)
 }
 
 extern const uint8_t test_start[], test_end[], test_project[], test_corner[];
-extern const uint8_t test_ramp_result[], test_loop_result[];
 __asm__(
 	".text\n\t.code32\n\t"
 	"_test_start:\n\t"
@@ -54,15 +53,6 @@ __asm__(
 	"fnclex\n\t"
 	"fldl (%esi)\n\t"
 	"2: jmp *%eax\n\t"
-	"_test_loop_result:\n\t"
-	"mov %esi, 16(%ebx)\n\t"
-	"pushfd\n\t"
-	"popl 20(%ebx)\n\t"
-	"fstpl 8(%ebx)\n\t"
-	"_test_ramp_result:\n\t"
-	"fnstcw 4(%ebx)\n\t"
-	"fnstsw 6(%ebx)\n\t"
-	"jmp 1f\n\t"
 	"_test_project:\n\t"
 	"mov -0xcc(%ebp), %eax\n\t"
 	"mov %eax, (%ebx)\n\t"
@@ -122,80 +112,6 @@ static void execute(g32 fn, g32 particle, g32 result)
 	call32(runner, guest_stack, NULL);
 }
 
-static void check_loop_cleanup(void)
-{
-	const g32 site = base + 0xe05a7;
-	const g32 original = base + 0x410000;
-	const g32 resume = runner + offset(test_start, test_loop_result);
-	const g32 particle = particle_end - 32;
-	const unsigned length = 43;
-	memcpy(G2H(original), G2H(site), length);
-	particle_jump(original + length, resume);
-	assert(install_particle_loop_cleanup(base + 0xdfc90));
-	particle_jump(site + length, resume);
-	const g32 entries[] = {original, site};
-	for (unsigned i = 0; i < 2; i++) {
-		const g32 next_particle = i ? particle : 0;
-		memcpy(G2H(particle + 16), &next_particle, sizeof next_particle);
-		uint32_t expected[5];
-		for (unsigned variant = 0; variant < 2; variant++) {
-			/* Initialize the x87 unit for each path. */
-			__asm__ volatile("fninit");
-			execute(entries[variant], particle, output);
-			uint32_t observed[5];
-			memcpy(observed, G2H(output + 4), sizeof observed);
-			observed[4] &= 0x8c5; /* Flags defined by TEST. */
-			if (variant == 0) memcpy(expected, observed, sizeof expected);
-			else assert(!memcmp(expected, observed, sizeof expected));
-		}
-	}
-}
-
-static void check_ramp_conversion(void)
-{
-	const g32 starts[] = {0xe03c6, 0xe0436, 0xe04b8};
-	const unsigned result_offsets[] = {0x94, 0x90, 0x8c};
-	const uint16_t modes[] = {0x037f, 0x027f, 0x0b7f, 0x007f, 0x036f};
-	const double inputs[] = {0, -0.0, 0.99, -0.99, 1, -3, 5.75, -5.75,
-		0x1.fffffffffffffp+30, 0x1p31, -0x1p31, -0x1.00000002p31,
-		0x1p-1074, __builtin_nan(""), __builtin_inf(), -__builtin_inf()};
-	const g32 input = particle_end - sizeof(double);
-	for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; i++) {
-		g32 original = base + 0x410000 + i * 0x1000;
-		memcpy(G2H(original), G2H(base + starts[i]), 47);
-		particle_jump(original + 47, runner + offset(test_start, test_ramp_result));
-	}
-	assert(install_ramp_conversion(base + 0xdfc90));
-	for (unsigned i = 0; i < sizeof starts / sizeof starts[0]; i++) {
-		particle_jump(base + starts[i] + 47, runner + offset(test_start, test_ramp_result));
-		for (unsigned mode = 0; mode < sizeof modes / sizeof modes[0]; mode++) {
-			for (unsigned sample = 0; sample < sizeof inputs / sizeof inputs[0]; sample++) {
-				if ((modes[mode] & 0x3f) != 0x3f && sample != 4) continue;
-				memcpy(G2H(input), &inputs[sample], sizeof inputs[sample]);
-				const g32 entries[] = {base + 0x410000 + i * 0x1000, base + starts[i]};
-				uint32_t expected = 0, expected_status = 0;
-				for (unsigned variant = 0; variant < 2; variant++) {
-					const uint32_t args[] = {entries[variant], frame, input, pic, output, 1};
-					memcpy(G2H(guest_stack), args, sizeof args);
-					__asm__ volatile("fldcw %0" : : "m"(modes[mode]));
-					call32(runner, guest_stack, NULL);
-					uint32_t value, status;
-					memcpy(&value, G2H(frame - result_offsets[i]), sizeof value);
-					memcpy(&status, G2H(output + 4), sizeof status);
-					status &= 0x003fffff;
-					if (variant == 0) {
-						expected = value;
-						expected_status = status;
-					} else {
-						assert(value == expected);
-						assert(status == expected_status);
-					}
-				}
-			}
-		}
-	}
-}
-
 static uint32_t random_state = 99;
 
 static uint32_t next(void)
@@ -244,8 +160,6 @@ int main(int argc, char **argv)
 
 	load_image(argv[1]);
 	init_runner();
-	check_ramp_conversion();
-	check_loop_cleanup();
 	g32 original_blocks[] = {base + 0x410000, base + 0x411000, base + 0x412000};
 	for (unsigned i = 0; i < 3; i++) {
 		size_t length = ends[i] - starts[i];

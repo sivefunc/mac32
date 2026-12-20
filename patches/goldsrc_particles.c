@@ -1,38 +1,6 @@
-// Opt-in SSE2 billboard geometry and SSE3 particle color conversion for GoldSrc.
+// Opt-in SSE2 billboard geometry for GoldSrc.
 #include "../src/patches.h"
 #include <string.h>
-
-static int has_sse3(void)
-{
-#if defined(__x86_64__) || defined(__i386__)
-	return __builtin_cpu_supports("sse3");
-#else
-	return 0;
-#endif
-}
-
-struct site { uint32_t fistp, cw_start, cw_restore; uint8_t disp, slot, reg; };
-static const struct site sites[] = {
-	{ 0xe0019, 0xdfff4, 0xe001c, 0x8c, 0x50, 0x95 },
-	{ 0xe0064, 0xe0041, 0xe0067, 0x90, 0x4e, 0x95 },
-	{ 0xe00b0, 0xe008d, 0xe00b3, 0x94, 0x4c, 0x85 },
-	{ 0xe00ec, 0xe00c9, 0xe00ef, 0x88, 0x4a, 0x85 },
-};
-
-/* Validate the full save/change/restore-CW sequence through FXCH. */
-static int exact_setup(const uint8_t *p, uint8_t s, uint8_t r)
-{
-	static const uint8_t expected[] = {
-		0xd9,0xbd,0,0xff,0xff,0xff, 0x66,0x8b,0,0,0xff,0xff,0xff,
-		0x66,0xc7,0x85,0,0xff,0xff,0xff,0x7f,0x0c, 0xd9,0xad,0,0xff,0xff,0xff,
-		0x66,0x89,0,0,0xff,0xff,0xff
-	};
-	uint8_t b[sizeof expected];
-	memcpy(b, p, sizeof b);
-	for (unsigned i = 0; i < sizeof b; i++) if (expected[i] && b[i] != expected[i]) return 0;
-	return b[2] == s && b[8] == r && b[9] == s && b[16] == s &&
-	       b[24] == s && b[30] == r && b[31] == s;
-}
 
 #if defined(__x86_64__)
 #include <sys/mman.h>
@@ -195,86 +163,6 @@ static void particle_jump(g32 from, g32 to)
 	memcpy(code + 1, &rel, sizeof rel);
 }
 
-static int install_ramp_conversion(g32 fn)
-{
-	/* The conversion at 0xe0290 leaves the temporary control word active
-	 * for subsequent arithmetic. Only replace sites that restore it
-	 * immediately after FISTP.
-	 */
-	static const struct {
-		g32 address;
-		uint8_t saved_cw, result;
-	} sites[] = {
-		{0xe03c6, 0x48, 0x6c},
-		{0xe0436, 0x46, 0x70},
-		{0xe04b8, 0x44, 0x74},
-	};
-	uint8_t originals[3][47];
-	for (size_t i = 0; i < sizeof sites / sizeof sites[0]; i++) {
-		uint8_t cw = sites[i].saved_cw;
-		const uint8_t expected[] = {
-			0xd9,0xbd,cw,0xff,0xff,0xff,               // fnstcw [ebp+cw]
-			0x66,0x8b,0x85,cw,0xff,0xff,0xff,          // mov ax,[ebp+cw]
-			0x66,0xc7,0x85,cw,0xff,0xff,0xff,0x7f,0x0c,
-			0xd9,0xad,cw,0xff,0xff,0xff,               // fldcw [ebp+cw]
-			0x66,0x89,0x85,cw,0xff,0xff,0xff,          // mov [ebp+cw],ax
-			0xdb,0x9d,sites[i].result,0xff,0xff,0xff,   // fistp m32int
-			0xd9,0xad,cw,0xff,0xff,0xff,               // fldcw [ebp+cw]
-		};
-		g32 at = fn + sites[i].address - 0xdfc90;
-		if (memcmp(G2H(at), expected, sizeof expected)) return 0;
-		memcpy(originals[i], expected, sizeof expected);
-	}
-
-	g32 code = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-	for (size_t i = 0; i < sizeof sites / sizeof sites[0]; i++) {
-		uint8_t cw = sites[i].saved_cw;
-		/* Preserve flags on both paths. The original AX scratch value is
-		 * dead after FLDCW because the continuation reloads EAX.
-		 */
-		const uint8_t fast[] = {
-			0x9c,                                      // pushfd
-			0xd9,0xbd,cw,0xff,0xff,0xff,                // fnstcw [ebp+cw]
-			0x8a,0x85,cw,0xff,0xff,0xff,                // mov al,[ebp+cw]
-			0x24,0x3f,                                 // and al,0x3f
-			0x3c,0x3f,                                 // cmp al,0x3f
-			0x75,12,                                   // jne fallback
-			0x9d,                                      // popfd
-			0xdb,0x8d,sites[i].result,0xff,0xff,0xff,    // fisttp m32int
-			0xe9,0,0,0,0,                              // jmp continuation
-			0x9d,                                      // fallback: popfd
-		};
-		g32 at = fn + sites[i].address - 0xdfc90;
-		g32 resume = at + sizeof originals[i];
-		memcpy(G2H(code), fast, sizeof fast);
-		particle_jump(code + sizeof fast - 6, resume);
-		g32 fallback = code + sizeof fast;
-		memcpy(G2H(fallback), originals[i], sizeof originals[i]);
-		particle_jump(fallback + sizeof originals[i], resume);
-		particle_jump(at, code);
-		code = fallback + sizeof originals[i] + 5;
-	}
-	return 1;
-}
-
-static int install_particle_loop_cleanup(g32 fn)
-{
-	static const uint8_t expected[] = {
-		0xd9,0xee,0xd9,0xee,0xd9,0xee,0xd9,0xee,0xd9,0xee,0xd9,0xee,
-		0xd9,0xcb,0xd9,0xcd,0xd9,0xcb,0xd9,0xcc,0xd9,0xca,0xd9,0xcb,
-		0xdd,0xd8,0xdd,0xd9,0xdd,0xdb,0xdd,0xd8,0xdd,0xd9,0xdd,0xd8,
-		0x8b,0x76,0x10,0x85,0xf6,0xd9,0xee,
-	};
-	/* Skip the six zero pushes, their exchanges, and matching pops.
-	 * Jump to the next-particle load. Other branches enter the pop
-	 * sequence at 0xe05bf with live temporaries and still need it.
-	 */
-	g32 at = fn + 0xe05a7 - 0xdfc90;
-	if (memcmp(G2H(at), expected, sizeof expected)) return 0;
-	particle_jump(at, at + 36);
-	return 1;
-}
-
 static int install_geometry(g32 fn)
 {
 	static const uint8_t projection[] = {
@@ -349,61 +237,22 @@ static int install_geometry(g32 fn)
 
 static int apply(struct image *img)
 {
-	const char *enabled = getenv("MAC32_PARTICLES_FISTTP");
 	const char *geometry = getenv("MAC32_PARTICLES_SSE2");
-	const char *ramp = getenv("MAC32_PARTICLES_RAMP");
-	const char *cleanup = getenv("MAC32_PARTICLES_LOOP");
-	int use_fisttp = enabled && !strcmp(enabled, "1") && has_sse3();
 	int use_geometry = geometry && !strcmp(geometry, "1");
-	int use_ramp = ramp && !strcmp(ramp, "1") && has_sse3();
-	int use_cleanup = cleanup && !strcmp(cleanup, "1");
-	if (!use_fisttp && !use_geometry && !use_ramp && !use_cleanup) return 0;
+	if (!use_geometry) return 0;
 	g32 fn = macho_local_sym(img, "_R_DrawParticles");
 	if (!fn || memcmp(G2H(fn), "\x55\x89\xe5\x53\x57\x56", 6)) return 0;
 	int applied = 0;
 #if defined(__x86_64__)
-	if (use_geometry) applied = install_geometry(fn);
-	if (use_ramp) applied |= install_ramp_conversion(fn);
-	if (use_cleanup) applied |= install_particle_loop_cleanup(fn);
+	applied = install_geometry(fn);
 #endif
-	if (!use_fisttp) return applied;
-	// Validate every FISTTP site before rewriting any, so a mismatch skips the
-	// feature instead of leaving earlier features patched while apply() reports
-	// failure (the partial-install pattern fixed for the Lambert patch).
-	for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
-		const struct site *s = &sites[i];
-		uint8_t *cw = G2H(fn + s->cw_start - 0xdfc90);
-		uint8_t *op = G2H(fn + s->fistp - 0xdfc90);
-		uint8_t *restore = G2H(fn + s->cw_restore - 0xdfc90);
-		if (!exact_setup(cw, s->slot, s->reg) || op[0] != 0xdb || op[1] != 0x5d || op[2] != s->disp ||
-		    restore[0] != 0xd9 || restore[1] != 0xad || restore[2] != s->slot ||
-		    restore[3] != 0xff || restore[4] != 0xff || restore[5] != 0xff) {
-			fprintf(stderr, "[particles] FISTTP skipped (site validation failed)\n");
-			return applied;
-		}
-		if (s->fistp == 0xe0019 &&
-		    (*(uint8_t *)G2H(fn + 0xe0017 - 0xdfc90) != 0xd9 ||
-		     *((uint8_t *)G2H(fn + 0xe0017 - 0xdfc90) + 1) != 0xc9)) {
-			fprintf(stderr, "[particles] FISTTP skipped (site validation failed)\n");
-			return applied;
-		}
-	}
-	for (unsigned i = 0; i < sizeof sites / sizeof sites[0]; i++) {
-		const struct site *s = &sites[i];
-		uint8_t *cw = G2H(fn + s->cw_start - 0xdfc90);
-		uint8_t *op = G2H(fn + s->fistp - 0xdfc90);
-		uint8_t *restore = G2H(fn + s->cw_restore - 0xdfc90);
-		memset(cw, 0x90, 35);      // keep FXCH at +35
-		op[1] = 0x4d;               // DB /1: FISTTP m32int
-		memset(restore, 0x90, 6);
-	}
-	return 1;
+	return applied;
 }
 
 const struct guest_patch patch_goldsrc_particles = {
 	.library = "hw.dylib",
 	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
 	.game = "GoldSrc",
-	.what = "optional particle geometry (MAC32_PARTICLES_SSE2), color (MAC32_PARTICLES_FISTTP), ramp (MAC32_PARTICLES_RAMP) and loop cleanup (MAC32_PARTICLES_LOOP)",
+	.what = "optional particle geometry (MAC32_PARTICLES_SSE2)",
 	.apply = apply,
 };

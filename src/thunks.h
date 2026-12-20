@@ -14,7 +14,6 @@ struct hfn {
 	g32 addr;		// stub or data address once bound
 	uint32_t idx;
 	uint8_t gl;		// an OpenGL/GLU call: needs a current context
-	uint8_t keep_gl_batch;	// call can run while GL commands remain queued
 };
 
 #define G(n, f, s) { .name = n, .kind = 'G', .fn = (void *)(f), .sig = s }
