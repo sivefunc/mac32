@@ -1,6 +1,7 @@
 #include "../src/patches.h"
 #include "lightmap_rect.h"
 #include <OpenGL/gl.h>
+#include <OpenGL/OpenGL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -24,7 +25,7 @@
 // parameter is restored. glGetError is consumed only inside the readback
 // diagnostic, never on a forwarded upload.
 
-static unsigned long long n_calls, n_eligible, n_narrowed, n_side_diff, n_full, n_guard;
+static unsigned long long n_calls, n_eligible, n_narrowed, n_side_diff, n_full, n_guard, n_writes, n_cleared, n_create, n_unsafe;
 static uint8_t *rb;
 static size_t rb_cap;
 static int rb_height;				// actual texture height the readback used
@@ -47,8 +48,8 @@ static double now_s(void)
 
 static void rect_report(void)
 {
-	fprintf(stderr, "[lightmap-rect] calls=%llu eligible=%llu narrowed=%llu side-diff=%llu full=%llu guard=%llu strip-checked=%llu strip-mismatch=%llu preerr=%llu\n",
-		n_calls, n_eligible, n_narrowed, n_side_diff, n_full, n_guard, n_strip_checked, n_strip_mismatch, n_preerr);
+	fprintf(stderr, "[lightmap-rect] calls=%llu eligible=%llu narrowed=%llu side-diff=%llu full=%llu guard=%llu strip-checked=%llu strip-mismatch=%llu preerr=%llu writes=%llu creates=%llu cleared=%llu unsafe=%llu\n",
+		n_calls, n_eligible, n_narrowed, n_side_diff, n_full, n_guard, n_strip_checked, n_strip_mismatch, n_preerr, n_writes, n_create, n_cleared, n_unsafe);
 }
 
 // Report the first call, then every 256 calls or every 2 seconds, whichever
@@ -206,21 +207,46 @@ static int readback(uint32_t format)
 	return err == GL_NO_ERROR;
 }
 
+static lm_rect_row_safety lm_safety;
+static CGLContextObj lm_context;
+static struct { uint32_t base; GLint texture; int known; } lm_identity[LM_RECT_MAX_ATLASES];
+
+static void lm_reset(void)
+{
+	lm_rect_safety_init(&lm_safety);
+	memset(lm_identity, 0, sizeof lm_identity);
+}
+
 static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 {
 	(void)fn;
-	uint32_t *gl = args + 4;
+	uint32_t *gl = args + 5;
+	unsigned atlas = (args[3] & 15) ? LM_RECT_MAX_ATLASES : args[3] >> 4;
 	uint32_t left = args[1], width = args[2];
 	g32 func = args[0];
 	n_calls++;
+	CGLContextObj context = CGLGetCurrentContext();
+	if (context != lm_context) { lm_reset(); lm_context = context; }
+	if (context && atlas < LM_RECT_MAX_ATLASES && gl[3] < LM_RECT_ROWS) {
+		GLint texture = 0;
+		glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+		uint64_t offset = ((uint64_t)atlas * LM_RECT_ROWS + gl[3]) * 512;
+		if (texture > 0 && offset <= gl[8]) {
+			uint32_t base = gl[8] - (uint32_t)offset;
+			if (!lm_identity[atlas].known || lm_identity[atlas].base != base || lm_identity[atlas].texture != texture) {
+				memset(lm_safety.unsafe[atlas], 1, LM_RECT_ROWS);
+				lm_identity[atlas].base = base; lm_identity[atlas].texture = texture; lm_identity[atlas].known = 1;
+			}
+		} else { memset(lm_safety.unsafe[atlas], 1, LM_RECT_ROWS); lm_identity[atlas].known = 0; }
+	}
 
 	// One-shot bounded dump of the handler's view of the call, before any GL
 	// work: args[0]=func, args[1..2]=captured dirty rect (left, width),
-	// args[3]=site return address, args[4..12]=the nine GL arguments.
+	// args[3]=rect byte offset, args[4]=return address, args[5..13]=GL arguments.
 	if (!dumped_first) {
 		dumped_first = 1;
 		fprintf(stderr, "[lightmap-rect] first call: func=%#x left=%u width=%u ret=%#x | target=%#x level=%u xoff=%u yoff=%u w=%u h=%u fmt=%#x type=%#x pixels=%#x\n",
-			func, left, width, args[3], gl[0], gl[1], gl[2], gl[3], gl[4], gl[5], gl[6], gl[7], gl[8]);
+			func, left, width, args[4], gl[0], gl[1], gl[2], gl[3], gl[4], gl[5], gl[6], gl[7], gl[8]);
 	}
 
 	int narrow = 0;
@@ -241,7 +267,9 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 			// h > 0 gates the band check so a failed transfer guard counts as
 			// n_guard, never n_side_diff.
 			int fits = h > 0 && lm_rect_band_fits((unsigned)rb_height, top, height);
-			if (fits && src && readback(gl[6]) &&
+			if (fits && src && !lm_rect_safety_narrow_ok(&lm_safety, atlas, top, height)) {
+				n_unsafe++;
+			} else if (fits && src && readback(gl[6]) &&
 			    lm_rect_sides_equal(rb + (size_t)top * 512, src, left, width, height)) {
 				narrow = 1;
 			} else if (fits && src) {
@@ -295,6 +323,15 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 		}
 	} else {
 		r->rax = gcallv(func, 9, gl, NULL);
+		if (!fwd_only && lm_rect_callshape_ok(gl[0], gl[1], gl[2], gl[4], gl[6], gl[7], left, width) &&
+		    transfer_identity() && lm_rect_band_fits((unsigned)rb_height, gl[3], gl[5]) &&
+		    G2H(gl[8]) && readback(gl[6])) {
+			const uint8_t *src = G2H(gl[8]);
+			int equal = 1;
+			for (uint32_t row = 0; row < gl[5]; row++)
+				if (memcmp(rb + (size_t)(gl[3] + row) * 512, src + (size_t)row * 512, 512)) { equal = 0; break; }
+			if (equal && context && atlas < LM_RECT_MAX_ATLASES && lm_identity[atlas].known) { lm_rect_safety_full_strip(&lm_safety, atlas, gl[3], gl[5]); n_cleared++; }
+		}
 	}
 
 	maybe_report();
@@ -315,11 +352,12 @@ static void rect_upload(struct hfn *fn, uint32_t *args, struct hres *r)
 // GL_CreateSurfaceLightmap in the installed binary: lightmap index at +0x38,
 // atlas y at +0x20, signed height extent at +0x1a. The lightmap height in
 // texture rows is (height_extent >> 4) + 1, the engine's own packing formula.
-static lm_rect_row_safety lm_safety;	// conservative: all-unsafe until a full strip clears
 static g32 lm_build_orig;			// original _R_BuildLightMap (guest)
 
 static void lm_rect_build_write(uint32_t *args, struct hres *r)
 {
+	n_writes++;
+	if (n_writes - n_create == 1) fprintf(stderr, "[lightmap-rect] brush writer reached\n");
 	uint8_t *surf = G2H(args[0]);
 	if (surf) {
 		unsigned atlas = *(const uint32_t *)(surf + 0x38);
@@ -327,8 +365,18 @@ static void lm_rect_build_write(uint32_t *args, struct hres *r)
 		int16_t hext = *(const int16_t *)(surf + 0x1a);
 		lm_rect_safety_mark_unaccounted(&lm_safety, atlas, top,
 			(unsigned)((hext >> 4) + 1));
+	} else {
+		lm_rect_safety_mark_unaccounted(&lm_safety, LM_RECT_MAX_ATLASES, 0, 0);
 	}
 	r->rax = gcallv(lm_build_orig, 3, args, NULL);
+}
+
+static void lm_rect_create_write(uint32_t *args, struct hres *r)
+{
+	n_create++;
+	if (n_create == 1) fprintf(stderr, "[lightmap-rect] creation writer reached\n");
+	lm_reset();
+	lm_rect_build_write(args, r);
 }
 
 // Rewrite one `call _R_BuildLightMap` site to the wrapper stub. The site must
@@ -373,6 +421,10 @@ static int apply(struct image *img)
 		.fn = (void *)lm_rect_build_write };
 	g32 bhost = hfn_stub(&build_entry);
 	if (!bhost) return 0;
+	static struct hfn create_entry = { .name = "_LightmapRectCreateWrite", .kind = 'R',
+		.fn = (void *)lm_rect_create_write };
+	g32 chost = hfn_stub(&create_entry);
+	if (!chost) return 0;
 	g32 brush = macho_local_sym(img, "_R_RenderBrushPoly");
 	g32 createsurf = macho_local_sym(img, "_GL_CreateSurfaceLightmap");
 	if (!brush || !createsurf) return 0;
@@ -385,16 +437,17 @@ static int apply(struct image *img)
 	g32 stub = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
 	if (!stub) return 0;
 	hook_build_site(brush + 0x216, bhost);
-	hook_build_site(createsurf + 0x18f, bhost);
+	hook_build_site(createsurf + 0x18f, chost);
 	fprintf(stderr, "[lightmap-rect] build-writers hooked: orig=%#x brush=%#x createsurf=%#x\n",
 		lm_build_orig, brush + 0x216, createsurf + 0x18f);
 	// Replace the 5-byte `mov eax,[ebp-0x3c]; call [eax]` with a call into
 	// this stub. The stub pushes the captured dirty rect (width, left) and the
 	// QGL texsub entry point, calls the handler, then pops. Layout seen by the
-	// handler: args[0]=func, args[1]=left, args[2]=width, args[3]=site return
-	// address, args[4..12]=the nine GL arguments. edi/esi (rect array, entry
+	// handler: args[0]=func, args[1]=left, args[2]=width, args[3]=rect offset,
+	// args[4]=site return address, args[5..13]=the nine GL arguments. edi/esi (rect array, entry
 	// offset) and ebp (the QGL spill) still hold the engine's values here.
 	uint8_t code[] = {
+		0x56,			// push esi (rect byte offset)
 		0x8b, 0x44, 0x37, 0x08,	// mov eax,[edi+esi+8]  (rect width)
 		0x50,			// push eax
 		0x8b, 0x04, 0x37,		// mov eax,[edi+esi]     (rect left)
@@ -403,15 +456,12 @@ static int apply(struct image *img)
 		0x8b, 0x00,			// mov eax,[eax]           (texsub entry)
 		0x50,			// push eax
 		0xe8, 0, 0, 0, 0,		// call host
-		0x83, 0xc4, 0x0c,		// add esp,12
+		0x83, 0xc4, 0x10,		// add esp,16
 		0xc3,			// ret
 	};
-	// The call sits at code[15]; its rel32 operand is code[16..19] and the
-	// next instruction (add esp,12) is at stub+20, so the displacement is
-	// relative to stub+20. (Writing the operand at code+17 instead both
-	// misplaced the displacement by a byte and clobbered the add esp.)
-	uint32_t rel = host - (stub + 20);
-	memcpy(code + 16, &rel, 4);
+	// The call operand begins at byte 17; the next instruction is at byte 21.
+	uint32_t rel = host - (stub + 21);
+	memcpy(code + 17, &rel, 4);
 	memcpy(G2H(stub), code, sizeof code);
 	uint8_t call[] = { 0xe8, 0, 0, 0, 0 };
 	rel = stub - (site + 5);

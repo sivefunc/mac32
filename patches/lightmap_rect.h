@@ -111,13 +111,26 @@ static void lm_rect_safety_init(lm_rect_row_safety *s)
 }
 
 /* Record an unaccounted (direct R_BuildLightMap) write touching rows
- * [top, top+height) of atlas block `atlas`. Out-of-range bands are ignored:
- * the narrow check treats unknown/out-of-range state as unsafe anyway. */
+ * [top, top+height) of atlas block `atlas`.
+ *
+ * Conservative invalidation (a write we cannot attribute must never leave a
+ * previously-safe row looking safe):
+ *  - unknown atlas index => the write cannot be tied to any block, so every
+ *    atlas is invalidated;
+ *  - known atlas but a band that does not fit the 128 rows => the write
+ *    happened somewhere in that block but its extent is unattributable, so
+ *    the WHOLE atlas is invalidated (not just the invalid band). */
 static void lm_rect_safety_mark_unaccounted(lm_rect_row_safety *s,
  unsigned atlas, unsigned top, unsigned height)
 {
- if (atlas >= LM_RECT_MAX_ATLASES) return;
- if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) return;
+ if (atlas >= LM_RECT_MAX_ATLASES) {
+  memset(s->unsafe, 1, sizeof s->unsafe);
+  return;
+ }
+ if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) {
+  memset(s->unsafe[atlas], 1, LM_RECT_ROWS);
+  return;
+ }
  memset(&s->unsafe[atlas][top], 1, height);
 }
 
@@ -134,10 +147,12 @@ static void lm_rect_safety_full_strip(lm_rect_row_safety *s,
 /* Narrow upload of rows [top, top+height) may skip the side columns only if
  * no row of the band carries an unaccounted write since the last full upload.
  * Returns 1 when narrowing is allowed, 0 when the caller must fall back to the
- * original full strip. Unknown atlas or a band past the row count => 0. */
+ * original full strip. A zero-height band, an unknown atlas, or a band past the
+ * row count => 0 (fall back). */
 static int lm_rect_safety_narrow_ok(const lm_rect_row_safety *s,
  unsigned atlas, unsigned top, unsigned height)
 {
+ if (height == 0) return 0;
  if (atlas >= LM_RECT_MAX_ATLASES) return 0;
  if (top > LM_RECT_ROWS || height > LM_RECT_ROWS - top) return 0;
  for (unsigned r = top; r < top + height; r++)

@@ -101,6 +101,8 @@ int main(void) {
    // Full strip over the whole block restores it to safe; narrow then allowed.
    lm_rect_safety_full_strip(&rs, 0, 0, 128);
    if (!lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "full strip did not clear\n"); return 1; }
+   // A zero-height band must fall back (degenerate narrow).
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 0)) { fprintf(stderr, "zero-height narrow allowed\n"); return 1; }
    // A direct (unaccounted) write to one row makes that row unsafe: a narrow
    // band covering it must fall back, while a band avoiding it stays allowed.
    lm_rect_safety_mark_unaccounted(&rs, 0, 40, 8);   // rows 40..47
@@ -110,17 +112,39 @@ int main(void) {
    // Full strip over the dirty band clears it again.
    lm_rect_safety_full_strip(&rs, 0, 40, 8);
    if (!lm_rect_safety_narrow_ok(&rs, 0, 40, 8)) { fprintf(stderr, "full strip did not clear dirty band\n"); return 1; }
-   // Bounds: out-of-range atlas and bands past the row count => fallback.
-   if (lm_rect_safety_narrow_ok(&rs, LM_RECT_MAX_ATLASES, 0, 8)) { fprintf(stderr, "oob atlas allowed\n"); return 1; }
-   if (lm_rect_safety_narrow_ok(&rs, 0, 121, 8)) { fprintf(stderr, "oob band allowed\n"); return 1; }
-   if (lm_rect_safety_narrow_ok(&rs, 0, 128, 1)) { fprintf(stderr, "oob band start allowed\n"); return 1; }
-   // Marking/clearing out-of-range bands must be ignored, not corrupt state.
-   // Clear atlas 1 fully, then attempt out-of-range ops and confirm it is untouched.
+   // An unattributable band on a KNOWN atlas invalidates the WHOLE atlas, not
+   // just the invalid band: a previously-safe row outside the band must now
+   // block narrowing too.
+   lm_rect_safety_mark_unaccounted(&rs, 0, 121, 8);  // 121+8 > 128: invalid band
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "invalid band did not invalidate whole atlas\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 8)) { fprintf(stderr, "invalid band did not invalidate whole atlas (clean band)\n"); return 1; }
+   // Restore atlas 0 only; atlas 1 must be unaffected by atlas-0 invalidation.
+   lm_rect_safety_full_strip(&rs, 0, 0, 128);
+   if (!lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "atlas 0 not restored\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 1, 0, 128)) { fprintf(stderr, "atlas 1 wrongly safe (never uploaded)\n"); return 1; }
+   // An unattributable write with an UNKNOWN atlas index invalidates ALL
+   // atlases: after making atlas 1 safe, an oob-atlas mark must block it too.
    lm_rect_safety_full_strip(&rs, 1, 0, 128);
+   if (!lm_rect_safety_narrow_ok(&rs, 1, 0, 128)) { fprintf(stderr, "atlas 1 not safe before oob mark\n"); return 1; }
    lm_rect_safety_mark_unaccounted(&rs, LM_RECT_MAX_ATLASES, 0, 8);  // oob atlas
-   lm_rect_safety_mark_unaccounted(&rs, 1, 121, 8);                  // oob band (121+8 > 128)
-   lm_rect_safety_full_strip(&rs, LM_RECT_MAX_ATLASES, 0, 8);        // oob atlas
-   if (!lm_rect_safety_narrow_ok(&rs, 1, 0, 128)) { fprintf(stderr, "oob mark corrupted state\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "oob atlas did not invalidate all (atlas 0)\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 1, 0, 128)) { fprintf(stderr, "oob atlas did not invalidate all (atlas 1)\n"); return 1; }
+   // An invalid band on a FULL strip is ignored (no clear happened, so rows
+   // stay unsafe) — conservative, not a corruption.
+   lm_rect_safety_init(&rs);
+   lm_rect_safety_full_strip(&rs, 0, 121, 8);        // invalid band, ignored
+   if (lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "invalid full-strip band cleared state\n"); return 1; }
+   // Bounds on the narrow gate: out-of-range atlas and bands past the row
+   // count => fallback.
+   lm_rect_safety_init(&rs);
+   lm_rect_safety_full_strip(&rs, 0, 0, 128);
+   if (lm_rect_safety_narrow_ok(&rs, LM_RECT_MAX_ATLASES, 0, 8)) { fprintf(stderr, "oob atlas narrow allowed\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 121, 8)) { fprintf(stderr, "oob band narrow allowed\n"); return 1; }
+   if (lm_rect_safety_narrow_ok(&rs, 0, 128, 1)) { fprintf(stderr, "oob band start narrow allowed\n"); return 1; }
+   // Out-of-range full-strip ops must not corrupt other atlases.
+   lm_rect_safety_full_strip(&rs, LM_RECT_MAX_ATLASES, 0, 8);
+   lm_rect_safety_full_strip(&rs, 0, 129, 0);
+   if (!lm_rect_safety_narrow_ok(&rs, 0, 0, 128)) { fprintf(stderr, "oob full-strip op corrupted state\n"); return 1; }
   }
   puts("lightmap rectangle parity passed (RGBA/BGRA, edges, overlap, side-column check, callshape guard, transfer fallbacks, band bounds, row safety)"); return 0;
  }
