@@ -38,7 +38,8 @@ enum {
 	OP_DEPTH_MASK, OP_COLOR_MASK, OP_ALPHA_FUNC, OP_BLEND_FUNC,
 	OP_DEPTH_FUNC, OP_CULL_FACE, OP_FRONT_FACE, OP_POLYGON_MODE,
 	OP_SHADE_MODEL, OP_HINT, OP_LINE_WIDTH, OP_POINT_SIZE, OP_POLYGON_OFFSET,
-	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI, NOPS
+	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI,
+	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER, NOPS
 };
 struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
@@ -67,6 +68,7 @@ static const struct operation ops[NOPS] = {
 	[OP_LINE_WIDTH]={"_glLineWidth",1}, [OP_POINT_SIZE]={"_glPointSize",1},
 	[OP_POLYGON_OFFSET]={"_glPolygonOffset",2}, [OP_TEX_PARAMETERI]={"_glTexParameteri",3},
 	[OP_TEX_PARAMETERF]={"_glTexParameterf",3}, [OP_FOGF]={"_glFogf",2}, [OP_FOGI]={"_glFogi",2},
+	[OP_VERTEX_POINTER]={"_glVertexPointer",4}, [OP_TEXCOORD_POINTER]={"_glTexCoordPointer",4},
 };
 
 // Last query answers, maintained from host calls and replayed commands.
@@ -357,6 +359,10 @@ static void flush(void)
 		case OP_TEX_PARAMETERF: glTexParameterf(p->a[0],p->a[1],fbits(p->a[2])); break;
 		case OP_FOGF: glFogf(p->a[0],fbits(p->a[1])); break;
 		case OP_FOGI: glFogi(p->a[0],(GLint)p->a[1]); break;
+		// The last word can be an array-buffer offset or a guest address. The
+		// host call captures the binding and client unit in effect at this point.
+		case OP_VERTEX_POINTER: glVertexPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
+		case OP_TEXCOORD_POINTER: glTexCoordPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
 		}
 	}
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
@@ -566,6 +572,50 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	return code;
 }
 
+static int test_array_pointers(GLuint buffer)
+{
+	g32 bind=host_lookup("_glBindBuffer"),unit=host_lookup("_glClientActiveTexture");
+	g32 vertex=host_lookup("_glVertexPointer"),texcoord=host_lookup("_glTexCoordPointer");
+	g32 draw=host_lookup("_glDrawArrays");
+	g32 data=gcalloc(3,sizeof(GLfloat));
+	int ok=1;
+
+	// A buffer offset of zero must be recorded without dereferencing it.
+	gcall(texcoord,4,2,GL_FLOAT,0,0);
+	gcall(vertex,4,3,GL_FLOAT,0,0);
+	if(batch_on() && (!rec || rec->write!=rec_base+2*sizeof(struct command)))ok=0;
+	gcall(bind,2,GL_ARRAY_BUFFER,0);
+	GLint vertex_buffer=0,texcoord_buffer=0;
+	glGetIntegerv(GL_VERTEX_ARRAY_BUFFER_BINDING,&vertex_buffer);
+	glGetIntegerv(GL_TEXTURE_COORD_ARRAY_BUFFER_BINDING,&texcoord_buffer);
+	if(vertex_buffer!=(GLint)buffer || texcoord_buffer!=(GLint)buffer)ok=0;
+
+	gcall(texcoord,4,2,GL_FLOAT,0,data);
+	gcall(unit,1,GL_TEXTURE0);
+	gcall(texcoord,4,2,GL_FLOAT,0,data+sizeof(GLfloat));
+	gcall(unit,1,GL_TEXTURE1);
+	void *pointer=NULL;
+	glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&pointer);
+	if(pointer!=G2H(data))ok=0;
+	gcall(unit,1,GL_TEXTURE0);
+	glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&pointer);
+	if(pointer!=G2H(data+sizeof(GLfloat)))ok=0;
+
+	gcall(vertex,4,3,GL_FLOAT,0,data);
+	gcall(draw,3,GL_POINTS,0,0);
+	glGetPointerv(GL_VERTEX_ARRAY_POINTER,&pointer);
+	glGetIntegerv(GL_VERTEX_ARRAY_BUFFER_BINDING,&vertex_buffer);
+	if(pointer!=G2H(data) || vertex_buffer || (rec && rec->write!=rec_base))ok=0;
+	if(glGetError()!=GL_NO_ERROR)ok=0;
+	glVertexPointer(3,GL_FLOAT,0,NULL);
+	glTexCoordPointer(2,GL_FLOAT,0,NULL);
+	gcall(unit,1,GL_TEXTURE1);
+	glTexCoordPointer(2,GL_FLOAT,0,NULL);
+	gfree(data);
+	if(!ok)fprintf(stderr,"GL array pointer batching or ordering failed\n");
+	return ok;
+}
+
 // Optional offscreen test, run through the same guest stubs used by games.
 int gl_batch_test(struct image *img)
 {
@@ -635,6 +685,7 @@ int gl_batch_test(struct image *img)
 	glGetIntegerv(GL_ARRAY_BUFFER_BINDING,&restored_buffer);
 	glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&restored_unit);glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER,&restored_pointer);
 	if(restored_buffer!=(GLint)saved_buffer || restored_unit!=GL_TEXTURE1 || restored_pointer!=(void *)32 || !glIsEnabled(GL_VERTEX_ARRAY) || !glIsEnabled(GL_COLOR_ARRAY) || !glIsEnabled(GL_TEXTURE_COORD_ARRAY)) { fprintf(stderr,"restore %d %d %p en %d %d %d\n",restored_buffer,restored_unit,restored_pointer,glIsEnabled(GL_VERTEX_ARRAY),glIsEnabled(GL_COLOR_ARRAY),glIsEnabled(GL_TEXTURE_COORD_ARRAY)); ok=0; }
+	if(!test_array_pointers(saved_buffer))ok=0;
 	glDeleteBuffers(1,&saved_buffer);
 	// Tracked fog must follow enables, attribute restoration, and display lists.
 	gcall(host_lookup("_glEnable"),1,GL_FOG);
