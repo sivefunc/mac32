@@ -163,7 +163,9 @@ static void recursive_light(uint32_t *args, struct hres *r)
  r->rax=args[0];
 }
 
-static struct hfn entry=R("mac32_recursive_light",recursive_light);
+static struct hfn entry={
+ .name="mac32_recursive_light",.kind='R',.fn=recursive_light,.keep_gl_batch=1,
+};
 
 static int matches_call(g32 at, g32 target)
 {
