@@ -520,17 +520,36 @@ static int batch_on(void)
 	return on;
 }
 
+static void (*texture_invalidate)(void);
+
+void gl_texture_watch(void (*invalidate)(void))
+{
+	texture_invalidate = invalidate;
+}
+
+static int texture_mutation(const char *name)
+{
+	static const char *const prefixes[] = { "_glTexImage", "_glTexSubImage",
+		"_glCopyTexImage", "_glCopyTexSubImage", "_glCompressedTexImage",
+		"_glCompressedTexSubImage", "_glFramebufferTexture" };
+	for (unsigned i = 0; i < sizeof prefixes / sizeof prefixes[0]; i++)
+		if (!strncmp(name, prefixes[i], strlen(prefixes[i]))) return 1;
+	return !strcmp(name, "_glDeleteTextures") || !strcmp(name, "_glCallList") ||
+		!strcmp(name, "_glCallLists") || !strcmp(name, "_CGLDestroyContext") ||
+		!strcmp(name, "_SDL_GL_DeleteContext");
+}
+
 void gl_batch_before(const char *name)
 {
-	if(!batch_on())return;
-	if(!rec || !have_owner || !atomic_load(&rec->active))return;
-	if(rec->write==rec_base)return;
-	if(!pthread_main_np())return;
-	if(bstats_on())bstats_trigger(name);
-	CGLContextObj current=CGLGetCurrentContext();
-	if(current!=context)CGLSetCurrentContext(context);
-	flush();
-	if(current!=context)CGLSetCurrentContext(current);
+	if(batch_on() && rec && have_owner && atomic_load(&rec->active) &&
+	   rec->write!=rec_base && pthread_main_np()) {
+		if(bstats_on())bstats_trigger(name);
+		CGLContextObj current=CGLGetCurrentContext();
+		if(current!=context)CGLSetCurrentContext(context);
+		flush();
+		if(current!=context)CGLSetCurrentContext(current);
+	}
+	if (texture_invalidate && texture_mutation(name)) texture_invalidate();
 }
 
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
@@ -927,8 +946,26 @@ static int test_vgui_text(void)
 }
 
 // Optional offscreen test, run through the same guest stubs used by games.
+static unsigned texture_watch_test_count;
+static void texture_watch_test_notify(void) { texture_watch_test_count++; }
+
 int gl_batch_test(struct image *img)
 {
+	static const char *const watched[] = { "_glTexImage2D", "_glTexSubImage2D",
+		"_glDeleteTextures", "_glCopyTexSubImage2D", "_glCompressedTexImage2DARB",
+		"_glFramebufferTexture2DEXT", "_glCallList", "_CGLDestroyContext",
+		"_SDL_GL_DeleteContext" };
+	texture_watch_test_count = 0;
+	gl_texture_watch(texture_watch_test_notify);
+	for (unsigned i = 0; i < sizeof watched / sizeof watched[0]; i++) gl_batch_before(watched[i]);
+	gl_batch_before("_glColor4f");
+	unsigned watch_count = texture_watch_test_count;
+	gl_texture_watch(NULL);
+	gl_batch_before("_glTexImage2D");
+	if (watch_count != sizeof watched / sizeof watched[0] || texture_watch_test_count != watch_count) {
+		fprintf(stderr, "texture watch notifications: WRONG\n");
+		return 0;
+	}
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
 	CGLPixelFormatObj format=NULL; GLint count=0;
 	CGLContextObj gl=NULL;
