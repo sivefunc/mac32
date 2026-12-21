@@ -47,6 +47,16 @@ test-particles:
 	arch -x86_64 /private/tmp/mac32-test-goldsrc-particles "$(HW_DYLIB)"
 .PHONY: test-particles
 
+# Runs the scoreboard avatar code of the real i386 client.dylib with a fake
+# Steam, with and without patches/goldsrc_client.c.
+CLIENT_DYLIB = $(HOME)/Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/cl_dlls/client.dylib
+test-avatar:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-command-line-argument $(LDFLAGS) \
+	  tools/test-goldsrc-avatar.c src/tramp.s src/reserve.s -o /private/tmp/mac32-test-goldsrc-avatar
+	codesign --force --sign - /private/tmp/mac32-test-goldsrc-avatar
+	arch -x86_64 /private/tmp/mac32-test-goldsrc-avatar "$(CLIENT_DYLIB)"
+.PHONY: test-avatar
+
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
 APP = Mac32.app

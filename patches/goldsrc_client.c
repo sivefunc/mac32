@@ -3,30 +3,60 @@
 // SteamFriends017 layout is ActivateGameOverlay. Both call sites that fetch a
 // player's avatar image are rewritten to call GetSmallFriendAvatar (slot 34)
 // through a thunk instead.
+//
+// The scoreboard stores the handle before it loads the image and rebuilds the
+// image only when the handle changes, so a handle whose image cannot be read
+// yet would stay blank. The thunk reports such a handle as 0 (no avatar), and
+// a later scoreboard update tries again.
 #include "../src/patches.h"
 #include <string.h>
+#include <time.h>
+static g32 steam_utils;	// the client's import stub for SteamUtils()
+
+static int image_ready(g32 handle)
+{
+ static g32 size;	// guest memory for width and height
+ g32 utils = (g32)gcall(steam_utils, 0);
+ if (!utils) return 0;
+ if (!size && !(size = gcalloc(2, 4))) return 0;
+ uint32_t *wh = G2H(size);
+ wh[0] = wh[1] = 0;
+ g32 get_image_size = ((g32 *)G2H(*(g32 *)G2H(utils)))[5];
+ return (uint8_t)gcall(get_image_size, 4, utils, handle, size, size + 4) && wh[0] && wh[1];
+}
+
+// Steam user information is requested at most three times per player: at once,
+// then 10 and 60 seconds later if Steam still has no answer.
+static struct avatar_request { uint64_t id, first; unsigned tries; } requested[256];
+
+static struct avatar_request *avatar_request_due(uint64_t id, uint64_t now)
+{
+ static const uint64_t delay[] = {0, 10000000000ull, 60000000000ull};
+ static unsigned next;
+ struct avatar_request *q = NULL;
+ for (unsigned i = 0; i < 256 && !q; ++i)
+  if (requested[i].id == id) q = &requested[i];
+ if (!q) {
+  q = &requested[next];
+  next = (next + 1) % 256;
+  *q = (struct avatar_request){ .id = id, .first = now };
+ }
+ if (q->tries >= sizeof delay / sizeof delay[0] || now - q->first < delay[q->tries]) return NULL;
+ q->tries++;
+ return q;
+}
+
 static void avatar(uint32_t *args, struct hres *r)
 {
- g32 vt = *(g32 *)G2H(A(0));
- g32 fn = ((g32 *)G2H(vt))[34];
+ g32 *vt = G2H(*(g32 *)G2H(A(0)));
  uint64_t id = (uint64_t)A(1) | ((uint64_t)A(2) << 32);
- r->rax = gcall(fn, 3, A(0), A(1), A(2));
- if ((int32_t)r->rax == 0 && (id & 0xffffffffu) &&
-     ((id >> 52) & 15) == 1 && ((id >> 32) & 0xfffff) == 1 &&
-     (id >> 56) == 1) {
-  static struct { g32 friends; uint64_t id; } requested[256];
-  static unsigned next;
-  unsigned i;
-  for (i = 0; i < 256; ++i)
-   if (requested[i].friends == A(0) && requested[i].id == id) break;
-  if (i == 256) {
-   requested[next].friends = A(0);
-   requested[next].id = id;
-   next = (next + 1) % 256;
-   g32 request = ((g32 *)G2H(vt))[37];
-   gcall(request, 4, A(0), A(1), A(2), 0);
-  }
- }
+ int32_t handle = (int32_t)gcall(vt[34], 3, A(0), A(1), A(2));
+ RET(handle > 0 && image_ready((g32)handle) ? handle : 0);
+ // only public individual accounts have a profile to ask for
+ if (handle || !(id & 0xffffffffu) || id >> 32 != 0x01100001) return;
+ struct avatar_request *q = avatar_request_due(id, clock_gettime_nsec_np(CLOCK_UPTIME_RAW));
+ // false: Steam already has this player's data, so asking again is pointless
+ if (q && !(uint8_t)gcall(vt[37], 4, A(0), A(1), A(2), 0)) q->tries = ~0u;
 }
 static struct hfn avatar_call = R("mac32_goldsrc_avatar", avatar);
 // Replaces "mov ecx,[eax]; mov ecx,[ecx+0x70]" with "mov ecx,thunk"; the
@@ -46,6 +76,11 @@ static int apply(struct image *img)
  g32 scoreboard = macho_local_sym(img, "__ZN25CCSClientScoreBoardDialog18UpdatePlayerAvatarEiP9KeyValues");
  g32 avatar_image = macho_local_sym(img, "__ZN12CAvatarImage16SetAvatarSteamIDE8CSteamID");
  if (!scoreboard || !avatar_image) return 0;
+ const uint8_t *call = G2H(scoreboard + 0x39);	// call _SteamUtils
+ if (*call != 0xe8) return 0;
+ int32_t rel;
+ memcpy(&rel, call + 1, sizeof rel);
+ steam_utils = scoreboard + 0x3e + (g32)rel;
  int ok = patch_avatar_call(scoreboard, 0x98);
  ok &= patch_avatar_call(avatar_image, 0x61);
  return ok;
