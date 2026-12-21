@@ -10,8 +10,9 @@ struct guest_patch {
 	const char *sha256;	// of the library's i386 slice: the one build this fixes
 	const char *game;	// who ships that build
 	const char *what;	// one line for the log
-	int (*apply)(struct image *img);	// nonzero when applied
+	int (*apply)(struct image *img);	// nonzero when applied, or PATCH_OFF
 };
+enum { PATCH_OFF = -1 };		// an optional patch that is not turned on
 
 // replace the function named fn (local symbols too) with a jump to host code
 int patch_jump(struct image *img, const char *fn, struct hfn *h);

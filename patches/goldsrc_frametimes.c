@@ -108,7 +108,7 @@ static int apply(struct image *img)
 {
  const char *dir=getenv("MAC32_FLICKER_CAPTURE_DIR");
  int frame_stats=getenv("MAC32_FRAMESTATS")!=NULL;
- if(!frame_stats && (!dir || !*dir))return 0;
+ if(!frame_stats && (!dir || !*dir))return PATCH_OFF;
  if(dir && *dir) {
   capture_dir=dir;
   const char *delay=getenv("MAC32_FLICKER_CAPTURE_DELAY"),*rate=getenv("MAC32_FLICKER_CAPTURE_FPS"),*duration=getenv("MAC32_FLICKER_CAPTURE_SECONDS");

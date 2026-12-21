@@ -36,6 +36,9 @@ static void slerp_math(const float *p, float *q, float t, float *qt)
 		double d = (double)p[i] - q[i], s = (double)p[i] + q[i];
 		a += d * d;
 		b += s * s;
+		// The game stores this sum as a float here, which decides the
+		// direction when the poses are half a turn apart.
+		if (i == 2) b = (float)b;
 	}
 	if (a > b) for (int i = 0; i < 4; i++) q[i] = -q[i];
 	double cosom = (double)p[0] * q[0] + (double)p[1] * q[1] + (double)p[2] * q[2] + (double)p[3] * q[3];
@@ -647,7 +650,7 @@ static g32 original_copy(g32 at, unsigned n)
 static int apply(struct image *img)
 {
 	const char *enabled = getenv("MAC32_CLIENT_MATH");
-	if (!enabled || strcmp(enabled, "1")) return 0;
+	if (!enabled || strcmp(enabled, "1")) return PATCH_OFF;
 	const char *v = getenv("MAC32_CLIENT_MATH_VERIFY");
 	verify = v && !strcmp(v, "1");
 	g32 at[NFNS];

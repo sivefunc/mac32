@@ -53,8 +53,11 @@ static void lambert_extended(uint32_t *args,int n)
  if(totals[0]==0 && totals[1]==0 && totals[2]==0){memcpy(output,base,12);return;}
  for(int c=0;c<3;c++) {
   int index=(int)((long double)base[c]*gamma_scale);
-  int value=(int)((long double)totals[c]+((int *)G2H(linear_gamma))[index]);
-  output[c]=value>=1024?1:(float)((long double)((int *)G2H(screen_gamma))[value]/gamma_scale);
+  // A light touching the vertex overflows these to INT_MIN, and the game's
+  // 32-bit addressing then wraps back to the first table entry.
+  int linear=*(int *)G2H(linear_gamma+4u*(uint32_t)index);
+  int value=(int)((long double)totals[c]+linear);
+  output[c]=value>=1024?1:(float)((long double)*(int *)G2H(screen_gamma+4u*(uint32_t)value)/gamma_scale);
  }
 }
 
@@ -108,7 +111,7 @@ static int lambert_double(uint32_t *args,int n)
    double scaled=(double)base[c]*gamma_scale;
    if(!(scaled>=0 && scaled<1024))return 0;
    int offset=linear[(int)scaled];
-   if((unsigned)offset>=1024)return 0;
+   if((unsigned)offset>=1024 || !(totals[c]<0x1p30f))return 0;
    // The total is a nonnegative float. Below 1024 its integer part can
    // be added separately without changing truncation in the x87 path.
    int value=totals[c]>=1024 ? 1024 : (int)totals[c]+offset;
@@ -1007,7 +1010,7 @@ static int apply(struct image *img)
  const char *normal_verify_enabled=getenv("MAC32_STUDIO_NORMALS_VERIFY");
  int verify_normal_mode=normal_verify_enabled&&!strcmp(normal_verify_enabled,"1");
  int use_normals=verify_normal_mode || (normal_enabled&&!strcmp(normal_enabled,"1"));
- if(!use_cache&&!use_mesh&&!use_transform&&!use_strength&&!use_normals)return 0;
+ if(!use_cache&&!use_mesh&&!use_transform&&!use_strength&&!use_normals)return PATCH_OFF;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};

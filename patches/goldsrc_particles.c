@@ -356,7 +356,7 @@ static int apply(struct image *img)
 {
 	const char *geometry = getenv("MAC32_PARTICLES_SSE2");
 	int use_geometry = geometry && !strcmp(geometry, "1");
-	if (!use_geometry) return 0;
+	if (!use_geometry) return PATCH_OFF;
 	g32 fn = macho_local_sym(img, "_R_DrawParticles");
 	if (!fn || memcmp(G2H(fn), "\x55\x89\xe5\x53\x57\x56", 6)) return 0;
 	int applied = 0;

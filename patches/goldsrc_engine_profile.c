@@ -135,7 +135,7 @@ static int install_texsub(g32 sequential_poly)
 static struct hfn entries[NSTAGES];
 static int apply(struct image *img)
 {
- if(!getenv("MAC32_PROFILE_ENGINE"))return 0;
+ if(!getenv("MAC32_PROFILE_ENGINE"))return PATCH_OFF;
  const char *e;
  if((e=getenv("MAC32_SPIKE_MS")))spike_ms=atof(e);
  if((e=getenv("MAC32_SPIKE_SV")))sv_ms=atof(e);

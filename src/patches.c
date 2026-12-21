@@ -73,7 +73,9 @@ void apply_guest_patches(struct image *img)
 			    base, p->game, hash, p->sha256);
 			continue;
 		}
-		if (p->apply(img)) fprintf(stderr, "[mac32] patched %s (%s): %s\n", base, p->game, p->what);
+		int applied = p->apply(img);
+		if (applied == PATCH_OFF) continue;
+		if (applied) fprintf(stderr, "[mac32] patched %s (%s): %s\n", base, p->game, p->what);
 		else fprintf(stderr, "[mac32] patch for %s (%s) matched the build but could not be applied\n", base, p->game);
 	}
 }

@@ -38,7 +38,7 @@ static void measure(struct hfn *fn,uint32_t *args,struct hres *r)
 }
 static int apply(struct image *img)
 {
- if(!getenv("MAC32_PROFILE_CLIENT"))return 0;
+ if(!getenv("MAC32_PROFILE_CLIENT"))return PATCH_OFF;
  g32 addresses[COUNT];unsigned lengths[COUNT];
  for(unsigned i=0;i<COUNT;i++) {
   addresses[i]=macho_local_sym(img,stages[i].name);

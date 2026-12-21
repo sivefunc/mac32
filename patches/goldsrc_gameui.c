@@ -28,10 +28,12 @@ static int apply(struct image *img)
 	if (!goldsrc_patch_background_scale(fn + 0x43f, call)) return 0;
 	g32 dialog = macho_local_sym(img, "__ZN14COptionsDialogC2EPN5vgui25PanelE");
 	if (dialog) {
-		uint8_t *height = G2H(dialog + 0x3a);
-		uint32_t old_height;
-		memcpy(&old_height, height, 4);
-		if (old_height == 410) { uint32_t taller = 470; memcpy(height, &taller, 4); }
+		// movl $406, 0x10(%esp): the height. Some pages have controls below it.
+		uint8_t *height = G2H(dialog + 0x36);
+		static const uint8_t original[] = {0xc7, 0x44, 0x24, 0x10, 0x96, 0x01, 0x00, 0x00};
+		const uint32_t taller = 470;
+		if (memcmp(height, original, sizeof original)) return 0;
+		memcpy(height + 4, &taller, sizeof taller);
 	}
 	return 1;
 }
