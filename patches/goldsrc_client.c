@@ -9,7 +9,24 @@ static void avatar(uint32_t *args, struct hres *r)
 {
  g32 vt = *(g32 *)G2H(A(0));
  g32 fn = ((g32 *)G2H(vt))[34];
+ uint64_t id = (uint64_t)A(1) | ((uint64_t)A(2) << 32);
  r->rax = gcall(fn, 3, A(0), A(1), A(2));
+ if ((int32_t)r->rax == 0 && (id & 0xffffffffu) &&
+     ((id >> 52) & 15) == 1 && ((id >> 32) & 0xfffff) == 1 &&
+     (id >> 56) == 1) {
+  static struct { g32 friends; uint64_t id; } requested[256];
+  static unsigned next;
+  unsigned i;
+  for (i = 0; i < 256; ++i)
+   if (requested[i].friends == A(0) && requested[i].id == id) break;
+  if (i == 256) {
+   requested[next].friends = A(0);
+   requested[next].id = id;
+   next = (next + 1) % 256;
+   g32 request = ((g32 *)G2H(vt))[37];
+   gcall(request, 4, A(0), A(1), A(2), 0);
+  }
+ }
 }
 static struct hfn avatar_call = R("mac32_goldsrc_avatar", avatar);
 // Replaces "mov ecx,[eax]; mov ecx,[ecx+0x70]" with "mov ecx,thunk"; the
