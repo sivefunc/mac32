@@ -1,5 +1,6 @@
 # build output
 /mac32
+/libmac32present.dylib
 /Mac32.app/
 /build/
 /dist/

@@ -9,15 +9,23 @@ SRC = src/main.c src/lowmem.c src/cpu.c src/guestprof.c src/thunks.c src/libc.c 
       src/pthread.c src/cxx.c src/libc2.c src/objc.m src/apple.m src/apple2.m src/legacy.m src/cg_thunks.c src/cf_thunks.c src/carbon_thunks.c src/patches.c src/x87sse.c src/fastlibc.c src/srcfont.m src/quickdraw.m src/launcher.m src/gl_thunks.c src/gl_special.c src/gl_upload.c src/gl_batch.c src/libc3.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/sndmgr.c src/openal.c src/macho.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
 OBJ = $(patsubst patches/%,build/patches/%.o,$(patsubst src/%,build/%.o,$(SRC)))
 
+PRESENT = libmac32present.dylib
+
 all: mac32 guest app
 
 guest:
 	$(MAKE) -C guest
 
 # (the linker warns that -no_pie is deprecated; hide that, keep its exit status)
-mac32: $(OBJ)
+mac32: $(OBJ) $(PRESENT)
 	@echo "$(CC) ... -o $@"
-	@$(CC) $(LDFLAGS) $(OBJ) -o $@ 2> build/link.log; rc=$$?; grep -v 'no_pie.*deprecated' build/link.log >&2; exit $$rc
+	@$(CC) $(LDFLAGS) $(OBJ) -weak_library $(PRESENT) -o $@ 2> build/link.log; rc=$$?; grep -v 'no_pie.*deprecated' build/link.log >&2; exit $$rc
+
+# Stands in for two window server calls, which only a library can do (see the source).
+$(PRESENT): src/present.c
+	$(CC) -arch x86_64 -O2 -Wall -Wextra -dynamiclib -install_name @executable_path/$@ \
+	  -F/System/Library/PrivateFrameworks -weak_framework SkyLight $< -o $@
+	codesign --force --sign - $@
 
 build/%.o: src/% src/mac32.h src/thunks.h | build
 	$(CC) $(CFLAGS) -c $< -o $@
@@ -30,7 +38,7 @@ build:
 	mkdir -p build build/patches
 
 clean:
-	rm -rf build mac32 $(APP) dist
+	rm -rf build mac32 $(PRESENT) $(APP) dist
 	$(MAKE) -C guest clean
 
 .PHONY: all guest clean
@@ -96,7 +104,7 @@ APP = Mac32.app
 VERSION ?= 0.1
 app: mac32 guest
 	mkdir -p $(APP)/Contents/MacOS/guest
-	cp mac32 $(APP)/Contents/MacOS/mac32
+	cp mac32 $(PRESENT) $(APP)/Contents/MacOS/
 	cp guest/libmac32rt.dylib guest/libmac32cxx.dylib guest/libmac32cxx2.dylib guest/libmac32ios.dylib guest/selftest.dylib guest/extest.dylib $(APP)/Contents/MacOS/guest/
 	mkdir -p $(APP)/Contents/Resources
 	cp bin/mac32 $(APP)/Contents/Resources/mac32

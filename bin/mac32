@@ -129,6 +129,8 @@ cmd_run() {
 		if [ "$(basename "$exe"):${mod:-valve}" = hl_osx:cstrike ]; then
 			export MAC32_GL_MULTITHREAD=${MAC32_GL_MULTITHREAD:-1}
 			export MAC32_GL_BATCH=${MAC32_GL_BATCH:-1}
+			# Hand frames over without waiting for the window server (src/present.c).
+			export MAC32_FAST_PRESENT=${MAC32_FAST_PRESENT:-1}
 			# Dynamic lightmap updates without waiting for the GPU (src/gl_upload.c).
 			export MAC32_GL_STREAM_UPLOADS=${MAC32_GL_STREAM_UPLOADS:-1}
 			# Native studio vertex submission + lighting for the viewmodel and
