@@ -154,7 +154,7 @@ More facts learned:
 
 ## Step 3 — Steam bridge, main menu renders (2026-10-08)
 `make && tools/run_p2.sh 120` now reaches Portal 2's main menu: live 3D
-background map, logo, menu (images/first-light-main-menu.jpg). Steam reports
+background map, logo, menu. Steam reports
 `CClientSteamContext logged on = 1` with the player's real Steam ID.
 
 Steam bridge (src/steam.c, generated src/steam_ifaces.c):
@@ -199,7 +199,7 @@ gives the window an app identity for window tools.
 Menu text fixed (colour tag 288, 14-byte ATSLayoutRecord). Keyboard input
 works: Return opened Single Player and Continue Game loaded an existing
 chapter 9 save; the level renders with lighting, models, viewmodel (portal
-gun with PotatOS) and subtitles (images/in-game-chapter9.jpg).
+gun with PotatOS) and subtitles.
 Launch: `mac32 run "Portal 2"` (needs Steam running; log in ~/Library/Logs).
 Not yet checked or not working:
 - sound: not bridged (-nosound).

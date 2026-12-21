@@ -84,8 +84,8 @@ usually cope with that better than with a crash.
 
 A bug in a game's own code, one that would stop it on any Mac, gets a patch in
 `patches/`: one file per game library, matched by the SHA-256 of the exact
-build. Add a row to the patch table in the README saying what is wrong and what
-the patch does.
+build. Start the file with a comment saying what is wrong and what the patch
+does.
 
 ## Before you send a change
 

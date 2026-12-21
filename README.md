@@ -1,95 +1,96 @@
 # mac32
 
-Run 32-bit Intel Mac apps and games on current macOS, Apple Silicon included.
+Play the original 32-bit Mac version of **Counter-Strike 1.6** on current macOS,
+Apple Silicon included.
 
 macOS stopped running 32-bit apps with Catalina in 2019, and Apple Silicon Macs
-never could. mac32 loads such an app into a 64-bit process, runs its code under
-Rosetta 2, and passes each call it makes to the 64-bit system libraries. Think of
-it as Wine for old Mac apps.
+never could. mac32 loads the game into a 64-bit process, runs its code under
+Rosetta 2, and passes each call it makes to the 64-bit system libraries. The
+slowest parts of the game's drawing code are replaced in memory with faster ones.
 
-The Mac version of **Portal 2** plays start to finish: graphics, sound, Bink
-videos, mouse, keyboard, saves and Steam.
+![Counter-Strike 1.6 under mac32](docs/images/cs16-dust2.jpg)
 
-![Portal 2 under mac32](docs/images/in-game-chapter9.jpg)
+## Status
 
-## What runs
+Counter-Strike 1.6 is the only game this version is developed and tested for.
 
-| App | Status |
-|---|---|
-| Portal 2 (Steam) | Plays start to finish. Survives long sessions and quits cleanly. |
-| Half-Life (25th anniversary build) | Menu, New Game and maps work. |
-| Portal, Half-Life 2 (Nov 2024 Mac builds) | Menus and maps load. Valve's build cannot make fonts; mac32 patches that in memory (see [Game patches](#game-patches)). Sound and a full playthrough not tested. |
-| Counter-Strike 1.6 | Plays online on official VAC-secured servers, and on servers you host yourself. Some menu background tiles draw as black stripes. |
-| Counter-Strike: Source (last Mac build) | Does not run. Valve's last Mac download is inconsistent: its game code was built against an older engine library (`tier0`) than the one it ships with, so it cannot run on any Mac as downloaded. mac32 gets it as far as starting the game code (a launcher patch, Half-Life 2's borrowed `hl2_osx`, older Steam interfaces). |
-| ScummVM 1.1.1 | Runs games: Beneath a Steel Sky plays its intro. |
-| Tux Paint 0.9.21 | Starts and draws its full interface. |
-| DOSBox 0.74 | Starts, draws the DOS prompt and starts its sound. Keyboard not tested yet. |
-| Celestia 1.6.1 | Loads its data and opens its window, then reports an error it has not shown yet. |
-| OpenTTD 1.1.5 | Runs and draws the game. Sound not tested yet; `-s null -m null` turns it off. |
-| VLC 1.1.12 | Loads all 268 plugins and shows its main window; cannot open files yet. |
-| Firefox 3.6.28 | Starts, then stops at the first old Carbon call mac32 does not have. |
+- Plays online and on servers you host yourself, with sound, raw mouse
+  input and Steam avatars on the scoreboard.
+- On an M1 Pro it runs at about 440 FPS in live play and 410 to 690 FPS in
+  recorded matches. 99% of frames take about 6 ms or less.
+- About 3 or 4 frames in 1,000 still take longer than 10 ms in short tests, mostly
+  in the first seconds after launch and at the first shots.
 
-Support for more apps is on the way. To see whether an app will run, use
-`mac32 check`: it lists the system calls the app needs that mac32 does not
-support yet.
+Other 32-bit Mac games and apps, such as Half-Life and Portal 2, may still start.
+They are not tested here and may be looked at in the future.
 
-<p>
-<img src="docs/images/hl2-trainstation.jpg" width="49%" alt="Half-Life 2 under mac32">
-<img src="docs/images/cs16-dust2.jpg" width="49%" alt="Counter-Strike 1.6 under mac32">
-</p>
+## Read this before playing on VAC servers
 
-## Download
+mac32 changes the running game's code in memory. The files on disk stay as Steam
+installed them, and mac32 does not hide anything from or change anti-cheat.
+VAC may still treat changed game memory as tampering, and a VAC ban is
+permanent. Nobody has shown that this is safe, so play on VAC servers at your
+own risk. `MAC32_NOPATCH=1` turns every patch off; the game is then much slower.
 
-Get `Mac32.app` from the [releases page](https://github.com/Shagulka/mac32/releases),
-unzip it and move it to Applications. It is not notarized, so the first time,
-right-click it and choose Open. You need an Apple Silicon Mac with Rosetta 2, or
-an Intel Mac.
+## Install
 
-## Build from source
-
-You need the Xcode command line tools.
+You need an Apple Silicon or Intel Mac with Rosetta 2, the Xcode command line
+tools, and Counter-Strike 1.6 installed through Steam.
 
 ```bash
-git clone https://github.com/Shagulka/mac32.git
+git clone https://github.com/vakesz/mac32.git
 cd mac32
 tools/get-llvm.sh     # LLVM's libunwind and libc++abi sources, about 40 MB
 make
-make install          # optional: links the mac32 command into ~/.local/bin
+bin/mac32 selftest
 ```
 
 `make` builds the `mac32` engine, the 32-bit runtime libraries in `guest/`, and
-`Mac32.app`, a bundle so macOS treats each program as a normal app. Check it with
-`mac32 selftest`.
+`Mac32.app`. `make install` links the `mac32` command into `~/.local/bin`.
 
-`make dist VERSION=x.y` packages a release zip in `dist/`. Pushing a tag such as
-`v0.2` makes GitHub Actions build, test and publish release 0.2
-(`.github/workflows/release.yml`).
+## Play
 
-## Use it
-
-**From Finder.** Open `Mac32.app` and pick a 32-bit app, drop an app on its
-icon, or right-click an app and choose Open With > mac32.
-
-**From the terminal:**
+Steam must be running and logged in; it checks that you own the game, and mac32
+does not touch that check.
 
 ```bash
-mac32 run ~/Games/OpenTTD.app
-mac32 run "Portal 2"            # a Steam game, by its folder name
+MOD=cstrike mac32 run Half-Life -fullscreen -nomsaa +maxplayers 16
 ```
 
-| Command | What it does |
-|---|---|
-| `mac32 run <app> [args]` | Run an app bundle, a program file, or a Steam game by its folder name. Also `mac32 <app>`. |
-| `mac32 check <app>` | Is it 32-bit? Which of its imports does mac32 not cover yet? |
-| `mac32 scan [folders]` | Find 32-bit apps in Applications, Downloads, Desktop and your Steam library. |
-| `mac32 config <app> set args=... / cwd=... / env=NAME=VALUE` | Settings kept for that app, like `winecfg`. |
-| `mac32 wrap <app>` | Make a launcher in `~/Applications/mac32` with the app's name and icon, for the Dock or Launchpad. |
-| `mac32 logs [app]` | Follow a program's log (`~/Library/Logs/mac32-<name>.log`). |
-| `mac32 selftest` | Check mac32 itself. |
+`Half-Life` is the Steam folder Counter-Strike lives in. `mac32 wrap` makes a
+launcher you can keep in the Dock, and `mac32 logs` follows the game's log.
 
-For a Steam game, Steam must be running and logged in. Steam checks that you own
-the game; mac32 does not touch that check. `MOD=<folder>` picks the game folder
-when a Source game holds more than one.
+## Game settings and server modes
+
+`configs/cs16` holds a full profile: uncapped frame rate, raw mouse input, modern
+network rates, menu layout fixes, and configs for a server of your own. With the
+game closed, install it with
+
+```bash
+python3 tools/install-cs16-profile.py
+```
+
+It backs up the files it replaces. Look through `config.cfg` first: binds, name
+and sensitivity are personal. In the console, `start_warmup` or `start_war`
+starts a local server, and `lo3` goes live. See
+[configs/cs16/README.md](configs/cs16/README.md).
+
+## Settings for troubleshooting
+
+All speed-ups are on by default. Turn one off to see whether it causes a problem.
+
+| Setting | Effect |
+|---|---|
+| `MAC32_NOPATCH=1` | All in-memory game patches off |
+| `MAC32_GL_BATCH=0` | Pass every drawing call on by itself |
+| `MAC32_GL_MULTITHREAD=0` | Apple's threaded OpenGL off |
+| `MAC32_STUDIO_MESH=0` | The game's own drawing loop for player and weapon models |
+| `MAC32_X87SSE=0` | The game's own floating-point code for drawing |
+| `MAC32_FRAMESTATS=1` | Log FPS and frame-time percentiles every five seconds |
+| `mac32 run -v` | Detailed log; a system function mac32 lacks is named there |
+
+More are described next to the code that reads them, mostly in `bin/mac32` and
+`patches/`.
 
 ## How it works
 
@@ -119,38 +120,16 @@ when a Source game holds more than one.
 - **Steam.** The game's own 32-bit `libsteam_api` talks to the running 64-bit
   Steam client through mac32, which stands in for each interface. Method slots
   are measured from the game's library when it loads.
+- **Game patches.** Each patch in `patches/` runs only on the exact library build
+  it was written for (SHA-256 of its i386 code), so an updated game is left
+  alone. The drawing code that used slow x87 arithmetic is translated to SSE2,
+  drawing calls are recorded in 32-bit code and handed over in groups, and small
+  library functions run without leaving 32-bit mode. Movement, prediction, hit
+  detection and network code keep the game's own arithmetic, or a shortcut tested
+  to give the same result to the last bit (`make test-goldsrc-exact`).
 
 For the full story of how each part was built, see the
 [development journal](docs/journal.md).
-
-## Game patches
-
-Some old Mac builds have bugs that would stop them on any Mac. mac32 fixes those
-in memory when the library loads; the files on disk never change. Each patch
-lives in `patches/`, one file per game library, and runs only on the exact build
-it was written for (SHA-256 of the library's i386 code), so a fixed build from
-the vendor is left alone. `MAC32_NOPATCH=1` turns them all off.
-
-| Game | Library and build | What is wrong | What the patch does |
-|---|---|---|---|
-| Half-Life 2, Portal (Nov 25 2024 Mac builds) | `bin/vguimatsurface.dylib`, SHA-256 `6d5d9660de74…` | Font creation was compiled out: `CFontManager::CreateOrFindWin32Font` stores a NULL font and the next lookup crashes. The leftover `COSXFont` class does not match the font interface the rest of the library uses, so no font could ever be made. | Replaces that function with one that makes mac32's own fonts, drawn with CoreText (`src/srcfont.m`), and registers the game's own `.ttf` files. |
-| Counter-Strike: Source (last Mac build) | `bin/launcher.dylib`, SHA-256 `7e48beb8d372…` | `CSDLMgr::CreateHiddenGameWindow` creates the game window only with `-vulkan`, and `-vulkan` needs `shaderapivk`, which the Mac build does not ship. Without it the game stops with "Failed to create SDL window". | Makes it create the window in OpenGL mode too, with the OpenGL flag (two bytes). |
-
-## Troubleshooting
-
-`mac32 run -v` writes a detailed log. If an app calls a system function mac32
-does not support yet, mac32 stops and logs the function's name with a stack
-trace.
-
-| Setting | Effect |
-|---|---|
-| `mac32 run --trace name,... <app>` | Log calls and messages whose names contain these (`MAC32_TRACE` with the engine's `-t`) |
-| `MAC32_MEMSTATS=30` | Log 32-bit address space use every 30 seconds |
-| `MAC32_JOINLOG=1` | Log thread joins and where a stuck thread waits |
-| `MAC32_HEAPCHECK=1` | Poison freed blocks to catch writes after free |
-| `MAC32_NOPATCH=1` | Turn the game patches off (to tell a loader bug from a patch bug) |
-| `MAC32_STEAMARGS=name` | Log the raw arguments of Steam methods whose names contain this |
-| `MAC32_EXE_AS=path` | Tell the program it was started from this path (used to run a Source game with another game's launcher) |
 
 ## Project layout
 
@@ -158,34 +137,27 @@ trace.
 |---|---|
 | `bin/mac32` | The command-line tool |
 | `src/` | The 64-bit engine: loader, mode switch, memory, and the bridges to macOS |
-| `guest/` | 32-bit runtime libraries loaded into every program (C++ runtime, strings, streams) |
-| `patches/` | Fixes for bugs in specific game builds |
-| `tools/` | Bridge generators, test helpers, and the first Rosetta probe |
+| `guest/` | 32-bit runtime libraries and small fast functions |
+| `patches/` | In-memory changes for specific game builds |
+| `configs/cs16` | Counter-Strike settings, server modes and menu layouts |
+| `tools/` | Generators, tests and benchmarks |
 | `third_party/` | Steamworks interface descriptions (MIT) |
-| `docs/` | The journal, screenshots and the project page |
+| `docs/` | The development journal and a screenshot |
 
-## Contributing
-
-The most helpful thing is a report on how an app runs. Open an issue with the
-app's name and version, where you got it, the output of `mac32 check --all <app>`
-and the end of its log. To add support for a missing function, see
-[CONTRIBUTING.md](CONTRIBUTING.md).
+`make test-x87sse` checks the translated arithmetic, and
+[configs/cs16/README.md](configs/cs16/README.md) explains the benchmarks.
 
 ## Known limitations
 
-- mac32 does not touch ownership checks: Steam still checks that you own each
-  game.
-- mac32 does not include any games or Apple files; you use your own copies.
-- Game controllers, voice chat input and QuickTime video are not supported yet.
-- mac32 does not change anti-cheat. Counter-Strike 1.6 has played on VAC-secured
-  servers; games that need an in-memory patch (see above) are best kept to
-  servers without VAC, since VAC may treat changed game memory as tampering.
+- Game controllers and voice chat input are not supported yet.
 - Signals are not delivered to 32-bit code.
+- mac32 does not include any games or Apple files; you use your own copies.
 
 ## Credits and license
 
-Made by Boris Khesin, with [Claude](https://claude.com/claude-code) (Anthropic)
-as a contributor. Licensed under the [GNU General Public License, version 3 or
+mac32 was made by Boris Khesin ([original project](https://github.com/Shagulka/mac32)),
+with [Claude](https://claude.com/claude-code) (Anthropic) as a contributor. This
+version concentrates on Counter-Strike 1.6. Licensed under the [GNU General Public License, version 3 or
 later](COPYING); see [NOTICE](NOTICE).
 
 - Steam interface descriptions in `third_party/` come from
@@ -194,6 +166,6 @@ later](COPYING); see [NOTICE](NOTICE).
 - The guest C++ runtime is built from LLVM libunwind and libc++abi
   (Apache-2.0 with LLVM exception).
 
-Portal, Half-Life, Source and Steam are trademarks of Valve Corporation; Mac and
+Counter-Strike, Half-Life and Steam are trademarks of Valve Corporation; Mac and
 macOS are trademarks of Apple Inc. This project is not made or endorsed by
 either.
