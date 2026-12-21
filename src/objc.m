@@ -549,6 +549,19 @@ static int ui_on_main(id target, const char *sel)
 static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		      const uint32_t *ga, struct hres *r, g32 sret)
 {
+	// The messages a game sends every frame, without the cost of an NSInvocation.
+	if (!super_cls && pthread_main_np()) {
+		if (selname[0] == 'f' && !strcmp(selname, "flushBuffer") && object_getClass(target) == [NSOpenGLContext class]) {
+			[(NSOpenGLContext *)target flushBuffer];
+			return;
+		}
+		if (selname[0] == 'n' && target == NSApp && !strcmp(selname, "nextEventMatchingMask:untilDate:inMode:dequeue:")) {
+			NSEvent *e = [NSApp nextEventMatchingMask:ga[0] untilDate:objc_unwrap(ga[1]) inMode:objc_unwrap(ga[2]) dequeue:(ga[3] & 0xff) != 0];
+			r->rax = objc_wrap(e);
+			sync_nsapp();
+			return;
+		}
+	}
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
 		gl_last_context = CGLGetCurrentContext();
