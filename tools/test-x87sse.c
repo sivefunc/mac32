@@ -243,7 +243,7 @@ enum {
 		"fldl 0x100(%eax); fldz; fld1; faddp; fmul %st(1),%st; fsubl 0x108(%eax); fdivs 4(%eax); fiaddl 0x80(%eax); fimuls 0xc0(%eax);" \
 		"fxch; fsqrt; fabs; fchs; fld %st(1); fstps 0x200(%eax); fstl 0x208(%eax); fstp %st(1); fildl 0xa0(%eax); filds 0xc2(%eax); filds 0xc4(%eax);" \
 		"fstp %st(0); fstpl 0x210(%eax); fnstcw (%esp); movw (%esp),%dx; movw $0xc7f,(%esp); fldcw (%esp); movw %dx,(%esp); fistpl 0x218(%eax); fldcw (%esp);" \
-		"fldt 0x180(%eax); fstpt 4(%esp); fistpll 0x220(%eax); flds (%eax); fistps 0x228(%eax);" \
+		"fldl 0x118(%eax); fstpt 4(%esp); fldt 4(%esp); fstpl 0x248(%eax); fistpll 0x220(%eax); flds (%eax); fistps 0x228(%eax);" \
 		SETCCS("0x230") "adcl $0,%ecx; movl %ecx,0x240(%eax); addl $16,%esp; ret", "") \
 	X(eflags_across_stack_shuffles, 0, "A", 'v', ARG \
 		"fldl 0x100(%eax); fldl 0x108(%eax); movl 0xa0(%eax),%ecx; cmpl 0xa4(%eax),%ecx; jl 1f; fxch; 1: jle 2f; fxch; fchs; 2:" \
@@ -252,7 +252,7 @@ enum {
 		"push %ebp; push %ebx; push %esi; push %edi; movl 20(%esp),%eax; subl $32,%esp;" \
 		"movl $0x11111111,%ecx; movl $0x22222222,%edx; movl $0x33333333,%ebx; movl $0x44444444,%esi; movl $0x55555555,%edi; movl $0x66666666,%ebp;" \
 		"fldl 0x100(%eax); fldl 0x108(%eax); fucomi %st(1),%st; fcmovnbe %st(1),%st; fxch; fdivp; fstl 0x200(%eax); fistpll 0x208(%eax);" \
-		"flds (%eax); fistl 0x210(%eax); fistps 0x214(%eax); fldt 0x180(%eax); fstpt (%esp); fildl 0xa4(%eax); fsqrt; fstps 0x218(%eax);" \
+		"flds (%eax); fistl 0x210(%eax); fistps 0x214(%eax); fldl 0x118(%eax); fstpt (%esp); fldt (%esp); fstpl 0x240(%eax); fildl 0xa4(%eax); fsqrt; fstps 0x218(%eax);" \
 		"movl %ecx,0x220(%eax); movl %edx,0x224(%eax); movl %ebx,0x228(%eax); movl %esi,0x22c(%eax); movl %edi,0x230(%eax); movl %ebp,0x234(%eax);" \
 		"leal 32(%esp),%ecx; subl %esp,%ecx; movl %ecx,0x238(%eax); addl $32,%esp; pop %edi; pop %esi; pop %ebx; pop %ebp; ret", "") \
 	X(trunc_32, FULL, "A", 'v', ARG "subl $8,%esp;" \
@@ -1308,7 +1308,7 @@ static void generate_all(void)
 			0xd900, 0xd910, 0xd918, 0xdb00, 0xdb10, 0xdb18, 0xdb28, 0xdb38, 0xdd00, 0xdd10, 0xdd18, 0xdf00, 0xdf10, 0xdf18, 0xdf28, 0xdf38,
 		};
 		for (unsigned k = 0; k < COUNT(moves); k++) {
-			uint32_t flags = moves[k] == 0xdf10 ? FULL | EITHER : moves[k] == 0xdf28 ? WIDE : FULL;	// no fists in the libraries
+			uint32_t flags = moves[k] == 0xdf10 ? FULL | EITHER : moves[k] == 0xdf28 || moves[k] == 0xdb28 ? WIDE : FULL;	// no fists in the libraries
 			generate(moves[k] >> 8, moves[k], a, 0, flags);
 			if (moves[k] >> 8 != 0xd9 && moves[k] >> 8 != 0xdd && (moves[k] & 0x30) && moves[k] != 0xdb28 && moves[k] != 0xdb38 && moves[k] != 0xdf28)
 				generate(moves[k] >> 8, moves[k], a, 1, flags);
