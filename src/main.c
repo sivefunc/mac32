@@ -292,6 +292,7 @@ int main(int argc, char **argv)
 	extern void mac32_early_app(void);	// objc.m
 	mac32_early_app();
 	macho_run_initializers(img);
+	guestprof_start();
 	if (mainfn) {		// LC_MAIN: dyld calls main(argc, argv, envp, apple) and exits with its result
 		LOG("calling main at %#x\n", mainfn);
 		int rc = (int)gcall(mainfn, 4, (uint32_t)g_argc, g_argv, g_envp, g_apple);

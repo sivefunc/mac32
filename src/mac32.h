@@ -45,6 +45,7 @@ struct hres {			// result of a host call, filled by the thunk
 typedef void (*rawfn)(uint32_t *args, struct hres *r);
 
 void cpu_init(void);
+void guestprof_start(void);	// diagnostic: MAC32_GUEST_PROFILE
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);
 void cpu_guest_stack_bounds(g32 *lo, g32 *hi);
