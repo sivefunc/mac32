@@ -121,7 +121,7 @@ static const struct function engine[] = {
 static const struct function client[] = {
 	{ "__ZN11cl_entity_sC2ERKS_", 0x42790, 0x980, 0 },
 	{ "__Z15QuaternionSlerpPfS_fS_", 0x7e00, 0x290, PRIVATE },
-	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 0x5dfd0, 0x130, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 0x5dfd0, 0x130, PRIVATE },	// the native one in goldsrc_client_math.c stays
 	{ "__Z11VectorScalePKffPf", 0x62f10, 0x30, PRIVATE },
 	{ "__ZN17CPartSmokeGrenade5ThinkEf", 0x61ed0, 0x230, 0 },
 	{ "__Z15VectorTransformPKfPA4_fPf", 0x7b60, 0x60, PRIVATE },

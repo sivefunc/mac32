@@ -4,7 +4,7 @@
 // 20 ns per instruction, so a player model's bone setup costs about 1 ms. These
 // leaf functions (Half-Life SDK mathlib and StudioModelRenderer) are pure, so
 // each runs on the host with SSE for about the price of one bridge crossing.
-// The rotation loop dispatches both leaf functions together for the entire model.
+// The rotation and blending loops run for the entire model in one crossing.
 // MAC32_CLIENT_MATH=0 disables the patch; MAC32_CLIENT_MATH_VERIFY=1 runs the
 // original guest code too, keeps its results and reports any native mismatch.
 #include "../src/patches.h"
@@ -12,6 +12,8 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <pthread.h>
+
+enum { MAX_BONES = 128 };
 
 static inline float fl(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
 
@@ -244,6 +246,36 @@ static void bone_position_outputs(uint32_t *args, float **a, unsigned *na, float
 	*a = G2H(args[6]); *na = 3; *b = NULL; *nb = 0;
 }
 
+// StudioSlerpBones(this, q1, pos1, q2, pos2, s): blends the second pose into the first
+static unsigned bone_count(uint32_t *args)
+{
+	const uint32_t *renderer = G2H(args[0]);
+	const int *header = G2H(renderer[0x40 / 4]);
+	return header[0x8c / 4] > 0 ? (unsigned)header[0x8c / 4] : 0;
+}
+static void slerp_bones(uint32_t *args)
+{
+	unsigned count = bone_count(args);
+	float (*q1)[4] = G2H(args[1]), (*pos1)[3] = G2H(args[2]);
+	float (*q2)[4] = G2H(args[3]), (*pos2)[3] = G2H(args[4]);
+	float s = fl(args[5]);
+	if (s < 0) s = 0;
+	else if (!(s < 1)) s = 1;
+	float s1 = (float)(1.0 - s);
+	for (unsigned i = 0; i < count; i++) {
+		float q[4];
+		slerp_math(q1[i], q2[i], s, q);
+		memcpy(q1[i], q, sizeof q);
+		for (int j = 0; j < 3; j++) pos1[i][j] = (float)((double)s1 * pos1[i][j] + (double)s * pos2[i][j]);
+	}
+}
+static void slerp_bones_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
+{
+	unsigned count = bone_count(args);
+	if (count > MAX_BONES) count = MAX_BONES;
+	*a = G2H(args[1]); *na = 4 * count; *b = G2H(args[2]); *nb = 3 * count;
+}
+
 // ---- patch machinery ------------------------------------------------------------
 
 #define FN(sym, pro, n, nat, out) { .symbol = sym, .prologue = pro, .nargs = n, .native = nat, .outputs = out }
@@ -259,6 +291,7 @@ static struct sdk_fn fns[] = {
 	FN("__Z16ConcatTransformsPA4_fS0_S0_", 8, 3, concat_transforms, concat_outputs),
 	FN(bone_quaternion_symbol, 5, 7, calc_bone_quaternion, bone_quaternion_outputs),
 	FN(bone_position_symbol, 7, 7, calc_bone_position, bone_position_outputs),
+	FN("__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 6, 6, slerp_bones, slerp_bones_outputs),
 };
 enum { NFNS = sizeof fns / sizeof fns[0] };
 static int verify;
@@ -602,7 +635,7 @@ static void run(struct hfn *h, uint32_t *args, struct hres *r)
 	if (!verify) { f->native(args); return; }
 	float *oa, *ob; unsigned na, nb;
 	f->outputs(args, &oa, &na, &ob, &nb);
-	float saved_a[16], saved_b[16], native_a[16], native_b[16];
+	float saved_a[4 * MAX_BONES], saved_b[4 * MAX_BONES], native_a[4 * MAX_BONES], native_b[4 * MAX_BONES];
 	if (na) memcpy(saved_a, oa, na * 4);
 	if (nb) memcpy(saved_b, ob, nb * 4);
 	f->native(args);

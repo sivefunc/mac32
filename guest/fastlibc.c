@@ -127,3 +127,83 @@ size mac32_fast_wcslen(const int *s)
 	while (s[n]) n++;
 	return n;
 }
+
+char *mac32_fast_strcpy(char *d, const char *s)
+{
+	return mac32_fast_memmove(d, s, mac32_fast_strlen(s) + 1);
+}
+
+char *mac32_fast_strcat(char *d, const char *s)
+{
+	mac32_fast_strcpy(d + mac32_fast_strlen(d), s);
+	return d;
+}
+
+// Copies up to the end of s, which may have no room for the terminator, and clears the rest.
+char *mac32_fast_strncpy(char *d, const char *s, size n)
+{
+	size i = 0;
+	while (i < n && s[i]) i++;
+	mac32_fast_memmove(d, s, i);
+	mac32_fast_memset(d + i, 0, n - i);
+	return d;
+}
+
+int mac32_fast_strncmp(const char *a, const char *b, size n)
+{
+	for (; n; n--, a++, b++) {
+		unsigned char x = (unsigned char)*a, y = (unsigned char)*b;
+		if (x != y) return x - y;
+		if (!x) break;
+	}
+	return 0;
+}
+
+char *mac32_fast_strchr(const char *s, int c)
+{
+	for (;; s++) {
+		if (*s == (char)c) return (char *)s;
+		if (!*s) return 0;
+	}
+}
+
+char *mac32_fast_strrchr(const char *s, int c)
+{
+	const char *found = 0;
+	do if (*s == (char)c) found = s; while (*s++);
+	return (char *)found;
+}
+
+typedef int compare(const void *, const void *);
+#define NOINLINE __attribute__((noinline)) static
+
+NOINLINE void sort_step4(int *p, size n, compare *cmp, size gap)
+{
+	int moving;
+	for (size i = gap; i < n; i++) {
+		size j = i;
+		moving = p[i];
+		for (; j >= gap && cmp(p + j - gap, &moving) > 0; j -= gap) p[j] = p[j - gap];
+		p[j] = moving;
+	}
+}
+
+NOINLINE void sort_step(char *b, size n, size sz, compare *cmp, char *moving, size gap)
+{
+	for (size i = gap; i < n; i++) {
+		size j = i;
+		mac32_fast_memmove(moving, b + i * sz, sz);
+		for (; j >= gap && cmp(b + (j - gap) * sz, moving) > 0; j -= gap) mac32_fast_memmove(b + j * sz, b + (j - gap) * sz, sz);
+		mac32_fast_memmove(b + j * sz, moving, sz);
+	}
+}
+
+// A shell sort: the order it leaves equal elements in is the order they are drawn
+// in, so keep the steps. The comparator gets a copy of the moving element second.
+void mac32_fast_qsort(void *base, size n, size sz, compare *cmp)
+{
+	if (n < 2 || !sz) return;
+	char *moving = sz == 4 ? 0 : __builtin_alloca(sz);
+#define STEP(gap) if (n > gap) { if (moving) sort_step(base, n, sz, cmp, moving, gap); else sort_step4(base, n, cmp, gap); }
+	STEP(701) STEP(301) STEP(132) STEP(57) STEP(23) STEP(10) STEP(4) STEP(1)
+}

@@ -3,6 +3,7 @@
 // for functions this small. MAC32_NO_FASTLIBC=1 sends them all to the host.
 #include "thunks.h"
 #include <emmintrin.h>
+#include <ctype.h>
 #include <math.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -62,6 +63,32 @@ static g32 cached_math(int which, g32 (*stub)(struct hfn *))
 	return at;
 }
 
+// ASCII is the same in every locale the game may pick; the host answers for the rest.
+static g32 cached_case(int upper, struct hfn *host, g32 (*stub)(struct hfn *))
+{
+	static g32 page;
+	if (!page) page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	uint8_t code[] = {
+		0x8b, 0x44, 0x24, 0x04,				// mov 4(%esp), %eax
+		0x83, 0xf8, 0x7f,				// cmp $127, %eax
+		0x77, 0x08,					// ja miss
+		0x0f, 0xb6, 0x80, 0, 0, 0, 0,			// movzbl table(%eax), %eax
+		0xc3,						// ret
+		0xe9, 0, 0, 0, 0,				// miss: jmp host
+	};
+	g32 at = page + 256 * (g32)upper, table = at + 128;
+	uint8_t *t = G2H(table);
+	for (int c = 0; c < 128; c++) t[c] = (uint8_t)(upper ? c >= 'a' && c <= 'z' ? c - 32 : c : c >= 'A' && c <= 'Z' ? c + 32 : c);
+	g32 miss = stub(host) - (at + sizeof code);
+	memcpy(code + 12, &table, 4);
+	memcpy(code + sizeof code - 4, &miss, 4);
+	memcpy(G2H(at), code, sizeof code);
+	return at;
+}
+static int host_tolower(int c) { return tolower(c); }
+static int host_toupper(int c) { return toupper(c); }
+static struct hfn case_misses[2] = { G("tolower (not ASCII)", host_tolower, "i:i"), G("toupper (not ASCII)", host_toupper, "i:i") };
+
 // The guest code for a host function, or 0. stub makes a host stub; the caller holds its lock.
 g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 {
@@ -69,6 +96,11 @@ g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 	if (getenv("MAC32_NO_FASTLIBC")) return 0;
 	if (!strcmp(name, "_sin")) return cached_math(0, stub);
 	if (!strcmp(name, "_cos")) return cached_math(1, stub);
+	if (!strcmp(name, "_tolower") || !strcmp(name, "___tolower") || !strcmp(name, "_toupper") || !strcmp(name, "___toupper")) {
+		static g32 at[2];
+		int upper = strstr(name, "upper") != NULL;
+		return at[upper] ? at[upper] : (at[upper] = cached_case(upper, &case_misses[upper], stub));
+	}
 	if (!strcmp(name, "_memcpy")) name = "_memmove";
 	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++) {
 		if (strcmp(name, fastlibc_syms[i].name)) continue;
@@ -145,7 +177,67 @@ int fastlibc_test(void)
 		double expect = k & 1 ? cos(x) : sin(x);
 		if (memcmp(&y, &expect, 8)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
 	}
+	static const char *const strings[8] = { "_strcpy", "_strcat", "_strncpy", "_strncmp", "_strchr", "_strrchr", "_tolower", "_toupper" };
+	for (int i = 0; i < 8; i++) f[i] = host_lookup(strings[i]);
+	for (int i = 0; i < RUNS; i++) {
+		int k = (int)RND(8);
+		if (!(i % 16)) for (int j = 0; j < SIZE; j++) g[j] = host[j] = (uint8_t)(RND(24) ? RND(3) + 0x7f : 0);
+		// the source ends right before the unreadable page
+		uint32_t a = SIZE - 1 - (RND(4) ? RND(40) : RND(300)), b = RND(300), n = RND(4) ? RND(60) : RND(400);
+		g[SIZE - 1] = host[SIZE - 1] = 0;
+		uint32_t want, got;
+		if (k == 1) g[b + 40] = host[b + 40] = 0;
+		switch (k) {
+		case 0: strcpy((char *)host + b, (char *)host + a), want = at + b, got = (g32)gcall(f[0], 2, at + b, at + a); break;
+		case 1: strcat((char *)host + b, (char *)host + a), want = at + b, got = (g32)gcall(f[1], 2, at + b, at + a); break;
+		case 2: strncpy((char *)host + b, (char *)host + a, n), want = at + b, got = (g32)gcall(f[2], 3, at + b, at + a, n); break;
+		case 3: {
+			int w, x;
+			if (RND(2)) b = a;
+			w = strncmp((char *)host + a, (char *)host + b, n), x = (int)gcall(f[3], 3, at + a, at + b, n);
+			want = (uint32_t)SIGN(w), got = (uint32_t)SIGN(x);
+			break;
+		}
+		case 4: case 5: {
+			int c = (int)RND(5);
+			c += RND(2) ? 0x7d : 0x17d;
+			if (!RND(5)) c = 0;
+			char *h = k == 4 ? strchr((char *)host + a, c) : strrchr((char *)host + a, c);
+			want = h ? at + (uint32_t)((uint8_t *)h - host) : 0, got = (g32)gcall(f[k], 2, at + a, c);
+			break;
+		}
+		default: {
+			int c = (int)RND(258) - 1;
+			want = (uint32_t)(k == 6 ? tolower(c) : toupper(c)), got = (uint32_t)gcall(f[k], 1, c);
+		}
+		}
+		if (want != got) BAD("%s is %x, not %x", strings[k] + 1, got, want);
+		if (memcmp(g, host, SIZE)) BAD("%s wrote something else", strings[k] + 1);
+	}
 	mprotect(G2H(page + 4096), 4096, PROT_READ | PROT_WRITE);
+	// Sorting by the first byte alone: equal keys must end up where the shell sort leaves them.
+	static const uint32_t gaps[8] = { 701, 301, 132, 57, 23, 10, 4, 1 }, sizes[4] = { 1, 4, 12, 40 };
+	g32 sort = host_lookup("_qsort"), order = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	static const uint8_t by_first_byte[] = {
+		0x8b, 0x44, 0x24, 0x04, 0x8b, 0x4c, 0x24, 0x08,	// mov 4(%esp), %eax; mov 8(%esp), %ecx
+		0x0f, 0xb6, 0x00, 0x0f, 0xb6, 0x09,			// movzbl (%eax), %eax; movzbl (%ecx), %ecx
+		0x29, 0xc8, 0xc3,					// sub %ecx, %eax; ret
+	};
+	memcpy(G2H(order), by_first_byte, sizeof by_first_byte);
+	for (int run = 0; run < 2000; run++) {
+		static uint8_t want[8192];
+		uint8_t moving[40], *b = G2H(page);
+		uint32_t sz = sizes[RND(4)], n = RND(8) ? RND(60) : RND(8192 / sz + 1), keys = 1 + RND(255);
+		for (uint32_t k = 0; k < n * sz; k++) want[k] = b[k] = (uint8_t)RND(k % sz ? 256 : keys);
+		for (int k = 0; k < 8; k++) for (uint32_t i = gaps[k], j; i < n; i++) {
+			memcpy(moving, want + i * sz, sz);
+			for (j = i; j >= gaps[k] && want[(j - gaps[k]) * sz] > moving[0]; j -= gaps[k]) memcpy(want + j * sz, want + (j - gaps[k]) * sz, sz);
+			memcpy(want + j * sz, moving, sz);
+		}
+		gcall(sort, 4, page, n, sz, order);
+		if (memcmp(want, b, n * sz)) BAD("qsort of %u elements of %u bytes came out in another order", n, sz);
+	}
+	low_free(order);
 	low_free(page);
 	return 1;
 }

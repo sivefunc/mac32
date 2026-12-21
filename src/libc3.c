@@ -526,7 +526,14 @@ static void t_upp(uint32_t *args, struct hres *r) { RET(A(0)); }
 
 // ---- more libc ---------------------------------------------------------------
 static void *w_memcpy_chk(void *d, const void *s, uint32_t n, uint32_t dl) { if (n > dl) die("__memcpy_chk overflow"); return memcpy(d, s, n); }
-static uint32_t w_mbstowcs(wchar_t *d, const char *s, uint32_t n) { return (uint32_t)mbstowcs(d, s, n); }
+// ASCII needs no conversion, and the library takes microseconds over it.
+static uint32_t w_mbstowcs(wchar_t *d, const char *s, uint32_t n)
+{
+	size_t len = strlen(s);
+	for (size_t i = 0; i < len; i++) if (s[i] & 0x80) return (uint32_t)mbstowcs(d, s, n);
+	if (d) for (size_t i = 0; i <= len && i < n; i++) d[i] = s[i];
+	return (uint32_t)(!d || len < n ? len : n);
+}
 static uint32_t w_wcstombs(char *d, const wchar_t *s, uint32_t n) { return (uint32_t)wcstombs(d, s, n); }
 static double w_wcstod(const wchar_t *s, uint32_t endp)
 {

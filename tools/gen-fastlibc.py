@@ -18,13 +18,16 @@ for _ in range(ncmds):
             so = off+56+i*68
             name = b[so:so+16].rstrip(b'\0'); addr, sz, foff, _, reloff, nreloc = struct.unpack_from('<6I', b, so+32)
             if name == b'__text':
-                assert nreloc == 0, 'fast libc code must be relocation free'
-                text = (addr, sz, foff)
+                text = (addr, sz, foff, i+1)
+                relocs = [struct.unpack_from('<2I', b, reloff+8*j) for j in range(nreloc)]
     elif cmd == 2:
         symoff, nsyms, stroff, _ = struct.unpack_from('<4I', b, off+8)
     off += size
-addr, sz, foff = text
+addr, sz, foff, textno = text
 code = b[foff:foff+sz]
+# Calls from one function to another are already resolved; anything else would tie the code to an address.
+for at, info in relocs:
+    assert at < 1 << 31 and info >> 24 == 0b0101 and info & 0xffffff == textno, 'fast libc code may only call itself'
 syms = []
 for i in range(nsyms):
     strx, typ, sect, desc, val = struct.unpack_from('<IBBhI', b, symoff+i*12)
