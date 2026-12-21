@@ -379,6 +379,176 @@ static void rotation_relative(g32 at, g32 target)
 	rotation_word(at, target - (at + 4));
 }
 
+static const char matrix_setup_symbol[] = "__ZN24CGameStudioModelRenderer16StudioSetupBonesEv";
+#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
+static g32 child_quaternion_leaf, child_concat_leaf;
+#endif
+
+static void matrix_translation(g32 position, g32 matrix)
+{
+	__asm__ volatile(
+		"flds 0(%0)\n\tfstps 12(%1)\n\t"
+		"flds 4(%0)\n\tfstps 28(%1)\n\t"
+		"flds 8(%0)\n\tfstps 44(%1)"
+		: : "r"(G2H(position)), "r"(G2H(matrix)) : "st", "memory");
+}
+
+static void child_matrices(uint32_t *args, struct hres *r)
+{
+	g32 quaternion = args[0], position = args[1], parent_slot = args[2], matrix = args[3];
+	g32 bones, lights;
+	memcpy(&bones, G2H(args[4] + 0x40a4), sizeof bones);
+	memcpy(&lights, G2H(args[4] + 0x40a8), sizeof lights);
+	unsigned first = args[5], count = args[6];
+	unsigned index = first;
+	for (; index < count; ++index) {
+		int parent;
+		memcpy(&parent, G2H(parent_slot), sizeof parent);
+		if (parent < 0 || (unsigned)parent >= index) break;
+		uint32_t q_args[] = {quaternion, matrix};
+		uint32_t bone_args[] = {bones + 48 * parent, matrix, bones + 48 * index};
+		uint32_t light_args[] = {lights + 48 * parent, matrix, lights + 48 * index};
+		quaternion_matrix(q_args);
+		matrix_translation(position, matrix);
+		concat_transforms(bone_args);
+		concat_transforms(light_args);
+#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
+		{
+			static _Thread_local unsigned verified, mismatches;
+			uint8_t result[3][48];
+			memcpy(result[0], G2H(matrix), 48);
+			memcpy(result[1], G2H(bone_args[2]), 48);
+			memcpy(result[2], G2H(light_args[2]), 48);
+			gcallv(child_quaternion_leaf, 2, q_args, NULL);
+			matrix_translation(position, matrix);
+			gcallv(child_concat_leaf, 3, bone_args, NULL);
+			gcallv(child_concat_leaf, 3, light_args, NULL);
+			if (memcmp(result[0], G2H(matrix), 48) ||
+			    memcmp(result[1], G2H(bone_args[2]), 48) ||
+			    memcmp(result[2], G2H(light_args[2]), 48)) {
+				if (mismatches++ < 10)
+					fprintf(stderr, "[client-child-matrix] mismatch at child %u\n", index);
+			}
+			if (++verified == 1 || !(verified % 32768))
+				fprintf(stderr, "[client-child-matrix] verified=%u mismatches=%u\n", verified, mismatches);
+		}
+#endif
+		quaternion += 16;
+		position += 12;
+		parent_slot += sizeof(struct bone);
+	}
+	r->rax = index - first;
+}
+
+extern const uint8_t child_matrix_start[], child_matrix_end[], child_matrix_call[],
+                     child_matrix_tail[], child_matrix_resume[];
+__asm__(
+	".text\n.code32\n"
+	"_child_matrix_start:\n"
+	"cmpl $0, (%edi)\n"
+	"jl 2f\n"
+	"movl 8(%ebp), %eax\n"
+	"movl 0x40(%eax), %eax\n"
+	"movl 0x8c(%eax), %eax\n"
+	"cmpl $128, %eax\n"
+	"ja 2f\n"
+	"subl $32, %esp\n"
+	"movl %eax, 24(%esp)\n"
+	"movl %ecx, (%esp)\n"
+	"movl %edx, 20(%esp)\n"
+	"fnstcw 28(%esp)\n"
+	"andw $0x3f, 28(%esp)\n"
+	"cmpw $0x3f, 28(%esp)\n"
+	"jne 1f\n"
+	"leal -8(%esi), %eax\n"
+	"movl %eax, 4(%esp)\n"
+	"movl %edi, 8(%esp)\n"
+	"movl %ebx, 12(%esp)\n"
+	"movl 8(%ebp), %eax\n"
+	"movl %eax, 16(%esp)\n"
+	".byte 0xe8\n"
+	"_child_matrix_call: .long 0\n"
+	"testl %eax, %eax\n"
+	"jz 1f\n"
+
+	// Enter the guest tail with the last completed child's state.
+	"decl %eax\n"
+	"imull $112, %eax, %edx\n"
+	"addl %edx, %edi\n"
+	"imull $12, %eax, %edx\n"
+	"addl %edx, %esi\n"
+	"movl %esi, -0x70(%ebp)\n"
+	"movl %eax, %ecx\n"
+	"shll $4, %ecx\n"
+	"addl (%esp), %ecx\n"
+	"movl %ecx, -0x68(%ebp)\n"
+	"addl 20(%esp), %eax\n"
+	"movl %eax, -0x74(%ebp)\n"
+	"imull $48, %eax, %ebx\n"
+	"movl 16(%esp), %esi\n"
+	"movl 0x40a8(%esi), %eax\n"
+	"imull $48, (%edi), %ecx\n"
+	"addl %eax, %ecx\n"
+	"movl %ecx, 32(%esp)\n"
+	"movl 12(%esp), %ecx\n"
+	"movl %ecx, 36(%esp)\n"
+	"addl %ebx, %eax\n"
+	"movl %eax, 40(%esp)\n"
+	"addl $32, %esp\n"
+	".byte 0xe9\n"
+	"_child_matrix_tail: .long 0\n"
+
+	"1: movl (%esp), %ecx\n"
+	"movl 20(%esp), %edx\n"
+	"addl $32, %esp\n"
+	"2: movl %edx, -0x74(%ebp)\n"
+	"movl %ecx, -0x68(%ebp)\n"
+	".byte 0xe9\n"
+	"_child_matrix_resume: .long 0\n"
+	"_child_matrix_end:\n.code64\n");
+
+static int install_child_matrices(struct image *img)
+{
+	static struct hfn entry = R("mac32_client_child_matrices", child_matrices);
+	static const uint8_t begin[] = {0x89,0x55,0x8c,0x89,0x4d,0x98,0x89,0x5c,0x24,0x04};
+	static const uint8_t root[] = {0x83,0xf8,0xff,0x74,0x56};
+	static const uint8_t tail[] = {0x8b,0x55,0x8c,0x42,0x8b,0x46,0x40,0x8b,0x4d,0x98};
+	g32 setup = macho_local_sym(img, matrix_setup_symbol);
+	g32 quaternion_leaf = macho_local_sym(img, "__Z16QuaternionMatrixPfPA4_f");
+	g32 concat_leaf = macho_local_sym(img, "__Z16ConcatTransformsPA4_fS0_S0_");
+	g32 site = setup + 0xb70;
+	if (!setup || !quaternion_leaf || !concat_leaf ||
+	    memcmp(G2H(site), begin, sizeof begin) ||
+	    memcmp(G2H(setup + 0xb95), root, sizeof root) ||
+	    memcmp(G2H(setup + 0xcaa), tail, sizeof tail))
+		return 0;
+	static const unsigned offset[] = {0xb7d, 0xbbd, 0xbdd};
+	g32 targets[] = {quaternion_leaf, concat_leaf, concat_leaf};
+	for (unsigned i = 0; i < 3; ++i) {
+		const uint8_t *call = G2H(setup + offset[i]);
+		uint32_t rel;
+		memcpy(&rel, call + 1, sizeof rel);
+		if (call[0] != 0xe8 || setup + offset[i] + 5 + rel != targets[i]) return 0;
+	}
+	g32 stub = hfn_stub(&entry);
+	if (!stub) return 0;
+#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
+	child_quaternion_leaf = quaternion_leaf;
+	child_concat_leaf = concat_leaf;
+#endif
+	size_t size = (uintptr_t)child_matrix_end - (uintptr_t)child_matrix_start;
+	g32 code = low_pages((uint32_t)size, PROT_READ | PROT_WRITE | PROT_EXEC);
+	memcpy(G2H(code), child_matrix_start, size);
+	rotation_relative(code + ((uintptr_t)child_matrix_call - (uintptr_t)child_matrix_start), stub);
+	rotation_relative(code + ((uintptr_t)child_matrix_tail - (uintptr_t)child_matrix_start), setup + 0xcaa);
+	rotation_relative(code + ((uintptr_t)child_matrix_resume - (uintptr_t)child_matrix_start), site + 6);
+	uint8_t jump[] = {0xe9,0,0,0,0,0x90};
+	uint32_t rel = code - (site + 5);
+	memcpy(jump + 1, &rel, sizeof rel);
+	memcpy(G2H(site), jump, sizeof jump);
+	return 1;
+}
+
 static int install_rotations(struct image *img)
 {
 	static struct hfn entry = R("mac32_client_rotation_bones", rotation_bones);
@@ -495,6 +665,7 @@ static int apply(struct image *img)
 	if (!verify) {
 		if (install_rotations(img)) fprintf(stderr, "[client-rotations] enabled\n");
 		else fprintf(stderr, "[client-rotations] loop guard failed\n");
+		if (install_child_matrices(img)) fprintf(stderr, "[client-child-matrix] enabled\n");
 	}
 #endif
 	return 1;
