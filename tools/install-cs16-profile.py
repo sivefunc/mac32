@@ -4,7 +4,6 @@ from datetime import datetime
 from pathlib import Path
 import shutil
 import sys
-import re
 
 source = Path(__file__).resolve().parents[1] / 'configs/cs16'
 game = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / 'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike'
@@ -22,8 +21,15 @@ for src in source.rglob('*'):
         shutil.copy2(target, saved)
     target.parent.mkdir(parents=True, exist_ok=True)
     if src.name in ('listenserver.cfg', 'server.cfg') and target.exists():
-        text = re.sub(r'^\s*mp_(?:startmoney|freezetime)\s+.*\n?', '', target.read_text(), flags=re.M)
-        target.write_text(text.rstrip() + '\n\n' + src.read_text())
+        # Replace the lines this profile sets; keep the rest of the user's file.
+        ours = src.read_text()
+        names = {line.split()[0] for line in ours.splitlines() if line.strip()}
+        names.discard('//')
+        comments = {line.strip() for line in ours.splitlines() if line.startswith('//')}
+        comments.add('// Local server defaults')
+        kept = [line for line in target.read_text().splitlines()
+                if line.strip() not in comments and (line.split() or [''])[0] not in names]
+        target.write_text('\n'.join(kept).rstrip() + '\n\n' + ours)
     else:
         shutil.copy2(src, target)
 print(f'Installed profile in {game}; previous files saved in {backup}')

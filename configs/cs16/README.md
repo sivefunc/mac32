@@ -22,6 +22,38 @@ The GoldSrc video patch exposes classic render sizes in desktop fullscreen,
 so 4:3 rendering does not require the monitor to expose a native 4:3 mode.
 Do not use -stretchaspect if you want pillarboxing.
 
+## Local server: warmup, war and lo3
+
+Type these in the console (`-`, `` ` `` or `~`):
+
+| Command | Effect |
+| --- | --- |
+| `start_warmup` | from the main menu: de_dust2 in warmup mode |
+| `start_war` | from the main menu: de_dust2 with match rules |
+| `warmup` | switch the running server to warmup |
+| `war` | switch the running server to match rules |
+| `lo3` | match rules, then three restarts and live |
+
+For another map use `exec war.cfg` (or `warmup.cfg`) and then
+`map de_inferno`. The mode stays on after a map change: listenserver.cfg runs
+at every map start and ends with `server_mode`, an alias that the last mode
+file set. To start straight from the launcher, add
+`+maxplayers 16 +exec war.cfg +map de_dust2`.
+
+`war.cfg` follows the ESL 5on5 settings for CS 1.6 (2009): $800, 10 s freeze
+time, 1:45 rounds, 35 s bomb timer, 15 s buy time, friendly fire on, dead
+players see only their own team. MR15 is counted by the players: swap sides after
+15 rounds and run `lo3` again. Voice and spectators stay allowed, unlike ESL.
+
+`lo3.cfg` holds the frame rate at 100 while it runs, since `wait` lasts one
+frame, and then sets `fps_max` back to 1000. Change that line if you use a
+different cap. The game has no working bots without extra files.
+
+listenserver.cfg raises the network limits to 102 updates and 100000 bytes per
+second; the game's own defaults are 30 updates.
+
+Do not put a semicolon in a comment: the game runs what follows it.
+
 For frame-delivery measurements, launch with MAC32_FRAMESTATS=1. The log
 reports five-second FPS and frame-time percentiles. Ignore loading intervals.
 
