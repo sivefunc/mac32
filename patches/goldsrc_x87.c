@@ -228,7 +228,7 @@ static int translate(struct image *img, const struct function *f, g32 fn, struct
 static int apply(struct image *img, const struct function *list, size_t count)
 {
 	const char *enabled = getenv("MAC32_X87SSE"), *only = getenv("MAC32_X87SSE_ONLY");
-	if (!enabled || strcmp(enabled, "1")) return 0;
+	if (!enabled || strcmp(enabled, "1")) return PATCH_OFF;
 	unsigned hooked = 0, helpers = 0, refused = 0, x87 = 0, bytes = 0;
 	for (size_t i = 0; i < count; i++) {
 		const struct function *f = &list[i];
