@@ -57,6 +57,20 @@ test-avatar:
 	arch -x86_64 /private/tmp/mac32-test-goldsrc-avatar "$(CLIENT_DYLIB)"
 .PHONY: test-avatar
 
+# Differential test of the x87 -> SSE2 translator (src/x87sse.c) against the
+# original i386 code, on synthetic functions and on hw.dylib and client.dylib.
+# First proves on damaged code that it notices mistakes. Until src/x87sse.c
+# exists it compares the original with itself. X87SSE_ARGS: see the source.
+HALF_LIFE = $(HOME)/Library/Application Support/Steam/steamapps/common/Half-Life
+X87SSE_TEST = /private/tmp/mac32-test-x87sse
+test-x87sse:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wl,-pagezero_size,0x1000 \
+	  tools/test-x87sse.c $(wildcard src/x87sse.c) src/tramp.s -o $(X87SSE_TEST)
+	codesign --force --sign - $(X87SSE_TEST)
+	arch -x86_64 $(X87SSE_TEST) --faults "$(HALF_LIFE)"
+	arch -x86_64 $(X87SSE_TEST) $(X87SSE_ARGS) "$(HALF_LIFE)"
+.PHONY: test-x87sse
+
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
 APP = Mac32.app
