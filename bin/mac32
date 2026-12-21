@@ -134,6 +134,8 @@ cmd_run() {
 			# Native studio vertex submission + lighting for the viewmodel and
 			# player models; MAC32_STUDIO_MESH=0 falls back to the engine loop.
 			export MAC32_STUDIO_MESH=${MAC32_STUDIO_MESH:-1}
+			# Hand each part to GL as one buffered draw; 0 falls back to glBegin.
+			export MAC32_STUDIO_MESH_ARRAYS=${MAC32_STUDIO_MESH_ARRAYS:-1}
 			# Native 3x4 studio vertex transform; MAC32_STUDIO_TRANSFORM=0 falls back to x87.
 			export MAC32_STUDIO_TRANSFORM=${MAC32_STUDIO_TRANSFORM:-1}
 			export MAC32_STUDIO_NORMALS=${MAC32_STUDIO_NORMALS:-1}

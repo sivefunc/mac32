@@ -68,6 +68,7 @@ void gl_batch_before(const char *name);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
 int gl_state_cache_query(const char *name, const uint32_t *args, uint32_t *out);
+uint32_t gl_batch_draw_state(void);
 int gl_batch_test(struct image *img);
 uint8_t gl_batch_class(const char *name);
 g32 gl_batch_vgui_text_stub(void);

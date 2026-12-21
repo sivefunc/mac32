@@ -320,6 +320,25 @@ _Static_assert(sizeof(struct vgui_text_record) == VGUI_TEXT_SLOTS * sizeof(struc
 static struct { CGLContextObj ctx; GLint array_buffer; int can_merge; } text_arrays;
 static void text_arrays_reset(void) { text_arrays.ctx = NULL; }
 
+static int batch_on(void);
+
+// Goes up with every call that may change what native array drawing depends on:
+// the program, the vertex array object, the array buffer, an open display list,
+// the render mode, GL_COLOR_MATERIAL and GL_VERTEX_PROGRAM_ARB.
+static uint32_t draw_epoch = 1;
+static void draw_state_changed(void) { if (!++draw_epoch) draw_epoch = 1; }
+static void draw_state_enable(GLenum cap)
+{
+	if (cap == GL_COLOR_MATERIAL || cap == GL_VERTEX_PROGRAM_ARB) draw_state_changed();
+}
+static void unknown_gl_call(void) { text_arrays_reset(); draw_state_changed(); }
+
+// Answers asked of GL stay true while this returns the same number. 0: ask again.
+uint32_t gl_batch_draw_state(void)
+{
+	return batch_on() && pthread_main_np() && !compiling_list && !atomic_load(&filt_foreign) ? draw_epoch : 0;
+}
+
 static int vgui_text_arrays(void)
 {
 	static const GLenum other_arrays[] = {
@@ -433,7 +452,7 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
-	if(atomic_exchange(&filt_foreign,0)) { filt_reset(); text_arrays_reset(); }
+	if(atomic_exchange(&filt_foreign,0)) { filt_reset(); unknown_gl_call(); }
 	cache_use(context);
 	int stats=bstats_on();
 	double t0=0;
@@ -482,8 +501,8 @@ static void flush(void)
 		case OP_BEGIN: glBegin(p->a[0]); filt_issued_at_begin=filt_issued; break;
 		// GL ignores state changes between glBegin and glEnd, so what they left in the filter is wrong.
 		case OP_END: glEnd(); if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
-		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
-		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_BIND_TEXTURE: {
@@ -633,7 +652,7 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 		return;
 	}
 	if(h->gl && !(h->gl_class&GL_KEEPS_FILTER)) filt_reset();
-	if(h->gl && !(h->gl_class&GL_KEEPS_ARRAYS)) text_arrays_reset();
+	if(h->gl && !(h->gl_class&GL_KEEPS_ARRAYS)) unknown_gl_call();
 	const char *name=h->name;
 	if(h->gl && h->gl_class&GL_TRACKED) {
 		cache_use(CGLGetCurrentContext());
@@ -654,6 +673,7 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 			}
 		} else if(!strcmp(name,"_glEnable") || !strcmp(name,"_glDisable")) {
 			if(args[0]==GL_FOG && executes) note_fog_enable(!strcmp(name,"_glEnable"));
+			draw_state_enable(args[0]);
 		} else if(!strcmp(name,"_glMatrixMode")) {
 			if(executes) matrix_mode=args[0];
 		} else if(!strcmp(name,"_glLoadIdentity")) {
@@ -689,6 +709,7 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 		} else if(matrix_mutator(name)) {
 			if(executes) mat_invalidate_active();
 		} else if(!strcmp(name,"_glPopAttrib") || !strcmp(name,"_glCallList") || !strcmp(name,"_glCallLists")) {
+			draw_state_changed();
 			if(executes) {
 				// Either can restore another matrix mode; only a list can change the matrices.
 				invalidate_fog();
@@ -1161,7 +1182,7 @@ int gl_batch_test(struct image *img)
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
 	if(rec){atomic_store(&rec->active,0);rec->stack_lo=rec->stack_hi=0;have_owner=0;context=NULL;}
-	context=NULL;cache_context=NULL;fog_valid=0;mat_reset();text_arrays_reset();
+	context=NULL;cache_context=NULL;fog_valid=0;mat_reset();unknown_gl_call();
 	fprintf(stderr,"GL guest command ordering, vector snapshots and overflow: %s\n",ok?"ok":"WRONG");
 	return ok;
 }
