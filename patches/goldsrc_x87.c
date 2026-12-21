@@ -16,8 +16,8 @@
 // it and storing it gives the same bits either way, so a few busy ones outside
 // drawing are listed too, marked EXACT. The test demands that not one bit differs.
 //
-// Smoke puffs are the one thing here that traces: each asks every frame whether
-// it hit a wall. particleman.dylib, which moves and draws them and nothing else,
+// Two things here trace. A lamp's glow asks every frame whether it is in sight;
+// GlowBlend calls the translated copy. Smoke puffs ask whether they hit a wall. particleman.dylib, which moves and draws them and nothing else,
 // has its own copy of the engine's function table, so only the entries in that
 // copy lead to the translated trace. Everyone else's lead to the original.
 //
@@ -85,7 +85,9 @@ static const struct function engine[] = {
 	{ "_tri_GL_Brightness", 0xfed50, 0x60, 0 },
 	{ "_tri_GL_Color4f", 0xfead0, 0x160, 0 },
 	{ "_CrossProduct", 0x25570, 0x40, PRIVATE },
+	{ "_R_ConcatRotations", 0x258b0, 0xf0, PRIVATE },
 	{ "_RotatePointAroundVector", 0xc5320, 0x320, PRIVATE },
+	{ "_R_SetFrustum", 0xc75d0, 0x320, 0 },
 	{ "_InvertMatrix", 0x24560, 0x670, PRIVATE },
 	{ "_ScreenTransform", 0xe2ee0, 0x90, 0 },
 	{ "_R_LightStrength", 0x392b0, 0x1a0, 0 },
@@ -112,6 +114,8 @@ static const struct function engine[] = {
 	{ "__PM_PlayerTrace", 0x2ad10, 0xa80, PRIVATE },
 	{ "_PM_PlayerTrace", 0x2ac60, 0x70, PRIVATE },
 	{ "_EV_PlayerTrace", 0xffd00, 0x50, PRIVATE },
+	{ "_GlowBlend", 0xff130, 0x1a0, 0 },
+	{ "_NET_GetFrameData", 0x72eb0, 0x2a0, 0 },	// the net graph's numbers
 	{ "_Draw_Frame", 0xa9040, 0x370, 0 },
 	{ "__Z19ScissorRect_TCoordsiiiiffffP6RECT_sP10TCoordRect", 0xbedd0, 0x380, 0 },
 	{ "__ZN13EngineSurface13drawPrintCharEiiiiffff", 0xbf7b0, 0x190, 0 },

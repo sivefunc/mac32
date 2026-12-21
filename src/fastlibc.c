@@ -237,6 +237,37 @@ int fastlibc_test(void)
 		gcall(sort, 4, page, n, sz, order);
 		if (memcmp(want, b, n * sz)) BAD("qsort of %u elements of %u bytes came out in another order", n, sz);
 	}
+	// Search trees of up to 90 keys: glyph keys are a font and a character, widths have the character alone.
+	for (int run = 0; run < 4000; run++) {
+		int glyph = run & 1;
+		g32 find = fastlibc_code_for(glyph ? "_find_glyph" : "_find_char_width", NULL), tree = page + 4096 - 32, key = tree - 8;
+		uint32_t stride = glyph ? 40 : 16, n = RND(90), nkeys = 0;
+		uint8_t *nodes = G2H(page);
+		uint32_t *t = G2H(tree), *k = G2H(key);
+		t[0] = 0, t[1] = page, *(uint16_t *)&t[4] = 0xffff;
+		struct { uint32_t font; int ch; } keys[90], q;
+		for (uint32_t i = 0; i <= n + 20; i++) {
+			q.font = RND(3), q.ch = (int)RND(60) - 20;
+			q.font += RND(2) ? 0xfffffffeu : 1;
+			if (!glyph) q.font = (uint32_t)q.ch;
+			k[0] = q.font, k[1] = (uint32_t)q.ch;
+			uint32_t want = 0;
+			while (want < nkeys && (keys[want].font != q.font || keys[want].ch != q.ch)) want++;
+			uint32_t got = (uint32_t)gcall(find, 2, tree, key);
+			if (got != (want < nkeys ? want : 0xffff)) BAD("tree search found %u of %u, not %u", got, nkeys, want);
+			if (want < nkeys || nkeys == n) continue;
+			uint16_t *link = (uint16_t *)&t[4];		// insert it as a leaf
+			while (*link != 0xffff) {
+				uint16_t *l = (uint16_t *)(nodes + stride * *link);
+				int less = !glyph ? q.ch < keys[*link].ch : q.font != keys[*link].font ? q.font < keys[*link].font : q.ch < keys[*link].ch;
+				link = l + !less;
+			}
+			*link = (uint16_t)nkeys;
+			uint8_t *node = nodes + stride * nkeys;
+			memset(node, 0xff, 4), memcpy(node + 8, k, glyph ? 8 : 4);
+			keys[nkeys++] = q;
+		}
+	}
 	low_free(order);
 	low_free(page);
 	return 1;

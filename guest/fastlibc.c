@@ -207,3 +207,32 @@ void mac32_fast_qsort(void *base, size n, size sz, compare *cmp)
 #define STEP(gap) if (n > gap) { if (moving) sort_step(base, n, sz, cmp, moving, gap); else sort_step4(base, n, cmp, gap); }
 	STEP(701) STEP(301) STEP(132) STEP(57) STEP(23) STEP(10) STEP(4) STEP(1)
 }
+
+// CUtlRBTree::Find for the engine's two font caches, with their LessFunc built in:
+// the originals call it through a pointer up to twice a level, 600 times a frame.
+struct tree { void *less; const unsigned char *nodes; int allocated, used; unsigned short root; };
+struct links { unsigned short left, right, parent, tag; };
+
+unsigned mac32_fast_find_char_width(const struct tree *t, const int *key)	// COSXFont::abc_cache_t
+{
+	unsigned i = t->root;
+	while (i != 0xffff) {
+		const struct { struct links l; int ch, abc; } *n = (const void *)(t->nodes + 16 * i);
+		if (*key < n->ch) i = n->l.left;
+		else if (n->ch < *key) i = n->l.right;
+		else break;
+	}
+	return i;
+}
+
+unsigned mac32_fast_find_glyph(const struct tree *t, const unsigned *key)	// CFontTextureCache::cacheentry_t: font, then character
+{
+	unsigned i = t->root;
+	while (i != 0xffff) {
+		const struct { struct links l; unsigned font; int ch; } *n = (const void *)(t->nodes + 40 * i);
+		if (key[0] != n->font) i = key[0] < n->font ? n->l.left : n->l.right;
+		else if ((int)key[1] != n->ch) i = (int)key[1] < n->ch ? n->l.left : n->l.right;
+		else break;
+	}
+	return i;
+}

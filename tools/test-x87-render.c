@@ -103,11 +103,13 @@ static void set_control_word(uint16_t cw) { __asm__ volatile("fldcw %0" : : "m"(
 
 // What the functions import. Results are rounded to double, as the loader's
 // thunks do, so both sides get the same.
-extern const uint8_t i_sin[], i_cos[], i_acos[], i_fmod[], i_sqrt[], i_atan2[], i_memcpy[], i_memset[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_time[], i_zero[], i_entity[], i_strncpy[], i_trace[], i_matrix[], i_end[];
+extern const uint8_t i_sin[], i_cos[], i_tan[], i_atan[], i_acos[], i_fmod[], i_sqrt[], i_atan2[], i_memcpy[], i_memset[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_time[], i_zero[], i_entity[], i_strncpy[], i_trace[], i_matrix[], i_end[];
 __asm__(
 	".text\n.code32\n"
 	"_i_sin: fldl 4(%esp); fsin; jmp 1f\n"
 	"_i_cos: fldl 4(%esp); fcos; jmp 1f\n"
+	"_i_tan: fldl 4(%esp); fptan; fstp %st(0); jmp 1f\n"
+	"_i_atan: fldl 4(%esp); fld1; fpatan; jmp 1f\n"
 	"_i_acos: fldl 4(%esp); fld %st(0); fmul %st(0); fld1; fsubp; fsqrt; fxch; fpatan\n"
 	"1: fstpl 4(%esp); fldl 4(%esp); ret\n"
 	"_i_fmod: fldl 12(%esp); fldl 4(%esp)\n"
@@ -141,7 +143,7 @@ __asm__(
 static g32 import(const char *name)
 {
 	static const struct { const char *name; const uint8_t *code; } known[] = {
-		{ "_sin", i_sin }, { "_cos", i_cos }, { "_acos", i_acos }, { "_fmod", i_fmod }, { "_sqrt", i_sqrt }, { "_atan2", i_atan2 }, { "_memcpy", i_memcpy }, { "_memset", i_memset },
+		{ "_sin", i_sin }, { "_cos", i_cos }, { "_tan", i_tan }, { "_atan", i_atan }, { "_acos", i_acos }, { "_fmod", i_fmod }, { "_sqrt", i_sqrt }, { "_atan2", i_atan2 }, { "_memcpy", i_memcpy }, { "_memset", i_memset },
 		{ "_CGRectIntersection", i_rect }, { "_CGRectIsNull", i_rect_null },
 		{ "___snprintf_chk", i_zero }, { "_strncpy", i_strncpy },
 	};
@@ -1192,6 +1194,58 @@ static void gait(void)
 	ints(ENT + 0x31c, 1);
 }
 
+static void t_R_SetFrustum(void)
+{
+	static g32 width, height, fov, wide, planes;
+	if (!width) width = sym(&hw, "_glwidth"), height = sym(&hw, "_glheight"), fov = sym(&hw, "_scr_fov_value"),
+		wide = sym(&hw, "_gl_widescreen_yfov"), planes = sym(&hw, "_frustum");
+	static const int sizes[][2] = { { 640, 480 }, { 1280, 1024 }, { 1728, 1117 }, { 1920, 1080 }, { 3456, 2234 } };
+	uint32_t size = below(5);
+	*I(width) = sizes[size][0], *I(height) = sizes[size][1];
+	*F(fov) = below(2) ? 90 : uniform(1, 170);
+	F(wide)[3] = (float)below(2);
+	for (int i = 0; i < 3; i++) F(A)[i] = angle();
+	float m[12];
+	matrix(A);
+	memcpy(m, G2H(A), sizeof m);
+	for (int i = 0; i < 3; i++) F(g_vpn)[i] = m[4 * i], F(g_vright)[i] = m[4 * i + 1], F(g_vup)[i] = m[4 * i + 2];
+	coords(g_r_origin, 3, 4096);
+	args(0, NULL);
+	for (g32 i = 0; i < 4; i++) floats(planes + 20 * i, 4), ints(planes + 20 * i + 16, 1);
+}
+static void t_GlowBlend(void)
+{
+	static g32 glow, always;
+	if (!glow) glow = sym(&hw, "_r_entorigin"), always = sym(&hw, "_r_traceglow");
+	t_EV_PlayerTrace();
+	nouts = 0;
+	memcpy(G2H(g_r_origin), G2H(A), 12), memcpy(G2H(glow), G2H(A + 12), 12);
+	F(always)[3] = (float)below(2);
+	*I(ENT + 0x304) = below(3) ? 3 : 14;			// kRenderFxNoDissipation
+	*I(ENT + 0x2fc) = (int32_t)below(256);
+	*F(ENT + 0x2f0) = 0;
+	ARGS(ENT);
+	floats(ENT + 0x2f0, 1), ints(PMOVE + 0xbc, 1);
+}
+static void t_NET_GetFrameData(void)
+{
+	static g32 cls, backup, mask, tall;
+	if (!cls) cls = sym(&hw, "_cls"), backup = sym(&hw, "_CL_UPDATE_BACKUP"), mask = sym(&hw, "_CL_UPDATE_MASK"), tall = sym(&hw, "_scr_graphheight");
+	*I(backup) = 64, *I(mask) = 63;
+	*I(cls + 0x38) = 64 + (int32_t)below(100000);
+	F(tall)[3] = (float)(32 + below(200));
+	for (g32 i = 0; i < 64; i++) {
+		g32 frame = g_cl + 0x42b8 * i;
+		*D(frame + 0x2afa4) = below(8) ? (double)uniform(0, 4000) : below(2) ? -1 : -2;
+		*D(frame + 0x2afac) = below(4) ? uniform(0, 0.4f) : uniform(0, 3);
+		*I(frame + 0x2afb4) = !below(8), *I(frame + 0x2afb8) = !below(8);
+		for (g32 k = 0; k < 10; k++) H(frame + 0x2f248)[k] = (int16_t)below(3000);
+	}
+	memset(G2H(OUT), 0, 0x8000);
+	ARGS(OUT, OUT + 0x2000, OUT + 0x7000, OUT + 0x7004, OUT + 0x7008, OUT + 0x700c, OUT + 0x7010);
+	ints(OUT, 2048), ints(OUT + 0x7000, 3), floats(OUT + 0x700c, 1), ints(OUT + 0x7010, 1);
+}
+
 static const struct test {
 	const char *name;
 	void (*setup)(void);
@@ -1214,6 +1268,7 @@ static const struct test {
 	{ "__Z15QuaternionSlerpPfS_fS_", t_QuaternionSlerp, NOTHING, &cl, 0 },
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl, 0 },
 	T(tri_GL_Color4f, NOTHING), T(PM_HullPointContents, INT), T(PM_RecursiveHullCheck, INT), T(EV_PlayerTrace, NOTHING),
+	T(R_SetFrustum, NOTHING), T(GlowBlend, FLOAT), T(NET_GetFrameData, NOTHING),
 	T(PVSNode, INT), T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(tri_GL_Color4ub, NOTHING),
 #define EXACTLY(f, r, img) { "_" #f, t_##f, r, img, 1 }
 	EXACTLY(VectorCompare, INT, &hw), EXACTLY(CL_AddStateToEntlist, NOTHING, &hw), EXACTLY(CL_SetSolidPlayers, NOTHING, &hw),
