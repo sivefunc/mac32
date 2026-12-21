@@ -5,11 +5,11 @@ root = pathlib.Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as d:
     obj = pathlib.Path(d)/'f.o'
     subprocess.run(['clang','-c','-target','i386-apple-macos10.6','-O2','-fno-stack-protector','-fno-builtin','-msse2','-ffreestanding',
-                    '-fomit-frame-pointer','-Wall',str(root/'guest/fastlibc.c'),'-o',str(obj)],check=True)
+                    '-fomit-frame-pointer','-mdynamic-no-pic','-Wall',str(root/'guest/fastlibc.c'),'-o',str(obj)],check=True)
     b = obj.read_bytes()
 magic, cpu, sub, ft, ncmds, sizeofcmds, flags = struct.unpack_from('<7I', b, 0)
 assert magic == 0xfeedface
-off = 28; text = None; symoff = nsyms = stroff = 0
+off = 28; text = None; sections = []; symoff = nsyms = stroff = 0
 for _ in range(ncmds):
     cmd, size = struct.unpack_from('<2I', b, off)
     if cmd == 1:
@@ -17,6 +17,7 @@ for _ in range(ncmds):
         for i in range(nsects):
             so = off+56+i*68
             name = b[so:so+16].rstrip(b'\0'); addr, sz, foff, _, reloff, nreloc = struct.unpack_from('<6I', b, so+32)
+            if b[so+16:so+32].rstrip(b'\0') in (b'__TEXT', b'__DATA') and name != b'__eh_frame': sections.append((addr, sz, foff))
             if name == b'__text':
                 text = (addr, sz, foff, i+1)
                 relocs = [struct.unpack_from('<2I', b, reloff+8*j) for j in range(nreloc)]
@@ -24,10 +25,22 @@ for _ in range(ncmds):
         symoff, nsyms, stroff, _ = struct.unpack_from('<4I', b, off+8)
     off += size
 addr, sz, foff, textno = text
-code = b[foff:foff+sz]
-# Calls from one function to another are already resolved; anything else would tie the code to an address.
+# The code, then its constants, laid out as the object file has them.
+code = bytearray(max(a+n for a, n, _ in sections))
+for a, n, o in sections:
+    code[a:a+n] = b[o:o+n]
+code = bytes(code)
+assert addr == 0
+# Calls from one function to another are already resolved. References to a constant
+# need the address the code is loaded at added to them; nothing else is allowed.
+fixups = []
 for at, info in relocs:
-    assert at < 1 << 31 and info >> 24 == 0b0101 and info & 0xffffff == textno, 'fast libc code may only call itself'
+    assert at < 1 << 31 and info >> 24 in (0b0101, 0b0100), 'fast libc code may only use itself and constants'
+    if info >> 24 == 0b0101: assert info & 0xffffff == textno, 'call out of the file'
+    else: fixups.append(at)
+# The table address MEMO of guest/fastlibc.c, to be filled in when the code is loaded.
+memo = [i for i in range(len(code)-3) if struct.unpack_from('<I', code, i)[0] == 0x5eed0000]
+assert memo and code.count(b'\xed\x5e') == len(memo), 'an offset was folded into MEMO'
 syms = []
 for i in range(nsyms):
     strx, typ, sect, desc, val = struct.unpack_from('<IBBhI', b, symoff+i*12)
@@ -44,5 +57,7 @@ out.append('static const struct { const char *name; unsigned offset; } fastlibc_
 for o, n in syms:
     out.append('\t{ "%s", %d },' % (n[1:].replace('mac32_fast_', '_'), o))
 out.append('};')
+out.append('static const unsigned fastlibc_fixups[] = { %s };' % ', '.join(map(str, fixups)))
+out.append('static const unsigned fastlibc_memo[] = { %s };' % ', '.join(map(str, memo)))
 (root/'src/fastlibc.h').write_text('\n'.join(out)+'\n')
 print(len(code), 'bytes', [n for _, n in syms])

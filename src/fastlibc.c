@@ -107,6 +107,9 @@ g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 		if (!base) {
 			base = low_pages(sizeof fastlibc_code, PROT_READ | PROT_WRITE | PROT_EXEC);
 			memcpy(G2H(base), fastlibc_code, sizeof fastlibc_code);
+			for (unsigned k = 0; k < sizeof fastlibc_fixups / sizeof *fastlibc_fixups; k++) *(uint32_t *)G2H(base + fastlibc_fixups[k]) += base;
+			g32 memo = low_pages(8192, PROT_READ | PROT_WRITE);
+			for (unsigned k = 0; k < sizeof fastlibc_memo / sizeof *fastlibc_memo; k++) memcpy(G2H(base + fastlibc_memo[k]), &memo, 4);
 		}
 		return base + fastlibc_syms[i].offset;
 	}
@@ -244,7 +247,7 @@ int fastlibc_test(void)
 		uint32_t stride = glyph ? 40 : 16, n = RND(90), nkeys = 0;
 		uint8_t *nodes = G2H(page);
 		uint32_t *t = G2H(tree), *k = G2H(key);
-		t[0] = 0, t[1] = page, *(uint16_t *)&t[4] = 0xffff;
+		t[0] = 0, t[1] = page, t[4] = 0xffff, t[5] = 0xffff;
 		struct { uint32_t font; int ch; } keys[90], q;
 		for (uint32_t i = 0; i <= n + 20; i++) {
 			q.font = RND(3), q.ch = (int)RND(60) - 20;
@@ -266,7 +269,21 @@ int fastlibc_test(void)
 			uint8_t *node = nodes + stride * nkeys;
 			memset(node, 0xff, 4), memcpy(node + 8, k, glyph ? 8 : 4);
 			keys[nkeys++] = q;
+			((uint16_t *)&t[4])[3] = (uint16_t)nkeys;
 		}
+	}
+	// Three rows of a matrix product, against the same sums in C, also with the output on top of an input.
+	for (int run = 0; run < 20000; run++) {
+		float *m = G2H(page), want[3][4];
+		for (int k = 0; k < 36; k++) m[k] = (float)((int)RND(2000001) - 1000000) * (RND(2) ? 1e-6f : 1.37e-3f);
+		const float (*a)[4] = (void *)m, (*b)[4] = (void *)(m + 12);
+		for (int i = 0; i < 3; i++) for (int j = 0; j < 4; j++) {
+			double sum = (double)a[i][0] * b[0][j] + (double)a[i][1] * b[1][j] + (double)a[i][2] * b[2][j];
+			want[i][j] = (float)(j == 3 ? sum + a[i][3] : sum);
+		}
+		g32 out = page + 48 * RND(3);
+		gcall(fastlibc_code_for("_concat_transforms", NULL), 3, page, page + 48, out);
+		if (memcmp(want, G2H(out), sizeof want)) BAD("concat_transforms differs from the host");
 	}
 	low_free(order);
 	low_free(page);
