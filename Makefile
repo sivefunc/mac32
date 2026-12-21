@@ -107,6 +107,15 @@ test-goldsrc-weapons:
 	arch -x86_64 $(WEAPONS_TEST) "$(HALF_LIFE)" $(WEAPONS_ARGS)
 .PHONY: test-goldsrc-weapons
 
+# patches/goldsrc_copies.c against the code as shipped: not one bit may differ.
+COPIES_TEST = /private/tmp/mac32-test-goldsrc-copies
+test-goldsrc-copies:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-copies.c src/x87sse.c src/tramp.s -o $(COPIES_TEST)
+	codesign --force --sign - $(COPIES_TEST)
+	arch -x86_64 $(COPIES_TEST) "$(HALF_LIFE)" $(COPIES_ARGS)
+.PHONY: test-goldsrc-copies
+
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
 APP = Mac32.app
