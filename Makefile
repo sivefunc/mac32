@@ -27,10 +27,10 @@ $(PRESENT): src/present.c
 	  -F/System/Library/PrivateFrameworks -weak_framework SkyLight $< -o $@
 	codesign --force --sign - $@
 
-build/%.o: src/% src/mac32.h src/thunks.h | build
+build/%.o: src/% $(wildcard src/*.h) | build
 	$(CC) $(CFLAGS) -c $< -o $@
 
-build/patches/%.o: patches/% src/patches.h src/mac32.h src/thunks.h | build
+build/patches/%.o: patches/% $(wildcard src/*.h patches/*.h) | build
 	@mkdir -p build/patches
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -97,6 +97,15 @@ test-goldsrc-exact:
 	codesign --force --sign - $(EXACT_TEST)
 	arch -x86_64 $(EXACT_TEST) "$(HALF_LIFE)" $(EXACT_ARGS)
 .PHONY: test-goldsrc-exact
+
+# patches/goldsrc_weapons.c against the client's own code: not one bit may differ.
+WEAPONS_TEST = /private/tmp/mac32-test-goldsrc-weapons
+test-goldsrc-weapons:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-weapons.c src/x87sse.c src/tramp.s -o $(WEAPONS_TEST)
+	codesign --force --sign - $(WEAPONS_TEST)
+	arch -x86_64 $(WEAPONS_TEST) "$(HALF_LIFE)" $(WEAPONS_ARGS)
+.PHONY: test-goldsrc-weapons
 
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
