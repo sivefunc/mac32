@@ -8,7 +8,7 @@ never could. mac32 loads the game into a 64-bit process, runs its code under
 Rosetta 2, and passes each call it makes to the 64-bit system libraries. The
 slowest parts of the game's drawing code are replaced in memory with faster ones.
 
-![Counter-Strike 1.6 under mac32](docs/images/cs16-dust2.jpg)
+![A match on de_nuke, played back at 645 FPS](docs/images/cs16-nuke.jpg)
 
 ## Status
 
@@ -16,10 +16,11 @@ Counter-Strike 1.6 is the only game this version is developed and tested for.
 
 - Plays online and on servers you host yourself, with sound, raw mouse
   input and Steam avatars on the scoreboard.
-- On an M1 Pro it runs at about 440 FPS in live play and 410 to 690 FPS in
-  recorded matches. 99% of frames take about 6 ms or less.
-- About 3 or 4 frames in 1,000 still take longer than 10 ms in short tests, mostly
-  in the first seconds after launch and at the first shots.
+- On an M1 Pro it runs at about 540 to 600 FPS in live play and 590 to 950 FPS
+  in recorded matches. 99% of frames take about 3.5 ms or less.
+- The slowest frame in short undisturbed tests, after loading, is about 7 to 9 ms:
+  the scoreboard's first opening and the first shots. Other busy programs can
+  still cause longer ones.
 
 Other 32-bit Mac games and apps, such as Half-Life and Portal 2, may still start.
 They are not tested here and may be looked at in the future.
