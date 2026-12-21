@@ -215,4 +215,5 @@ static struct hfn gls[] = {
 };
 
 void thunks_gl_gen_init(void);
-void thunks_gl_init(void) { REGISTER(gls); thunks_gl_gen_init(); }
+void thunks_gl_upload_init(void);
+void thunks_gl_init(void) { thunks_gl_upload_init(); REGISTER(gls); thunks_gl_gen_init(); }

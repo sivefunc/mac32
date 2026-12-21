@@ -927,6 +927,57 @@ static int test_vgui_text(void)
 }
 
 // Optional offscreen test, run through the same guest stubs used by games.
+// The guest's strip updates must leave exactly the bytes it passed, including
+// updates that overwrite each other between draws and ones with unusual unpack
+// state or a buffer of the guest's own, whether or not uploads are streamed.
+static int test_uploads(void)
+{
+	enum { SIDE = 128, BYTES = SIDE * SIDE * 4 };
+	static uint8_t want[BYTES], got[BYTES];
+	g32 upload = host_lookup("_glTexSubImage2D"), store = host_lookup("_glPixelStorei"), bind = host_lookup("_glBindBuffer");
+	g32 source = gcalloc(1, BYTES + 64);
+	uint8_t *pixels = G2H(source);
+	GLuint texture, own;
+	GLint previous = 0, unbound = -1;
+	int ok = 1;
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
+	glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+	memset(want, 7, sizeof want);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, want);
+	uint32_t seed = 1;
+	for (unsigned n = 0; n < 300; n++) {
+		uint32_t top = (seed = seed * 1103515245 + 12345) >> 16 & 127, height = 1 + ((seed >> 8) % (SIDE - top));
+		for (unsigned i = 0; i < height * SIDE * 4; i++) pixels[i] = (uint8_t)((seed = seed * 1103515245 + 12345) >> 16);
+		gcall(upload, 9, GL_TEXTURE_2D, 0, 0, top, SIDE, height, GL_RGBA, GL_UNSIGNED_BYTE, source);
+		memcpy(want + top * SIDE * 4, pixels, height * SIDE * 4);
+		memset(pixels, 0, height * SIDE * 4);	// the guest may reuse its memory at once
+	}
+	// a sub-rectangle read with a row length and skips
+	for (unsigned i = 0; i < BYTES; i++) pixels[i] = (uint8_t)(i * 31 >> 3);
+	gcall(store, 2, GL_UNPACK_ROW_LENGTH, SIDE); gcall(store, 2, GL_UNPACK_SKIP_PIXELS, 5);
+	gcall(upload, 9, GL_TEXTURE_2D, 0, 10, 20, 30, 40, GL_RGBA, GL_UNSIGNED_BYTE, source);
+	gcall(store, 2, GL_UNPACK_ROW_LENGTH, 0); gcall(store, 2, GL_UNPACK_SKIP_PIXELS, 0);
+	for (unsigned y = 0; y < 40; y++) memcpy(want + ((20 + y) * SIDE + 10) * 4, pixels + (y * SIDE + 5) * 4, 30 * 4);
+	// the guest's own pixel buffer: the last argument is an offset into it
+	glGenBuffers(1, &own);
+	gcall(bind, 2, GL_PIXEL_UNPACK_BUFFER, own);
+	glBufferData(GL_PIXEL_UNPACK_BUFFER, BYTES, pixels, GL_STATIC_DRAW);
+	gcall(upload, 9, GL_TEXTURE_2D, 0, 0, 100, SIDE, 4, GL_RGBA, GL_UNSIGNED_BYTE, 256);
+	gcall(bind, 2, GL_PIXEL_UNPACK_BUFFER, 0);
+	memcpy(want + 100 * SIDE * 4, pixels + 256, 4 * SIDE * 4);
+	gcall(upload, 9, GL_TEXTURE_2D, 0, 0, 0, SIDE, 1, GL_RGBA, GL_UNSIGNED_BYTE, source);
+	memcpy(want, pixels, SIDE * 4);
+	glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unbound);
+	glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
+	for (unsigned i = 0; ok && i < BYTES; i++)
+		if (got[i] != want[i]) { fprintf(stderr, "upload byte %u: %u, want %u\n", i, got[i], want[i]); ok = 0; }
+	if (unbound || glGetError() != GL_NO_ERROR) { fprintf(stderr, "upload left buffer %d bound or an error\n", unbound); ok = 0; }
+	glDeleteBuffers(1, &own); glDeleteTextures(1, &texture);
+	glBindTexture(GL_TEXTURE_2D, (GLuint)previous);
+	gfree(source);
+	return ok;
+}
+
 int gl_batch_test(struct image *img)
 {
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
@@ -1026,6 +1077,7 @@ int gl_batch_test(struct image *img)
 	gfree(rgb);
 	if (!test_particle_triangle()) { fprintf(stderr, "packed particle replay differs\n"); ok = 0; }
 	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
+	if (!test_uploads()) { fprintf(stderr, "texture uploads differ\n"); ok = 0; }
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
