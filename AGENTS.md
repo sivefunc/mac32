@@ -19,7 +19,7 @@
 
 ## Coordination
 
-- The parent orchestrates and reviews. Prefer inexpensive agents. Use only Terra or Luna for new delegate assignments. Let the already-running Qwen task finish, then do not restart it or assign further Qwen work.
+- The parent orchestrates and reviews. Claude subagents and workflows are allowed. Prefer inexpensive models where the task permits.
 - Assign file ownership. The parent assigns shared build and game slots. Standalone compilation and offscreen tests may proceed independently when they do not touch shared artifacts or contaminate performance measurements.
 - The parent checks progress about every five minutes, helps with blockers, and narrows or reassigns repeatedly stalled work. Avoid conflicting design changes while an agreed implementation is underway.
 - Continue beyond one experiment. Honor an explicit user pause and disable scheduled supervision while paused.
