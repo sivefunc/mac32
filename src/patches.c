@@ -9,7 +9,7 @@
 // ---- the list: one entry per file in patches/ ----------------------------------
 extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_frametimes, patch_goldsrc_engine_profile, patch_goldsrc_lambert, patch_goldsrc_client_profile, patch_goldsrc_client_math, patch_goldsrc_particles;
 extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher;
-extern const struct guest_patch patch_goldsrc_world, patch_goldsrc_vgui_text, patch_goldsrc_fonts, patch_goldsrc_window, patch_goldsrc_exact, patch_goldsrc_events, patch_goldsrc_files, patch_goldsrc_weapons, patch_goldsrc_moves, patch_goldsrc_pending;
+extern const struct guest_patch patch_goldsrc_world, patch_goldsrc_vgui_text, patch_goldsrc_fonts, patch_goldsrc_window, patch_goldsrc_exact, patch_goldsrc_events, patch_goldsrc_files, patch_goldsrc_weapons, patch_goldsrc_moves, patch_goldsrc_pending, patch_goldsrc_move_math;
 extern const struct guest_patch patch_goldsrc_x87_engine, patch_goldsrc_x87_client, patch_goldsrc_x87_particles;
 static const struct guest_patch *const all[] = {
 	&patch_source2024_vguimatsurface,
@@ -35,6 +35,7 @@ static const struct guest_patch *const all[] = {
 	&patch_goldsrc_files,
 	&patch_goldsrc_weapons,
 	&patch_goldsrc_moves,
+	&patch_goldsrc_move_math,
 	// The lightmap rect candidate and the engine profiler both hook the
 	// indirect texsub call at R_DrawSequentialPoly+0x6b8; the first to install
 	// wins on the byte check, so keep them adjacent and do not enable both.

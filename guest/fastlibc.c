@@ -518,6 +518,37 @@ void mac32_fast_moves_box(struct moves_box *box, const float *a, const float *b)
 	}
 }
 
+// The client's VectorNormalize (goldsrc_move_math.c), once its x87 has the length:
+// 1 when v is now divided by it exactly as the original does, 0 to let x87 do it
+int mac32_fast_normalize(float *v)
+{
+	double x = v[0], y = v[1], z = v[2], length = __builtin_sqrt(x * x + y * y + z * z);
+	if (!(length > 0) || !(length < 1e300)) return 0;		// zero, infinite or NaN
+	float out[3];
+	for (int i = 0; i < 3; i++) {
+		double q = v[i] / length;
+		if (v[i] == 0) out[i] = v[i];
+		else if (!same_float(q, mag(q) * 0x1p-50, &out[i])) return 0;
+	}
+	v[0] = out[0], v[1] = out[1], v[2] = out[2];
+	return 1;
+}
+
+// PM_CheckVelocity has nothing to do: no coordinate is infinite or NaN and the speed is within the limit
+int mac32_fast_velocity_fine(const char *const *pmove)
+{
+	const char *p = *pmove;
+	const float *origin = (const float *)(p + 0x38), *velocity = (const float *)(p + 0x5c);
+	float limit = *(const float *)(*(const char *const *)(p + 0x4f4f0) + 0x34);
+	for (int i = 0; i < 3; i++) {
+		unsigned o, v;
+		__builtin_memcpy(&o, &origin[i], 4), __builtin_memcpy(&v, &velocity[i], 4);
+		if ((o & 0x7f800000) == 0x7f800000 || (v & 0x7f800000) == 0x7f800000) return 0;
+		if (!(velocity[i] <= limit) || !(velocity[i] >= -limit)) return 0;
+	}
+	return 1;
+}
+
 // VectorMA: out = a + scale * b. 0 if a rounding could differ from the original's, which then runs.
 int mac32_fast_vector_ma(const float *a, float scale, const float *b, float *out)
 {

@@ -9,6 +9,17 @@ static g32 no_stub;			// guest code that returns 0
 static g32 test_stub(struct hfn *h) { (void)h; return no_stub; }	// host code that always leaves it to the original
 #define hfn_stub test_stub
 #include "../patches/goldsrc_exact.c"
+#define install move_math_install
+#define branch move_math_branch
+#define axes move_math_axes
+#define per_degree move_math_per_degree
+#define at move_math_at
+#include "../patches/goldsrc_move_math.c"
+#undef install
+#undef branch
+#undef axes
+#undef per_degree
+#undef at
 #undef hfn_stub
 #include "../src/fastlibc.h"
 
@@ -195,6 +206,62 @@ static unsigned axes_differ(unsigned n, g32 fn, unsigned *left)
 	return bad;
 }
 
+// The client's AngleVectors against the host version, as axes_differ does for the engine's
+static unsigned client_axes_differ(unsigned n, g32 fn, unsigned *left)
+{
+	unsigned bad = 0;
+	*left = 0;
+	for (unsigned i = 0; i < n; i++) {
+		rng = (i + 7) * 0x9e3779b97f4a7c15u;
+		for (int k = 0; k < 3; k++) F(VECTORS)[k] = below(4) ? angle() : below(2) ? (float)below(5) * 90 - 180 : below(2) ? 0 : -0.f;
+		g32 out[3];
+		for (uint32_t k = 0; k < 3; k++) out[k] = below(5) ? VECTORS + 0x40 + 0x10 * k : 0;
+		static const int order[3] = { 1, 0, 2 };
+		double arg[6];
+		for (int k = 0; k < 3; k++) {
+			arg[2 * k] = arg[2 * k + 1] = (float)((long double)per_degree * F(VECTORS)[order[k]]);
+			D(sines + 0x80)[2 * k] = sin(arg[2 * k]), D(sines + 0x80)[2 * k + 1] = cos(arg[2 * k]);
+		}
+		*U(sines) = sines + 8;
+		memset(G2H(VECTORS + 0x40), 0, 0x30);
+		run(fn, 4, (uint32_t[]){ VECTORS, out[0], out[1], out[2] }, NULL);
+		uint8_t want[0x30];
+		memcpy(want, G2H(VECTORS + 0x40), 0x30);
+		if (memcmp(arg, G2H(sines + 8), sizeof arg)) bad++;
+		memset(G2H(VECTORS + 0x40), 0, 0x30);
+		if (!angle_vectors(VECTORS, out[0], out[1], out[2], per_degree)) ++*left;
+		else bad += memcmp(want, G2H(VECTORS + 0x40), 0x30) != 0;
+	}
+	return bad;
+}
+
+// A vector for VectorNormalize: mostly directions times a length, some odd ones
+static void unnormal(g32 v)
+{
+	static const uint32_t odd[] = { 0, 0x80000000, 1, 0x80000001, 0x7f7fffff, 0x7f800000, 0xff800000, 0x7fc00000, 0x00800000, 0x3f800000 };
+	for (int k = 0; k < 3; k++) {
+		switch (below(10)) {
+		case 0: U(v)[k] = odd[below(sizeof odd / sizeof *odd)]; break;
+		case 1: U(v)[k] = rnd(); break;
+		case 2: F(v)[k] = 0; break;
+		default: F(v)[k] = uniform(-1, 1) * ldexpf(1, (int)below(40) - 20);
+		}
+	}
+}
+// The movement state PM_CheckVelocity reads: origin, velocity and the speed limit
+enum { CLIENT_MOVE = ARENA + 0x90000, CLIENT_SETTINGS = ARENA + 0x88000 };
+static void moving(void)
+{
+	static const uint32_t odd[] = { 0x7f800000, 0xff800000, 0x7fc00000, 0x7fa00000, 0xffc00001 };
+	for (int k = 0; k < 3; k++) {
+		F(CLIENT_MOVE + 0x38)[k] = below(20) ? coord() : 0, F(CLIENT_MOVE + 0x5c)[k] = below(3) ? uniform(-300, 300) : below(2) ? uniform(-2500, 2500) : (float)(int)below(3) * 2000 - 2000;
+		if (!below(30)) U(CLIENT_MOVE + 0x38)[k] = odd[below(5)];
+		if (!below(30)) U(CLIENT_MOVE + 0x5c)[k] = odd[below(5)];
+	}
+	*F(CLIENT_SETTINGS + 0x34) = below(10) ? 2000 : below(2) ? uniform(0, 3000) : NAN;
+}
+static uint32_t pm_message(void) { return 0; }
+
 int main(int argc, char **argv)
 {
 	if (argc < 2) return 2;
@@ -297,7 +364,53 @@ int main(int argc, char **argv)
 	printf("differ: angles %u, interpolation %u (%u returned 0, %u returned 1), zero length %u (%u zeros) of %u; %u of %u left to the original\n",
 	       bad[0], bad[1], seen[0], seen[1], bad[2], zeros, n, left, asked);
 	printf("differ: hull lines %u, hull points %u of %u (%u open, %u solid)\n", bad[3], bad[4], n, kinds[1], kinds[2]);
-	int failed = traces_bad || !hits || !inside || sums_bad || axes_bad || axes_left > n / 2 || bad[3] || bad[4] || !kinds[1] || !kinds[2] || bad[0] || bad[1] || bad[2] || !seen[0] || !seen[1] || !zeros;
+	// The client's helpers: originals first, then with goldsrc_move_math.c installed
+	load(&cl, argv[1], "cstrike/cl_dlls/client.dylib");
+	g32 cl_vectors = sym(&cl, "_AngleVectors"), cl_normalize = sym(&cl, "_VectorNormalize"), cl_velocity = sym(&cl, "_PM_CheckVelocity");
+	*U(CLIENT_MOVE + 0x4f4f0) = CLIENT_SETTINGS;
+	*U(cl.base + 0x1661a8) = CLIENT_MOVE;
+	g32 messages = low_pages(4096, 0);
+	memcpy(G2H(messages), (uint8_t[]){ 0xc3 }, 1);
+	*U(CLIENT_MOVE + 0x4f564) = messages, *U(CLIENT_MOVE + 0x4f568) = messages;	// Con_DPrintf, Con_Printf
+	(void)pm_message;
+	unsigned few_moves = n / 3, normal_bad = 0, normal_left = 0, speed_bad = 0, fine = 0;
+	uint32_t *normals = malloc(16 * (size_t)few_moves), *speeds = malloc(24 * (size_t)few_moves);
+	for (int pass = 0; pass < 2; pass++) {
+		if (pass && move_math_install(&cl) != 1) { printf("goldsrc_move_math.c did not install\n"); return 1; }
+		for (unsigned i = 0; i < few_moves; i++) {
+			rng = (i + 3) * 0x9e3779b97f4a7c15u;
+			unnormal(VECTORS);
+			uint32_t length[2];
+			double l;
+			run(cl_normalize, 1, (uint32_t[]){ VECTORS }, &l);
+			float lf = (float)l;
+			memcpy(length, &l, 8);
+			uint32_t got[4] = { U(VECTORS)[0], U(VECTORS)[1], U(VECTORS)[2], length[0] ^ length[1] ^ bits(lf) };
+			if (!pass) memcpy(normals + 4 * i, got, 16);
+			else normal_bad += memcmp(normals + 4 * i, got, 16) != 0;
+			moving();
+			run(cl_velocity, 0, NULL, NULL);
+			uint32_t state[6];
+			memcpy(state, G2H(CLIENT_MOVE + 0x38), 12), memcpy(state + 3, G2H(CLIENT_MOVE + 0x5c), 12);
+			if (!pass) memcpy(speeds + 6 * i, state, 24);
+			else speed_bad += memcmp(speeds + 6 * i, state, 24) != 0;
+		}
+	}
+	g32 fast_normalize = fastlibc_code_for("_normalize", NULL), fast_velocity = fastlibc_code_for("_velocity_fine", NULL);
+	for (unsigned i = 0; i < few_moves; i++) {
+		rng = (i + 3) * 0x9e3779b97f4a7c15u;
+		unnormal(VECTORS);
+		normal_left += !run(fast_normalize, 1, (uint32_t[]){ VECTORS }, NULL);
+		moving();
+		fine += (uint32_t)run(fast_velocity, 1, (uint32_t[]){ cl.base + 0x1661a8 }, NULL) == 1;
+	}
+	for (int k = 0; k < 2; k++) memcpy(keep_imports[k], G2H(IMPORTS + (g32)(trig[k] - i_sin)), 5), branch(IMPORTS + (g32)(trig[k] - i_sin), 0xe9, no_stub + 0x20);
+	unsigned cl_axes_left, cl_axes_bad = client_axes_differ(n, cl_vectors, &cl_axes_left);
+	for (int k = 0; k < 2; k++) memcpy(G2H(IMPORTS + (g32)(trig[k] - i_sin)), keep_imports[k], 5);
+	printf("differ: client AngleVectors %u of %u (%u left to the original), VectorNormalize %u of %u (%u to x87), PM_CheckVelocity %u (%u had nothing to do)\n",
+	       cl_axes_bad, n, cl_axes_left, normal_bad, few_moves, normal_left, speed_bad, fine);
+	int failed = cl_axes_bad || cl_axes_left > n / 2 || normal_bad || normal_left > few_moves / 2 || speed_bad || !fine || fine == few_moves ||
+		     traces_bad || !hits || !inside || sums_bad || axes_bad || axes_left > n / 2 || bad[3] || bad[4] || !kinds[1] || !kinds[2] || bad[0] || bad[1] || bad[2] || !seen[0] || !seen[1] || !zeros;
 	puts(failed ? "FAILED" : "Every result is identical.");
 	return failed;
 }
