@@ -386,6 +386,7 @@ static int hull_trace(const struct hull *hull, int num, float af, float bf, cons
 			else trace->inwater = 1;
 			return 1;
 		}
+		if (num < hull->first || num > hull->last) return UNSURE;	// the original reports it
 		const struct clipnode *node = &hull->nodes[num];
 		const struct clipplane *plane = &hull->planes[node->plane];
 		int side = behind(plane, a), other = behind(plane, b);
