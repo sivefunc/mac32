@@ -16,8 +16,14 @@ Counter-Strike 1.6 is the only game this version is developed and tested for.
 
 - Plays online and on servers you host yourself, with sound, raw mouse
   input and Steam avatars on the scoreboard.
-- On an M1 Pro it runs at about 540 to 600 FPS in live play and 590 to 950 FPS
-  in recorded matches. 99% of frames take about 3.5 ms or less.
+- On an M1 Pro it runs at about 610 to 640 FPS in live play on a local server
+  and 580 to 950 FPS in recorded matches. 99% of frames take about 3.5 ms or less.
+- Online, the game moves the player again every frame for each command the
+  server has not yet confirmed, so ping costs speed. With a simulated 60 ms of
+  delay it runs at about 285 FPS (99% of frames within 5 ms); with 120 ms, about
+  200 FPS (within 8 ms). The engine can predict at most 63 waiting commands, so
+  at high ping the frame rate is held just below that limit instead of letting
+  prediction stop.
 - The slowest frame in short undisturbed tests, after loading, is about 7 to 9 ms:
   the scoreboard's first opening and the first shots. Other busy programs can
   still cause longer ones.
