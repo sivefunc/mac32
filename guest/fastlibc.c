@@ -505,6 +505,19 @@ int mac32_fast_player_trace(char *frame, int i, const struct trace_globals *g)
 	return i;
 }
 
+// Widens the box a predicted command has looked at (goldsrc_moves.c)
+struct moves_box { char *const *pmove; float low[3], high[3]; int unsafe; };
+void mac32_fast_moves_box(struct moves_box *box, const float *a, const float *b)
+{
+	if (*(const int *)(*box->pmove + 0xbc) == 2) box->unsafe = 1;	// traces that may test limbs, not boxes
+	for (int k = 0; k < 3; k++) {
+		float low = a[k] < b[k] ? a[k] : b[k], high = a[k] < b[k] ? b[k] : a[k];
+		if (!(low > -65536) || !(high < 65536) || a[k] != a[k] || b[k] != b[k]) box->unsafe = 1;
+		if (low < box->low[k]) box->low[k] = low;
+		if (high > box->high[k]) box->high[k] = high;
+	}
+}
+
 // VectorMA: out = a + scale * b. 0 if a rounding could differ from the original's, which then runs.
 int mac32_fast_vector_ma(const float *a, float scale, const float *b, float *out)
 {
