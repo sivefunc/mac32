@@ -14,6 +14,7 @@
 #include <string.h>
 #include <pthread.h>
 #include <setjmp.h>
+#include <time.h>
 
 void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct hres *r);
 g32 hobj_wrap_block(void *h, uint32_t size, g32 first_word);
@@ -459,6 +460,57 @@ static int server_browser(const struct smethod *m, void *fn, void *self, uint32_
 	return 0;
 }
 
+// Counter-Strike's scoreboard asks for the relationship, avatar and avatar size of
+// every player several times a second, shown or not. Each question goes to the Steam
+// process and takes some 150 us, so one round is a 5 ms frame. Answers are kept
+// until Steam reports a change to that player, or for a while; expired ones are
+// asked again one at a time, not all in one frame. Main thread only.
+struct answer { const struct smethod *method; void *self; uint64_t about; uint64_t rax; int width, height; double until; };
+static struct answer answers[1024];
+static double last_question;
+
+static double seconds(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
+
+static int remembered(const struct smethod *m)
+{
+	return !strcmp(m->name, "GetFriendRelationship") || !strcmp(m->name, "GetSmallFriendAvatar") || !strcmp(m->name, "GetImageSize");
+}
+
+static void ask_or_remember(const struct smethod *m, void *fn, void *self, const char *name, uint32_t *args, struct hres *r)
+{
+	int size = m->name[3] == 'I';			// about an image, not a player
+	uint64_t about = size ? args[1] : args[1] | (uint64_t)args[2] << 32;
+	double now = seconds();
+	struct answer *a = NULL;
+	unsigned at = (unsigned)((about ^ about >> 32 ^ (uintptr_t)m >> 4) * 0x9e3779b1u) >> 22;
+	for (unsigned i = 0; i < 8 && !a; i++) {
+		struct answer *b = &answers[(at + i) % 1024];
+		if (!b->method || (b->method == m && b->self == self && b->about == about)) a = b;
+	}
+	if (!a) a = &answers[at];			// full around here: replace one
+	int known = a->method == m && a->self == self && a->about == about;
+	if (known && a->until && (now < a->until || now < last_question + 0.1)) {
+		if (size) *(int *)G2H(args[2]) = a->width, *(int *)G2H(args[3]) = a->height;
+		r->rax = a->rax;
+		return;
+	}
+	call_sig(fn, m->sig, name, args, r);
+	last_question = now;
+	*a = (struct answer){ .method = m, .self = self, .about = about, .rax = r->rax };
+	if (size) {
+		if (!(r->rax & 0xff)) return;
+		a->width = *(int *)G2H(args[2]), a->height = *(int *)G2H(args[3]);
+	}
+	// no avatar, or not yet: ask again soon
+	int none = m->name[3] == 'S' && (int32_t)r->rax <= 0;
+	a->until = now + (none ? 1 : 10);
+}
+
+static void something_changed(uint64_t player)
+{
+	for (int i = 0; i < 1024; i++) if (answers[i].about == player) answers[i].until = 0;
+}
+
 static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 {
 	const struct smethod *m = h->ctx;
@@ -478,7 +530,8 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 		r->rax = wrap_iface((void *)(uintptr_t)r->rax, ver);
 		return;
 	}
-	call_sig(fn, m->sig, h->name, args, r);
+	if (pthread_main_np() && remembered(m)) ask_or_remember(m, fn, self, h->name, args, r);
+	else call_sig(fn, m->sig, h->name, args, r);
 }
 
 // ---- steamclient exports -------------------------------------------------------
@@ -506,6 +559,12 @@ static void t_Steam_BGetCallback(uint32_t *args, struct hres *r)
 			cb_buf = gmalloc(cb_cap);
 		}
 		memcpy(G2H(cb_buf), m.param, (size_t)m.size);
+		enum { PERSONA_STATE_CHANGE = 304, AVATAR_IMAGE_LOADED = 334 };		// both start with the player's id
+		if ((m.id == PERSONA_STATE_CHANGE || m.id == AVATAR_IMAGE_LOADED) && m.size >= 8) {
+			uint64_t player;
+			memcpy(&player, m.param, 8);
+			something_changed(player);
+		}
 		uint32_t *g = G2H(A(1));
 		g[0] = (uint32_t)m.user; g[1] = (uint32_t)m.id; g[2] = cb_buf; g[3] = (uint32_t)m.size;
 	}
