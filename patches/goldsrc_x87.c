@@ -40,14 +40,14 @@ struct function { const char *name; uint32_t at, size; int flags; };
 
 // Callees come before their callers, so that the calls link directly.
 static const struct function engine[] = {
-	{ "_VectorMA", 0x254a0, 0x30, PRIVATE },
+	{ "_VectorMA", 0x254a0, 0x30, PRIVATE | FROM_FILE },
 	{ "_VectorScale", 0x25650, 0x30, PRIVATE },
 	{ "_VectorNormalize", 0x255d0, 0x60, PRIVATE },
 	{ "_Length", 0x255b0, 0x20, PRIVATE },
 	{ "_VectorCompare", 0x25460, 0x40, EXACT },
 	{ "_SignbitsForPlane", 0xc75a0, 0x30, PRIVATE },
 	{ "_BoxOnPlaneSide", 0x243b0, 0x1b0, PRIVATE },
-	{ "_AngleVectors", 0x24bd0, 0x1d0, PRIVATE },
+	{ "_AngleVectors", 0x24bd0, 0x1d0, PRIVATE | FROM_FILE },
 	{ "_R_CullBox", 0xc5640, 0x60, PRIVATE },
 	{ "_SurfaceAtPoint", 0x2cd90, 0x250, PRIVATE },
 	{ "_RecursiveLightPoint", 0xdcb80, 0x390, PRIVATE | FROM_FILE },
@@ -108,10 +108,10 @@ static const struct function engine[] = {
 	{ "_CL_IsDevOverviewMode", 0x8b0f0, 0x50, EXACT },
 	{ "_hudGetClientTime", 0xb12f0, 0x30, EXACT },
 	// for particleman.dylib only, see give_particles_copies
-	{ "_PM_HullPointContents", 0x2a0f0, 0xd0, PRIVATE },
-	{ "_PM_RecursiveHullCheck", 0x2b790, 0x440, PRIVATE },
+	{ "_PM_HullPointContents", 0x2a0f0, 0xd0, PRIVATE | FROM_FILE },
+	{ "_PM_RecursiveHullCheck", 0x2b790, 0x440, PRIVATE | FROM_FILE },
 	{ "_AngleVectorsTranspose", 0x24da0, 0x160, PRIVATE },
-	{ "__PM_PlayerTrace", 0x2ad10, 0xa80, PRIVATE },
+	{ "__PM_PlayerTrace", 0x2ad10, 0xa80, PRIVATE | FROM_FILE },
 	{ "_PM_PlayerTrace", 0x2ac60, 0x70, PRIVATE },
 	{ "_EV_PlayerTrace", 0xffd00, 0x50, PRIVATE },
 	{ "_GlowBlend", 0xff130, 0x1a0, 0 },

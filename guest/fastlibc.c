@@ -312,3 +312,209 @@ int mac32_fast_interpolate(const struct update *to, const struct update *from, f
 	for (int i = 0; i < 6; i++) out[i] = r[i];
 	return 1;
 }
+
+// Hull checks for patches/goldsrc_exact.c, certain or not at all: where a rounding could
+// make extended precision come to another answer, the original goes on.
+struct clipnode { int plane; short child[2]; };
+struct clipplane { float normal[3], dist; unsigned char type, pad[3]; };
+struct hull { const struct clipnode *nodes; const struct clipplane *planes; int first, last; };
+// 0 in front (or on the plane), 1 behind, 2 unsure: extended precision could see it differently
+static inline int behind(const struct clipplane *plane, const float *p)
+{
+	double t, unsure = 0;
+	if (plane->type <= 2) t = (double)p[plane->type] - plane->dist;		// the sign of one difference is always right
+	else {
+		double x = (double)plane->normal[0] * p[0], y = (double)plane->normal[1] * p[1], z = (double)plane->normal[2] * p[2], d = plane->dist;
+		t = x + y + z - d;
+		unsure = (__builtin_fabs(x) + __builtin_fabs(y) + __builtin_fabs(z) + __builtin_fabs(d)) * 0x1p-48;
+		if (!(__builtin_fabs(t) > unsure)) return 2;
+	}
+	return t < 0 ? 1 : t >= 0 ? 0 : 2;
+}
+int mac32_fast_hull_point(const struct hull *hull, int num, const float *p)
+{
+	if (hull->first >= hull->last) return -1;
+	while (num >= 0) {
+		if (num < hull->first || num > hull->last) break;	// the original reports it
+		const struct clipnode *node = &hull->nodes[num];
+		int side = behind(&hull->planes[node->plane], p);
+		if (side == 2) break;
+		num = node->child[side];
+	}
+	return num;
+}
+
+
+// The whole of PM_RecursiveHullCheck. The trace is written only when every step was certain.
+struct trace { int allsolid, startsolid, inopen, inwater; float fraction, end[3], normal[3], dist; };
+enum { SOLID = -2, EMPTY = -1, UNSURE = 2 };
+static inline double mag(double x) { return __builtin_fabs(x); }
+static inline int point_between(const float *a, const float *b, double part, float *out)
+{
+	for (int i = 0; i < 3; i++) {
+		double from = a[i], way = (double)b[i] - from, step = part * way;
+		if (step == 0) { out[i] = (float)(from + step); continue; }
+		if (!same_float(from + step, (mag(from) + mag(b[i])) * 0x1p-50, &out[i])) return 0;
+	}
+	return 1;
+}
+static inline int fraction_between(float a, double way, double part, float *out)
+{
+	double step = part * way;
+	if (step == 0) { *out = (float)(a + step); return 1; }
+	return same_float(a + step, (mag(a) + mag(step)) * 0x1p-50, out);
+}
+static double height(const struct clipplane *plane, const float *p, double *error)	// above the plane
+{
+	double d = plane->dist;
+	if (plane->type <= 2) {
+		*error = (mag(p[plane->type]) + mag(d)) * 0x1p-52;
+		return p[plane->type] - d;
+	}
+	double x = (double)plane->normal[0] * p[0], y = (double)plane->normal[1] * p[1], z = (double)plane->normal[2] * p[2];
+	*error = (mag(x) + mag(y) + mag(z) + mag(d)) * 0x1p-50;
+	return x + y + z - d;
+}
+int mac32_fast_hull_point(const struct hull *hull, int num, const float *p);
+static int hull_trace(const struct hull *hull, int num, float af, float bf, const float *a, const float *b, struct trace *trace)
+{
+	for (;;) {
+		if (num < 0) {
+			if (num == SOLID) { trace->startsolid = 1; return 1; }
+			trace->allsolid = 0;
+			if (num == EMPTY) trace->inopen = 1;
+			else trace->inwater = 1;
+			return 1;
+		}
+		const struct clipnode *node = &hull->nodes[num];
+		const struct clipplane *plane = &hull->planes[node->plane];
+		int side = behind(plane, a), other = behind(plane, b);
+		if (side == UNSURE || other == UNSURE) return UNSURE;
+		if (side == other) { num = node->child[side]; continue; }
+
+		// the ends are on two sides: up to 1/32 before the plane first
+		double wrong_a, wrong_b, high_a = height(plane, a, &wrong_a), high_b = height(plane, b, &wrong_b);
+		double over = side ? high_a + 0.03125 : high_a - 0.03125, all = high_a - high_b, part = over / all;
+		float f, mid[3], midf;
+		double wrong = (wrong_a * 2 + mag(part) * (wrong_a + wrong_b) * 2) / mag(all) + mag(part) * 0x1p-50;
+		if (over == 0 || !(wrong < 0x1p-26)) return UNSURE;
+		if (part + wrong < 0) f = 0;
+		else if (part - wrong > 1) f = 1;
+		else {
+			if (!same_float(part, wrong, &f)) return UNSURE;
+			if (f < 0) f = 0;
+			if (f > 1) f = 1;
+		}
+		double way = (double)bf - af;		// exact, or nearly: both are fractions
+		if (!point_between(a, b, f, mid) || !fraction_between(af, way, f, &midf)) return UNSURE;
+		int go_on = hull_trace(hull, node->child[side], af, midf, a, mid, trace);
+		if (go_on != 1) return go_on;
+		int there = mac32_fast_hull_point(hull, node->child[!side], mid);
+		if (there >= 0) return UNSURE;
+		if (there != SOLID) {
+			num = node->child[!side];
+			af = midf;
+			// the rest goes from mid, which has to outlive this turn of the loop
+			return hull_trace(hull, num, af, bf, mid, b, trace);
+		}
+		if (trace->allsolid) return 0;
+		for (int i = 0; i < 3; i++) trace->normal[i] = side ? 0 - plane->normal[i] : plane->normal[i];
+		trace->dist = side ? -plane->dist : plane->dist;
+		float short_way;
+		if (way == 0) short_way = (float)way;
+		else if (!same_float(way, mag(way) * 0x1p-52, &short_way)) return UNSURE;
+		while ((there = mac32_fast_hull_point(hull, hull->first, mid)) == SOLID) {
+			if (!same_float(f + -0.05, 0x1p-52, &f)) return UNSURE;
+			if (f < 0) return UNSURE;	// the original reports it
+			if (!fraction_between(af, short_way, f, &midf) || !point_between(a, b, f, mid)) return UNSURE;
+		}
+		if (there >= 0) return UNSURE;
+		trace->fraction = midf;
+		for (int i = 0; i < 3; i++) trace->end[i] = mid[i];
+		return 0;
+	}
+}
+int mac32_fast_hull_trace(const struct hull *hull, int num, float af, float bf, const float *a, const float *b, struct trace *trace)
+{
+	if (num >= 0 && hull->first >= hull->last) return UNSURE;
+	struct trace t = *trace;
+	int go_on = hull_trace(hull, num, af, bf, a, b, &t);
+	if (go_on != UNSURE) *trace = t;
+	return go_on;
+}
+
+// The loop of _PM_PlayerTrace over the things a player can bump into, from number i on.
+// frame is the original's: its arguments, and the nearest hit so far. Returns the first
+// one that is left to the original (it turns, has a studio hull, or a rounding matters).
+struct player_trace { struct trace t; int ent; float velocity[3]; int hitgroup; };
+struct trace_globals { char *const *pmove; const float (*mins)[3], (*maxs)[3]; const struct hull *box; struct clipplane *box_planes; };
+int mac32_fast_player_trace(char *frame, int i, const struct trace_globals *g)
+{
+	const float *start = *(const float **)(frame + 0xc), *end = *(const float **)(frame + 0x10);
+	int flags = *(int *)(frame + 0x14), count = *(int *)(frame + 0x18), ignore = *(int *)(frame + 0x20);
+	struct player_trace *nearest = (struct player_trace *)(frame - 0x108);
+	const char *things = *(const char **)(frame + 0x1c);
+	if (*(int *)(frame + 0x24)) return i;			// asks a function which ones to ignore
+	int use = *(const int *)(*g->pmove + 0xbc);
+	for (; i < count; i++) {
+		if (i && flags & 8) return i;			// the world only
+		if (i == ignore) continue;
+		const char *thing = things + i * 0xe0, *model = *(const char *const *)(thing + 0x30), *studio = *(const char *const *)(thing + 0x34);
+		const float *origin = (const float *)(thing + 0x24);
+		int solid = *(const int *)(thing + 0x60);
+		if (model && !solid && *(const int *)(thing + 0x64)) continue;
+		if (flags & 4 && *(const int *)(thing + 0x68)) continue;
+		const float *turn = (const float *)(thing + 0x54);
+		if (solid == 4 && !(turn[0] == 0 && turn[1] == 0 && turn[2] == 0)) return i;
+		float a[3], b[3];
+		const struct hull *hull;
+		if (model) {
+			hull = (const struct hull *)(model + (use == 1 ? 0x148 : use == 2 ? 0xd0 : use == 3 ? 0x120 : 0xf8));
+			const float *low = (const float *)(hull + 1);		// clip_mins
+			for (int k = 0; k < 3; k++) {
+				double shift = (double)low[k] - g->mins[use][k], offset = shift + origin[k];
+				double x = start[k] - offset, y = end[k] - offset;
+				if (shift == 0) { a[k] = (float)x, b[k] = (float)y; continue; }		// rounded once
+				double wrong = (mag(low[k]) + mag(g->mins[use][k]) + mag(origin[k])) * 0x1p-50;
+				if (!same_float(x, wrong + mag(start[k]) * 0x1p-50, &a[k]) || !same_float(y, wrong + mag(end[k]) * 0x1p-50, &b[k])) return i;
+			}
+		} else {
+			if (studio) {
+				if (flags & 1) continue;
+				if (*(const int *)(studio + 0x44) == 3 && (studio[0x51] & 2 || (use == 2 && !(flags & 2)))) return i;
+			}
+			const float *low = (const float *)(thing + 0x38), *high = (const float *)(thing + 0x44);
+			for (int k = 0; k < 3; k++) {
+				g->box_planes[2 * k].dist = high[k] - g->mins[use][k];
+				g->box_planes[2 * k + 1].dist = low[k] - g->maxs[use][k];
+				a[k] = start[k] - origin[k], b[k] = end[k] - origin[k];
+			}
+			hull = g->box;
+		}
+		if (hull->first >= hull->last) return i;
+		struct player_trace t = { .t = { .allsolid = 1, .fraction = 1, .end = { end[0], end[1], end[2] } } };
+		if (hull_trace(hull, hull->first, 0, 1, a, b, &t.t) == UNSURE) return i;
+		if (t.t.allsolid) t.t.startsolid = 1;
+		if (t.t.startsolid) t.t.fraction = 0;
+		if (!(nearest->t.fraction > t.t.fraction)) continue;
+		if (t.t.fraction != 1 && !point_between(start, end, t.t.fraction, t.t.end)) return i;
+		t.ent = i;
+		*nearest = t;
+	}
+	return i;
+}
+
+// VectorMA: out = a + scale * b. 0 if a rounding could differ from the original's, which then runs.
+int mac32_fast_vector_ma(const float *a, float scale, const float *b, float *out)
+{
+	float r[3];
+	unsigned to_a = (unsigned)((const char *)out - (const char *)a), to_b = (unsigned)((const char *)out - (const char *)b);
+	if ((to_a && to_a + 11 < 23) || (to_b && to_b + 11 < 23)) return 0;	// partly the same memory
+	for (int i = 0; i < 3; i++) {
+		double x = a[i], step = (double)scale * b[i];		// exact
+		if (step == 0) { r[i] = (float)(x + step); continue; }
+		if (!same_float(x + step, (__builtin_fabs(x) + __builtin_fabs(step)) * 0x1p-51, &r[i])) return 0;
+	}
+	for (int i = 0; i < 3; i++) out[i] = r[i];
+	return 1;
+}
