@@ -81,6 +81,15 @@ test-x87-render:
 	arch -x86_64 $(X87_RENDER_TEST) "$(HALF_LIFE)" $(X87_RENDER_ARGS)
 .PHONY: test-x87-render
 
+# patches/goldsrc_exact.c against the engine's own code: not one bit may differ.
+EXACT_TEST = /private/tmp/mac32-test-goldsrc-exact
+test-goldsrc-exact:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-exact.c src/x87sse.c src/tramp.s -o $(EXACT_TEST)
+	codesign --force --sign - $(EXACT_TEST)
+	arch -x86_64 $(EXACT_TEST) "$(HALF_LIFE)" $(EXACT_ARGS)
+.PHONY: test-goldsrc-exact
+
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.
 APP = Mac32.app
