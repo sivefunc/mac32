@@ -346,6 +346,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	struct hfn *h = table[idx];
 	uint64_t before = profile_calls ? profile_now() : 0;
 	const char *outer = guestprof_enter("(dispatch)");
+	if (__builtin_expect(guestprof_on, 0)) guestprof_from(args[-1]);	// the return address
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
 	guestprof_enter("(gl flush)");
 	gl_batch_before(h->name);

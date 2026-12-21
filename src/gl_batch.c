@@ -390,6 +390,10 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 	const GLint array_buffer = text_arrays.array_buffer;
 	int unit = filt_unit();
 	uint32_t texture = unit >= 0 && filt.bound_ok[unit] ? filt.bound[unit] : 0;
+	if (!array_buffer && !compiling_list && text_arrays.can_merge < 0) text_arrays.can_merge = vgui_text_arrays();
+	// Drawing from client memory makes the driver wait for its own thread to
+	// finish all earlier work, which took up to 6 ms. glBegin does not.
+	const int immediate = !array_buffer && !compiling_list && text_arrays.can_merge;
 	if (!array_buffer) {
 		memcpy(vertices, (const uint8_t *)first + offsetof(struct vgui_text_record, vertices), sizeof vertices[0] * 4);
 		while (glyphs < VGUI_MAX_GLYPHS && next < end) {
@@ -398,9 +402,7 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 				++quad;
 			if (end - quad < VGUI_TEXT_SLOTS || quad->op != OP_VGUI_TEXT ||
 			    quad->a[0] != color || quad->a[1] != guest_vertices) break;
-			if (compiling_list) break;
-			if (text_arrays.can_merge < 0) text_arrays.can_merge = vgui_text_arrays();
-			if (!text_arrays.can_merge) break;
+			if (!immediate) break;
 			memcpy(vertices + glyphs * 4, (const uint8_t *)quad + offsetof(struct vgui_text_record, vertices),
 			       sizeof vertices[0] * 4);
 			++glyphs;
@@ -408,8 +410,17 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 		}
 	}
 	vgui_text_state(color);
-	vgui_text_pointers(array_buffer ? G2H(guest_vertices) : vertices);
-	glDrawArrays(GL_QUADS, 0, glyphs * 4);
+	if (immediate) {
+		glBegin(GL_QUADS);
+		for (unsigned i = 0; i < glyphs * 4; ++i) {
+			glTexCoord2fv(vertices[i]);
+			glVertex2fv(vertices[i] + 2);
+		}
+		glEnd();
+	} else {
+		vgui_text_pointers(array_buffer ? G2H(guest_vertices) : vertices);
+		glDrawArrays(GL_QUADS, 0, glyphs * 4);
+	}
 	if (!array_buffer) vgui_text_pointers(G2H(guest_vertices));
 	if (filt_enable(GL_BLEND, 0)) glDisable(GL_BLEND);
 	if (stats) {
@@ -602,7 +613,8 @@ uint8_t gl_batch_class(const char *name)
 	static const char *const keeps[]={"_glOrtho","_glFrustum","_glDepthRange","_glMatrixMode","_glLoadIdentity",
 		"_glPushMatrix","_glPopMatrix","_glPushAttrib","_glPopAttrib","_glGenTextures","_glDeleteTextures",
 		"_glBindTexture","_glEnable","_glDisable","_glTexEnvf","_glTexEnvi","_glTexParameterf","_glTexParameteri",
-		"_glCopyTexImage2D","_glCopyTexSubImage2D","_glPixelStoref"};
+		"_glCopyTexImage2D","_glCopyTexSubImage2D","_glPixelStoref","_glBindFramebufferEXT","_glBindFramebuffer",
+		"_glBlitFramebufferEXT","_glBlitFramebuffer"};
 	static const char *const tracked[]={"_glNewList","_glEndList","_glIsEnabled","_glGetFloatv","_glEnable","_glDisable",
 		"_glMatrixMode","_glPushMatrix","_glPopAttrib","_glCallList","_glCallLists"};
 	uint8_t c=pure_gl_call(name)?GL_KEEPS_FILTER:0;
@@ -766,7 +778,7 @@ g32 gl_batch_vgui_text_stub(void)
 {
 	if (!rec || !batch_on()) return 0;
 	g32 code = low_pages(256, PROT_READ | PROT_WRITE | PROT_EXEC);
-	uint8_t *p = G2H(code), *branches[4];
+	uint8_t *p = G2H(code), *branches[4], *loop;
 #define BYTE(x) (*p++ = (x))
 #define IMM(x) do { uint32_t v = (x); memcpy(p, &v, 4); p += 4; } while (0)
 #define JCC(i, op) do { BYTE(op); branches[i] = p++; } while (0)
@@ -778,18 +790,25 @@ g32 gl_batch_vgui_text_stub(void)
 	BYTE(0x83); BYTE(0x3d); IMM(H2G(&rec->active)); BYTE(1);
 	JCC(2, 0x75);                                 // jne fallback
 	BYTE(0xa1); IMM(H2G(&rec->write));              // mov eax,[write]
-	BYTE(0x3d); IMM(H2G(rec->commands + CAPACITY - VGUI_TEXT_SLOTS));
+	BYTE(0x6b); BYTE(0x54); BYTE(0x24); BYTE(12); BYTE(sizeof(struct vgui_text_record)); // imul edx,[esp+12],size
+	BYTE(0x01); BYTE(0xc2);                         // add edx,eax
+	BYTE(0x81); BYTE(0xfa); IMM(H2G(rec->commands + CAPACITY)); // cmp edx,end
 	JCC(3, 0x77);                                 // ja fallback
-	BYTE(0xc7); BYTE(0x00); IMM(OP_VGUI_TEXT);      // mov [eax],op
 	BYTE(0x8b); BYTE(0x54); BYTE(0x24); BYTE(4);    // mov edx,[esp+4]
+	loop = p;
+	BYTE(0xc7); BYTE(0x00); IMM(OP_VGUI_TEXT);      // mov [eax],op
 	BYTE(0x8b); BYTE(0x4c); BYTE(0x24); BYTE(8);    // mov ecx,[esp+8]
 	BYTE(0x89); BYTE(0x48); BYTE(4);                // mov [eax+4],ecx
-	BYTE(0x89); BYTE(0x50); BYTE(8);                // mov [eax+8],edx
+	BYTE(0x8b); BYTE(0x4c); BYTE(0x24); BYTE(4);    // mov ecx,[esp+4]
+	BYTE(0x89); BYTE(0x48); BYTE(8);                // mov [eax+8],ecx
 	for (unsigned i = 0; i < 4; ++i) {
 		BYTE(0x0f); BYTE(0x10); BYTE(0x42); BYTE(16 * i);       // movups xmm0,[edx+i*16]
 		BYTE(0x0f); BYTE(0x11); BYTE(0x40); BYTE(16 + 16 * i);  // movups [eax+16+i*16],xmm0
 	}
+	BYTE(0x83); BYTE(0xc2); BYTE(64);               // next quad
 	BYTE(0x83); BYTE(0xc0); BYTE(sizeof(struct vgui_text_record));
+	BYTE(0xff); BYTE(0x4c); BYTE(0x24); BYTE(12);   // dec [esp+12]
+	BYTE(0x75); p++; p[-1] = loop - p;              // jnz loop
 	BYTE(0xa3); IMM(H2G(&rec->write));               // mov [write],eax
 	BYTE(0xb8); IMM(1); BYTE(0xc3);                  // return 1
 	for (unsigned i = 0; i < 4; ++i) *branches[i] = p - (branches[i] + 1);
@@ -941,7 +960,7 @@ static int test_vgui_text(void)
 	g32 record = gl_batch_vgui_text_stub();
 	for (unsigned i = 0; i < 2; ++i) {
 		memcpy(G2H(original), quads[i], sizeof quads[i]);
-		if (!gcall(record, 2, original, color)) {
+		if (!gcall(record, 3, original, color, 1)) {
 			gfree(original);
 			glDeleteTextures(1, &texture);
 			return 0;
@@ -968,6 +987,19 @@ static int test_vgui_text(void)
 	if (vgui_text_draw(rec->commands, end + 1, 0) != end + 1) ok = 0;
 	second->a[1] = 0;
 	if (vgui_text_draw(rec->commands, end + 1, 0) != second) ok = 0;
+	// A whole string in one call draws the same as its letters one by one.
+	rec->write = rec_base;
+	g32 both = gcalloc(1, sizeof quads);
+	memcpy(G2H(both), quads, sizeof quads);
+	glClear(GL_COLOR_BUFFER_BIT);
+	if (!gcall(record, 3, both, color, 2)) ok = 0;
+	end = G2H(rec->write);
+	if (end != rec->commands + 2 * VGUI_TEXT_SLOTS || vgui_text_draw(rec->commands, end, 0) != end) ok = 0;
+	rec->write = rec_base;
+	memset(pixels[1], 0, sizeof pixels[1]);
+	glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[1]);
+	if (memcmp(pixels[0], pixels[1], sizeof pixels[0])) ok = 0;
+	gfree(both);
 	gfree(original);
 	glDeleteTextures(1, &texture);
 	return ok && glGetError() == GL_NO_ERROR;

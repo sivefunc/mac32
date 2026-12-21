@@ -9,12 +9,13 @@
 #include <unistd.h>
 
 enum { RING = 1 << 16 };
-static struct { double t; uint64_t ip; const char *call; } ring[RING];
+static struct { double t; uint64_t ip; const char *call; g32 from; } ring[RING];
 static volatile uint32_t head;
 static pthread_t target;
 static FILE *out;
 static const char *volatile current;	// host work in progress on the main thread
 int guestprof_on;
+static volatile g32 caller;		// guest code that made that call
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
@@ -26,6 +27,11 @@ const char *guestprof_note(const char *call)
 	return was;
 }
 
+void guestprof_from(g32 ret)
+{
+	if (pthread_equal(pthread_self(), target)) caller = ret;
+}
+
 static void hit(int sig, siginfo_t *si, void *ucv)
 {
 	(void)sig; (void)si;
@@ -33,6 +39,7 @@ static void hit(int sig, siginfo_t *si, void *ucv)
 	ring[i % RING].t = now();
 	ring[i % RING].ip = ((ucontext_t *)ucv)->uc_mcontext->__ss.__rip;
 	ring[i % RING].call = current;
+	ring[i % RING].from = caller;
 	__sync_synchronize();
 	head = i + 1;
 }
@@ -51,7 +58,11 @@ static void *drive(void *arg)
 			g32 off = 0;
 			const char *name = ip < 0x100000000ull ? macho_addr_name((g32)ip, &off) : "host";
 			fprintf(out, "%.6f %llx %s+%x ", ring[tail % RING].t, (unsigned long long)ip, name ? name : "stub", off);
-			if (ip >= 0x100000000ull) fprintf(out, "%s", ring[tail % RING].call ? ring[tail % RING].call : "-");
+			if (ip >= 0x100000000ull) {
+				fprintf(out, "%s", ring[tail % RING].call ? ring[tail % RING].call : "-");
+				name = macho_addr_name(ring[tail % RING].from, &off);
+				fprintf(out, " <%s+%x", name ? name : "?", off);
+			}
 			if (name && ip < 0x100000000ull)
 				for (int i = 0; i < 8; i++) fprintf(out, "%02x", ((uint8_t *)G2H((g32)ip))[i]);
 			fputc('\n', out);

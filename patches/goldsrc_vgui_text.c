@@ -23,8 +23,11 @@ static int apply(struct image *img)
 	if (!record) return 1;
 	// ESI is the original PIC base and the outgoing stack area has room for two arguments.
 	uint8_t instructions[] = {
-		0x83,0x3d,0,0,0,0,0x04,         // cmp dword [count],4
-		0x75,0x35,                      // jne original
+		0xa1,0,0,0,0,                   // mov eax,[count]
+		0xa8,0x03,                      // test al,3
+		0x75,0x3c,                      // jne original
+		0xc1,0xe8,0x02,                 // shr eax,2
+		0x89,0x44,0x24,0x08,            // mov [esp+8],eax
 		0x8b,0x7d,0x08,                 // mov edi,[ebp+8]
 		0x31,0xc0,                      // xor eax,eax
 		0xb0,0xff,                      // mov al,255
@@ -44,10 +47,10 @@ static int apply(struct image *img)
 	};
 	uint8_t *stub = G2H(low_pages(256, PROT_READ | PROT_WRITE | PROT_EXEC));
 	memcpy(stub, instructions, sizeof instructions);
-	memcpy(stub + 2, &count, sizeof count);
-	memcpy(stub + 44, &vertices, sizeof vertices);
-	relative(stub + 49, record);
-	relative(stub + 58, flush + 0x138);
+	memcpy(stub + 1, &count, sizeof count);
+	memcpy(stub + 51, &vertices, sizeof vertices);
+	relative(stub + 56, record);
+	relative(stub + 65, flush + 0x138);
 	memcpy(stub + sizeof instructions, original, sizeof original);
 	stub[sizeof instructions + sizeof original] = 0xe9;
 	relative(stub + sizeof instructions + sizeof original + 1, flush + 0x1f + sizeof original);
