@@ -7,11 +7,12 @@
 // This is NOT bit-exact. The game runs x87 at 64-bit precision; the copies
 // compute with doubles, so a stored float now and then differs in its last
 // bit, and a compare or integer conversion near a tie can go the other way.
+// tools/test-x87-render.c measures how far they drift.
 // Therefore only client-side drawing is on the lists below. Player movement,
 // prediction, user commands, delta coding, interpolation, traces, hull checks
 // and the server stay with the original code.
 //
-// Helpers that both sides use (VectorMA...) are not hooked: their translated
+// Helpers that both sides use (VectorMA, QuaternionSlerp...) are not hooked: their translated
 // copies are reached only from the drawing functions that call them.
 //
 // MAC32_X87SSE=1 enables the patch. MAC32_X87SSE_ONLY=a,b,... limits it to the
@@ -74,6 +75,7 @@ static const struct function engine[] = {
 };
 static const struct function client[] = {
 	{ "__ZN11cl_entity_sC2ERKS_", 0x42790, 0x980, 0 },
+	{ "__Z15QuaternionSlerpPfS_fS_", 0x7e00, 0x290, PRIVATE },
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 0x5dfd0, 0x130, 0 },
 };
 
