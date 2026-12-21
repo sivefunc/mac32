@@ -99,6 +99,16 @@ static void mat_reset(void)
 	memset(&pjstack,0,sizeof pjstack);
 	matrix_mode=0;
 }
+// The cached answers describe one context; start over when another is used.
+static void cache_use(CGLContextObj current)
+{
+	if(current!=cache_context) { cache_context=current; invalidate_fog(); mat_reset(); }
+}
+static void mat_invalidate_all(void)
+{
+	memset(mvstack.valid,0,sizeof mvstack.valid);
+	memset(pjstack.valid,0,sizeof pjstack.valid);
+}
 static struct matstack *mat_active(void)
 {
 	if(matrix_mode==GL_MODELVIEW)return &mvstack;
@@ -193,7 +203,7 @@ static void mat_ortho(double l,double r,double b,double t,double n,double f)
 static void mat_push(void)
 {
 	struct matstack *s=mat_active();
-	if(!s) { mat_invalidate_active(); return; }
+	if(!s) { mat_invalidate_all(); return; }
 	if(s->top+1>=MAT_DEPTH) { mat_invalidate_active(); return; }
 	s->top++;
 	s->valid[s->top]=s->valid[s->top-1];
@@ -202,7 +212,7 @@ static void mat_push(void)
 static void mat_pop(void)
 {
 	struct matstack *s=mat_active();
-	if(!s) { mat_invalidate_active(); return; }
+	if(!s) { mat_invalidate_all(); return; }
 	if(s->top>0)s->top--;
 	else s->valid[s->top]=0;
 }
@@ -239,7 +249,8 @@ static struct {
 	int8_t depthfunc_ok, cullface_ok, shade_ok, blend_ok, alpha_ok;
 	CGLContextObj ctx;
 } filt;
-static uint64_t filt_skipped, filt_issued;
+static uint64_t filt_skipped, filt_issued, filt_issued_at_begin;
+static atomic_int filt_foreign; // another thread made a GL call
 static void filt_dump(void){fprintf(stderr,"[gl-batch] state calls issued=%llu skipped=%llu\n",(unsigned long long)filt_issued,(unsigned long long)filt_skipped);}
 static void filt_reset(void) { CGLContextObj c=filt.ctx; memset(&filt,0,sizeof filt); filt.ctx=c; for(int i=0;i<FILT_UNITS;i++){filt.tex2d[i]=-1;filt.depthmask=-1;} }
 static int filt_unit(void) { return filt.unit_ok && filt.unit>=GL_TEXTURE0 && filt.unit<GL_TEXTURE0+FILT_UNITS ? (int)(filt.unit-GL_TEXTURE0) : -1; }
@@ -247,6 +258,10 @@ static int filt_unit(void) { return filt.unit_ok && filt.unit>=GL_TEXTURE0 && fi
 static int filt_enable(GLenum cap,int on)
 {
 	int8_t *slot=NULL;
+	switch(cap) { // Also separate for each texture unit, but too rare to track.
+	case GL_TEXTURE_1D: case GL_TEXTURE_3D: case GL_TEXTURE_CUBE_MAP: case GL_TEXTURE_RECTANGLE_ARB:
+	case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q: return 1;
+	}
 	if(cap==GL_TEXTURE_2D) {
 		int u=filt_unit(); if(u<0) return 1;
 		slot=&filt.tex2d[u];
@@ -299,6 +314,11 @@ struct vgui_text_record {
 
 _Static_assert(sizeof(struct vgui_text_record) == VGUI_TEXT_SLOTS * sizeof(struct command),
                "VGUI record size must match its slots");
+
+// Client array state the merged text draw depends on. Asking GL for it waits for
+// the driver's thread, so the answers are kept until a call that can change them.
+static struct { CGLContextObj ctx; GLint array_buffer; int can_merge; } text_arrays;
+static void text_arrays_reset(void) { text_arrays.ctx = NULL; }
 
 static int vgui_text_arrays(void)
 {
@@ -356,16 +376,21 @@ static void vgui_text_pointers(const float (*vertices)[4])
 }
 
 static const struct command *vgui_text_draw(const struct command *first, const struct command *end,
-                                           GLint *array_buffer, int *can_merge, int stats)
+                                           int stats)
 {
 	static float vertices[4 * VGUI_MAX_GLYPHS][4];
 	const uint32_t color = first->a[0], guest_vertices = first->a[1];
 	const struct command *next = first + VGUI_TEXT_SLOTS;
 	unsigned glyphs = 1;
-	if (*array_buffer < 0) glGetIntegerv(GL_ARRAY_BUFFER_BINDING, array_buffer);
+	if (text_arrays.ctx != context) {
+		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &text_arrays.array_buffer);
+		text_arrays.can_merge = -1;
+		text_arrays.ctx = context;
+	}
+	const GLint array_buffer = text_arrays.array_buffer;
 	int unit = filt_unit();
 	uint32_t texture = unit >= 0 && filt.bound_ok[unit] ? filt.bound[unit] : 0;
-	if (!*array_buffer) {
+	if (!array_buffer) {
 		memcpy(vertices, (const uint8_t *)first + offsetof(struct vgui_text_record, vertices), sizeof vertices[0] * 4);
 		while (glyphs < VGUI_MAX_GLYPHS && next < end) {
 			const struct command *quad = next;
@@ -373,8 +398,9 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 				++quad;
 			if (end - quad < VGUI_TEXT_SLOTS || quad->op != OP_VGUI_TEXT ||
 			    quad->a[0] != color || quad->a[1] != guest_vertices) break;
-			if (*can_merge < 0) *can_merge = !compiling_list && vgui_text_arrays();
-			if (!*can_merge) break;
+			if (compiling_list) break;
+			if (text_arrays.can_merge < 0) text_arrays.can_merge = vgui_text_arrays();
+			if (!text_arrays.can_merge) break;
 			memcpy(vertices + glyphs * 4, (const uint8_t *)quad + offsetof(struct vgui_text_record, vertices),
 			       sizeof vertices[0] * 4);
 			++glyphs;
@@ -382,9 +408,9 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 		}
 	}
 	vgui_text_state(color);
-	vgui_text_pointers(*array_buffer ? G2H(guest_vertices) : vertices);
+	vgui_text_pointers(array_buffer ? G2H(guest_vertices) : vertices);
 	glDrawArrays(GL_QUADS, 0, glyphs * 4);
-	if (!*array_buffer) vgui_text_pointers(G2H(guest_vertices));
+	if (!array_buffer) vgui_text_pointers(G2H(guest_vertices));
 	if (filt_enable(GL_BLEND, 0)) glDisable(GL_BLEND);
 	if (stats) {
 		bstats_text_glyphs += glyphs;
@@ -396,15 +422,15 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
+	if(atomic_exchange(&filt_foreign,0)) { filt_reset(); text_arrays_reset(); }
+	cache_use(context);
 	int stats=bstats_on();
 	double t0=0;
 	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
-	GLint vgui_array_buffer = -1;
-	int vgui_can_merge = -1;
 	for(struct command *p=rec->commands;p<end;p++) {
 		if (p->op == OP_VGUI_TEXT) {
-			p = (struct command *)vgui_text_draw(p, end, &vgui_array_buffer, &vgui_can_merge, stats) - 1;
+			p = (struct command *)vgui_text_draw(p, end, stats) - 1;
 			continue;
 		}
 		if (p->op == OP_PARTICLE_TRIANGLE) {
@@ -442,12 +468,13 @@ static void flush(void)
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN: glBegin(p->a[0]); break;
-		case OP_END: glEnd(); break;
+		case OP_BEGIN: glBegin(p->a[0]); filt_issued_at_begin=filt_issued; break;
+		// GL ignores state changes between glBegin and glEnd, so what they left in the filter is wrong.
+		case OP_END: glEnd(); if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
 		case OP_ENABLE: if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_DISABLE: if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
-		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); vgui_can_merge = -1; break;
-		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); vgui_can_merge = -1; break;
+		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
+		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_BIND_TEXTURE: {
 			int u=filt_unit();
 			if(p->a[0]==GL_TEXTURE_2D && u>=0) {
@@ -539,13 +566,11 @@ int gl_state_cache_query(const char *name,const uint32_t *args,uint32_t *out)
 	if(!batch_on())return 0;
 	if(!pthread_main_np())return 0;
 	if(!strcmp(name,"_glIsEnabled") && args[0]==GL_FOG) {
-		CGLContextObj current=CGLGetCurrentContext();
-		if(current!=cache_context) { cache_context=current; fog_valid=0; mat_reset(); }
+		cache_use(CGLGetCurrentContext());
 		if(fog_valid) { *out=(uint32_t)fog_value; return 1; }
 	} else if(!strcmp(name,"_glGetFloatv") &&
 	          (args[0]==GL_MODELVIEW_MATRIX || args[0]==GL_PROJECTION_MATRIX)) {
-		CGLContextObj current=CGLGetCurrentContext();
-		if(current!=cache_context) { cache_context=current; fog_valid=0; mat_reset(); }
+		cache_use(CGLGetCurrentContext());
 		struct matstack *s=args[0]==GL_MODELVIEW_MATRIX?&mvstack:&pjstack;
 		if(s->valid[s->top]) {
 			memcpy(G2H(args[1]),s->m[s->top],16*sizeof(float));
@@ -568,13 +593,38 @@ static int pure_gl_call(const char *n)
 	return 0;
 }
 
+// Decided once per call name, so ordinary host calls compare no strings.
+enum { GL_KEEPS_FILTER=1, GL_KEEPS_ARRAYS=2, GL_TRACKED=4 };
+uint8_t gl_batch_class(const char *name)
+{
+	// Beyond the calls that leave the filtered state alone, these cannot change
+	// which client arrays are enabled, the array buffer or the program.
+	static const char *const keeps[]={"_glOrtho","_glFrustum","_glDepthRange","_glMatrixMode","_glLoadIdentity",
+		"_glPushMatrix","_glPopMatrix","_glPushAttrib","_glPopAttrib","_glGenTextures","_glDeleteTextures",
+		"_glBindTexture","_glEnable","_glDisable","_glTexEnvf","_glTexEnvi","_glTexParameterf","_glTexParameteri",
+		"_glCopyTexImage2D","_glCopyTexSubImage2D","_glPixelStoref"};
+	static const char *const tracked[]={"_glNewList","_glEndList","_glIsEnabled","_glGetFloatv","_glEnable","_glDisable",
+		"_glMatrixMode","_glPushMatrix","_glPopAttrib","_glCallList","_glCallLists"};
+	uint8_t c=pure_gl_call(name)?GL_KEEPS_FILTER:0;
+	if(c && strncmp(name,"_glClientActiveTexture",22)) c|=GL_KEEPS_ARRAYS;
+	for(unsigned i=0;i<sizeof keeps/sizeof keeps[0];i++) if(!strcmp(name,keeps[i])) c|=GL_KEEPS_ARRAYS;
+	for(unsigned i=0;i<sizeof tracked/sizeof tracked[0];i++) if(!strcmp(name,tracked[i])) c|=GL_TRACKED;
+	if(matrix_mutator(name)) c|=GL_TRACKED;
+	return c;
+}
+
 void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 {
 	if(!batch_on())return;
-	if(h->gl && !pure_gl_call(h->name)) filt_reset();
-	if(!pthread_main_np())return;
+	if(!pthread_main_np()) {
+		if(h->gl && (h->gl_class&(GL_KEEPS_FILTER|GL_KEEPS_ARRAYS))!=(GL_KEEPS_FILTER|GL_KEEPS_ARRAYS)) atomic_store(&filt_foreign,1);
+		return;
+	}
+	if(h->gl && !(h->gl_class&GL_KEEPS_FILTER)) filt_reset();
+	if(h->gl && !(h->gl_class&GL_KEEPS_ARRAYS)) text_arrays_reset();
 	const char *name=h->name;
-	if(h->gl) {
+	if(h->gl && h->gl_class&GL_TRACKED) {
+		cache_use(CGLGetCurrentContext());
 		int isnew=!strcmp(name,"_glNewList"), isend=!strcmp(name,"_glEndList");
 		if(isnew) {
 			compiling_list=args[1]!=0;
@@ -628,12 +678,10 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 			if(executes) mat_invalidate_active();
 		} else if(!strcmp(name,"_glPopAttrib") || !strcmp(name,"_glCallList") || !strcmp(name,"_glCallLists")) {
 			if(executes) {
+				// Either can restore another matrix mode; only a list can change the matrices.
 				invalidate_fog();
-				if(strcmp(name,"_glPopAttrib")) {
-					memset(mvstack.valid,0,sizeof mvstack.valid);
-					memset(pjstack.valid,0,sizeof pjstack.valid);
-					matrix_mode=0;
-				}
+				matrix_mode=0;
+				if(strcmp(name,"_glPopAttrib")) mat_invalidate_all();
 			}
 		}
 		if(isend) { compiling_list=0; compiling_executes=0; }
@@ -899,28 +947,27 @@ static int test_vgui_text(void)
 			return 0;
 		}
 	}
-	GLint buffer = -1;
-	int can_merge = -1;
+	text_arrays_reset();
 	const struct command *end = G2H(rec->write);
-	const struct command *next = vgui_text_draw(rec->commands, end, &buffer, &can_merge, 0);
+	const struct command *next = vgui_text_draw(rec->commands, end, 0);
 	rec->write = rec_base;
 	glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[1]);
 	void *vertex, *uv;
 	glGetPointerv(GL_VERTEX_ARRAY_POINTER, &vertex);
 	glGetPointerv(GL_TEXTURE_COORD_ARRAY_POINTER, &uv);
-	int ok = next == end && can_merge == 1 && pixels[0][0] != 0 &&
+	int ok = next == end && text_arrays.can_merge == 1 && pixels[0][0] != 0 &&
 	         !memcmp(pixels[0], pixels[1], sizeof pixels[0]) &&
 	         vertex == G2H(original + 8) && uv == G2H(original) &&
 	         !glIsEnabled(GL_BLEND) && glGetError() == GL_NO_ERROR;
 	struct command *second = rec->commands + VGUI_TEXT_SLOTS;
 	second->a[0] ^= 1;
-	if (vgui_text_draw(rec->commands, end, &buffer, &can_merge, 0) != second) ok = 0;
+	if (vgui_text_draw(rec->commands, end, 0) != second) ok = 0;
 	second->a[0] ^= 1;
 	memmove(second + 1, second, VGUI_TEXT_SLOTS * sizeof *second);
 	*second = (struct command){OP_BIND_TEXTURE, {GL_TEXTURE_2D, texture}};
-	if (vgui_text_draw(rec->commands, end + 1, &buffer, &can_merge, 0) != end + 1) ok = 0;
+	if (vgui_text_draw(rec->commands, end + 1, 0) != end + 1) ok = 0;
 	second->a[1] = 0;
-	if (vgui_text_draw(rec->commands, end + 1, &buffer, &can_merge, 0) != second) ok = 0;
+	if (vgui_text_draw(rec->commands, end + 1, 0) != second) ok = 0;
 	gfree(original);
 	glDeleteTextures(1, &texture);
 	return ok && glGetError() == GL_NO_ERROR;
@@ -1082,7 +1129,7 @@ int gl_batch_test(struct image *img)
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
 	if(rec){atomic_store(&rec->active,0);rec->stack_lo=rec->stack_hi=0;have_owner=0;context=NULL;}
-	context=NULL;cache_context=NULL;fog_valid=0;mat_reset();
+	context=NULL;cache_context=NULL;fog_valid=0;mat_reset();text_arrays_reset();
 	fprintf(stderr,"GL guest command ordering, vector snapshots and overflow: %s\n",ok?"ok":"WRONG");
 	return ok;
 }

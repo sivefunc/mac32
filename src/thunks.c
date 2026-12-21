@@ -55,6 +55,7 @@ void thunk_register(struct hfn *list, size_t n)
 	for (size_t i = 0; i < n; i++) {
 		if (hfind(list[i].name)) die("duplicate host symbol %s", list[i].name);
 		list[i].gl = !strncmp(list[i].name, "_gl", 3);
+		if (list[i].gl) list[i].gl_class = gl_batch_class(list[i].name);
 		hadd(&list[i]);
 	}
 }
