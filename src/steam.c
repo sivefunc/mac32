@@ -640,6 +640,8 @@ ACCESSOR(t_SteamGameServerInventory, "_SteamAPI_SteamGameServerInventory_v003")
 ACCESSOR(t_SteamUserStats, "_SteamAPI_SteamUserStats_v013", "_SteamAPI_SteamUserStats_v012", "_SteamAPI_SteamUserStats_v011")
 // ISteamGameServer changed order in 013/014, so a game that imports the
 // old SteamGameServer() accessor gets the version its SDK had: 012
+static uint32_t game_server_user;
+static g32 game_server;
 static void t_SteamGameServer(uint32_t *args, struct hres *r)
 {
 	(void)args;
@@ -651,13 +653,16 @@ static void t_SteamGameServer(uint32_t *args, struct hres *r)
 		if (!user || !find) die("this libsteam_api cannot make a SteamGameServer012 interface");
 	}
 	uint32_t h = (uint32_t)gcall(user, 0);
-	RET(h ? (uint32_t)gcall(find, 2, h, ver) : 0);	// libsteam_api keeps one per user
+	// libsteam_api keeps one per user, and GoldSrc asks for it several times a frame
+	if (h != game_server_user || !game_server) game_server_user = h, game_server = h ? (g32)gcall(find, 2, h, ver) : 0;
+	RET(game_server);
 }
 // old SteamGameServer_Init(ip, steamPort, gamePort, queryPort, mode, version)
 // has the arguments of the new SteamInternal_GameServer_Init
 static void t_SteamGameServer_Init(uint32_t *args, struct hres *r)
 {
 	static const char *const n[] = { "_SteamInternal_GameServer_Init", NULL };
+	game_server = 0;
 	RET(call_guest(n, 6, args) & 0xff);
 }
 
