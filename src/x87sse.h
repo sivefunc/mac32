@@ -26,3 +26,5 @@ int x87sse_translate_extended(g32 fn, uint32_t size, struct x87sse_result *r);
 // Overwrite fn's first 5 bytes with a jump to entry. fn must be writable and
 // must still hold the bytes that were translated.
 int x87sse_install(g32 fn, g32 entry);
+// The entry of the extended copy made of the function at fn, or 0.
+g32 x87sse_copy(g32 fn);

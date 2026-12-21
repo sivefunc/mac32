@@ -34,7 +34,7 @@ enum {
 	ARENA = 0x53000000, ARENA_SIZE = 0x100000,	// what the functions get pointers to
 	GL_LOG = 0x54000000, GL_LOG_SIZE = 0x100000, GL_LOG_POS = GL_LOG,
 	IMPORTS = 0x55000000,
-	HW = 0x60000000, CLIENT = 0x70000000,
+	HW = 0x60000000, CLIENT = 0x70000000, PARTICLES = 0x74000000,
 };
 #define F(a) ((float *)G2H(a))
 #define I(a) ((int32_t *)G2H(a))
@@ -58,6 +58,8 @@ g32 low_pages(uint32_t size, int prot)
 	assert(code_free <= CODE + CODE_SIZE);
 	return r;
 }
+
+g32 hfn_stub(struct hfn *h) { (void)h; return 0; }	// SetUp is not run here
 
 static void map(g32 a, uint32_t size)
 {
@@ -101,7 +103,7 @@ static void set_control_word(uint16_t cw) { __asm__ volatile("fldcw %0" : : "m"(
 
 // What the functions import. Results are rounded to double, as the loader's
 // thunks do, so both sides get the same.
-extern const uint8_t i_sin[], i_cos[], i_acos[], i_fmod[], i_memcpy[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_end[];
+extern const uint8_t i_sin[], i_cos[], i_acos[], i_fmod[], i_sqrt[], i_atan2[], i_memcpy[], i_memset[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_time[], i_zero[], i_trace[], i_matrix[], i_end[];
 __asm__(
 	".text\n.code32\n"
 	"_i_sin: fldl 4(%esp); fsin; jmp 1f\n"
@@ -110,8 +112,11 @@ __asm__(
 	"1: fstpl 4(%esp); fldl 4(%esp); ret\n"
 	"_i_fmod: fldl 12(%esp); fldl 4(%esp)\n"
 	"2: fprem; fnstsw %ax; sahf; jp 2b; fstp %st(1); jmp 1b\n"
+	"_i_sqrt: fldl 4(%esp); fsqrt; jmp 1b\n"
+	"_i_atan2: fldl 4(%esp); fldl 12(%esp); fpatan; jmp 1b\n"
 	"_i_memcpy: push %esi; push %edi; mov 12(%esp), %edi; mov 16(%esp), %esi; mov 20(%esp), %ecx\n"
 	"	mov %edi, %eax; rep movsb; pop %edi; pop %esi; ret\n"
+	"_i_memset: push %edi; mov 8(%esp), %edi; mov 12(%esp), %al; mov 16(%esp), %ecx; rep stosb; mov 8(%esp), %eax; pop %edi; ret\n"
 	"_i_probe: push $0x21800000; fld1; fadds (%esp); fld1; fsubrp; fnstcw (%esp); pop %eax; ret\n"
 	"_i_ret: ret\n"
 	"_i_rect: mov 4(%esp), %eax; movups 8(%esp), %xmm0; movups 24(%esp), %xmm1\n"
@@ -121,12 +126,18 @@ __asm__(
 	"_i_rect_null: xorps %xmm0, %xmm0; xor %eax, %eax; comiss 12(%esp), %xmm0; ja 3f; comiss 16(%esp), %xmm0; ja 3f; ret\n"
 	"3: inc %eax; ret\n"
 	"_i_trap: int3\n"
+	"_i_time: flds 0x5307f000; ret\n"			// NOW
+	"_i_zero: xor %eax, %eax; ret\n"
+	"_i_trace: push %esi; push %edi; mov 28(%esp), %edi; mov $0x5307f100, %esi; mov $17, %ecx\n"	// TRACE
+	"	rep movsl; pop %edi; pop %esi; xor %eax, %eax; ret\n"
+	"_i_matrix: push %esi; push %edi; mov 12(%esp), %esi; and $1, %esi; shl $6, %esi; add $0x5307f200, %esi\n"	// MATRICES
+	"	mov 16(%esp), %edi; mov $16, %ecx; rep movsl; pop %edi; pop %esi; xor %eax, %eax; ret\n"
 	"_i_end:\n.code64\n");
 
 static g32 import(const char *name)
 {
 	static const struct { const char *name; const uint8_t *code; } known[] = {
-		{ "_sin", i_sin }, { "_cos", i_cos }, { "_acos", i_acos }, { "_fmod", i_fmod }, { "_memcpy", i_memcpy },
+		{ "_sin", i_sin }, { "_cos", i_cos }, { "_acos", i_acos }, { "_fmod", i_fmod }, { "_sqrt", i_sqrt }, { "_atan2", i_atan2 }, { "_memcpy", i_memcpy }, { "_memset", i_memset },
 		{ "_CGRectIntersection", i_rect }, { "_CGRectIsNull", i_rect_null },
 	};
 	if (!strcmp(name, "___stack_chk_guard")) return IMPORTS + 0x8000;
@@ -138,7 +149,7 @@ static g32 import(const char *name)
 // ---- the game libraries ----
 
 struct image { g32 base; uint8_t *file; size_t length; const struct nlist *syms; uint32_t nsyms; const char *names; };
-static struct image hw = { .base = HW }, cl = { .base = CLIENT };
+static struct image hw = { .base = HW }, cl = { .base = CLIENT }, pm = { .base = PARTICLES };
 
 const uint8_t *macho_file_bytes(struct image *img, size_t *length)
 {
@@ -256,13 +267,13 @@ static g32 sym(struct image *img, const char *name)
 
 // ---- the copies ----
 
-static struct copy { g32 fn, entry; int hooked; } copies[64];
+static struct copy { g32 fn, entry; int hooked; } copies[128];
 static unsigned ncopies;
 
 static int note_translate(g32 fn, uint32_t size, struct x87sse_result *r)
 {
 	int ok = x87sse_translate_extended(fn, size, r);
-	assert(ncopies < 64);
+	assert(ncopies < 128);
 	if (ok) copies[ncopies++] = (struct copy){ fn, r->entry, 0 };
 	return ok;
 }
@@ -341,6 +352,7 @@ enum { A = ARENA, OUT = ARENA + 0x80000, ENT = ARENA + 0x1000, MODEL = ARENA + 0
        HDR = ARENA + 0x10000 };
 static g32 g_cl, g_currententity, g_time, g_vpn, g_vright, g_vup, g_r_origin;
 
+static void entity(void);
 static void t_VectorMA(void) { coords(A, 3, 4096); direction(A + 12); ARGS(A, bits(uniform(-512, 512)), A + 12, OUT); floats(OUT, 3); }
 static void t_VectorScale(void) { coords(A, 3, 4096); ARGS(A, bits(uniform(-2, 2)), OUT); floats(OUT, 3); }
 static void t_VectorNormalize(void)
@@ -596,6 +608,11 @@ static void t_tri_GL_Brightness(void)
 	for (int i = 0; i < 4; i++) *F(c[i]) = uniform(0, 1);
 	ARGS(bits(uniform(0, 1)));
 }
+static void t_tri_GL_Color4f(void)
+{
+	entity();
+	ARGS(bits(uniform(0, 1.2f)), bits(uniform(0, 1.2f)), bits(uniform(0, 1.2f)), bits(uniform(0, 1.2f)));
+}
 static void rectangle(uint32_t *r)	// left, top, right, bottom on the screen
 {
 	r[0] = below(1800), r[1] = below(1000);
@@ -818,6 +835,127 @@ static void t_QuaternionSlerp(void)
 	floats(A, 8), floats(OUT, 4);
 }
 
+// ---- particleman.dylib, and the trace it calls ----
+
+enum { NOW = ARENA + 0x7f000, TRACE = ARENA + 0x7f100, MATRICES = ARENA + 0x7f200, EVENTS = IMPORTS + 0x9400, TRIANGLES = IMPORTS + 0x9500,
+       CLIPNODES = ARENA + 0x30000, HULL = ARENA + 0x31000, PMOVE = ARENA + 0x32000, MAX_CLIPNODES = 31 };
+static void direction_or_zero(g32 a) { if (below(4)) direction(a); else memset(G2H(a), 0, 12); }
+
+static void t_VectorAngles(void) { coords(A, 3, 1); if (!below(8)) F(A)[0] = F(A)[1] = 0; ARGS(A, OUT); floats(OUT, 3); }
+static void frustum(void)
+{
+	for (g32 i = 0; i < 6; i++) direction(A + 16 * i), F(A + 16 * i)[3] = uniform(-512, 512);
+}
+static void t_NormalizeFrustumPlane(void) { frustum(); for (int i = 0; i < 24; i++) F(A)[i] *= 3; ARGS(0, A, below(6)); floats(A, 24); }
+static void t_CalculateFrustum(void)		// from OpenGL's modelview and projection matrices
+{
+	float m[12];
+	matrix(A);
+	memcpy(m, G2H(A), sizeof m);
+	memset(G2H(MATRICES), 0, 128);
+	for (int c = 0; c < 4; c++) for (int k = 0; k < 3; k++) F(MATRICES)[4 * c + k] = m[4 * k + c];
+	F(MATRICES)[15] = 1;
+	float *p = F(MATRICES + 64), x = uniform(0.5f, 1.5f);
+	p[0] = 1 / x, p[5] = 1.333f / x, p[10] = -1.002f, p[11] = -1, p[14] = -8.008f;
+	memset(G2H(OUT), 0, 96);
+	ARGS(OUT);
+	floats(OUT, 24);
+}
+static void t_PointInside(void) { frustum(); coords(OUT, 3, 1024); ARGS(A, U(OUT)[0], U(OUT)[1], U(OUT)[2]); }
+static void t_VolumeInside(void) { t_PointInside(); arg[nargs++] = bits(uniform(1, 200)); }
+
+// One puff (CCoreTriangleEffect) somewhere in its life
+static void t_puff(void)
+{
+	static g32 old, gravity;
+	if (!old) old = sym(&pm, "_g_flOldTime"), gravity = sym(&pm, "_g_flGravity");
+	*F(NOW) = (float)*D(g_time);
+	*F(old) = *F(NOW) - uniform(0.001f, 0.03f);
+	*F(gravity) = 800;
+	memset(G2H(A), 0, 0x140);
+	*U(A) = A + 0x200;					// virtual functions: all do nothing
+	for (g32 i = 0; i < 32; i++) *U(A + 0x200 + 4 * i) = IMPORTS + (g32)(i_ret - i_sin);
+	*U(A + 4) = below(16);					// how to cull
+	*F(A + 8) = *F(NOW) + uniform(-1, 1);			// next visibility check
+	static const uint32_t collides[] = { 0x20, 0x1000, 0x2000, 0x10000, 0x20000, 0x8000, 0x4000 };
+	for (int i = 0; i < 3; i++) *U(A + 0x10) |= collides[below(7)];
+	*F(A + 0x18) = uniform(1, 200);				// size
+	*F(A + 0x1c) = below(4) ? uniform(-20, 100) : 0;	// how fast it grows
+	*F(A + 0x2c) = uniform(0, 255);				// brightness
+	*F(A + 0x30) = below(2) ? uniform(-10, 10) : 0;		// how fast it fades
+	*F(A + 0x34) = *F(NOW) - uniform(0, 20);		// born
+	*F(A + 0x38) = *F(NOW) + uniform(0, 20);		// dies
+	*F(A + 0x3c) = below(3) ? uniform(-1, 1) : 0;		// gravity
+	*U(A + 0x4c) = below(30), *U(A + 0x50) = below(30);	// frames per second and in all
+	*U(A + 0x54) = below(30), *U(A + 0x58) = below(6);
+	coords(A + 0x5c, 3, 4096);				// where
+	for (g32 i = 0; i < 3; i++) F(A + 0x68)[i] = angle(), F(A + 0xf4)[i] = angle();
+	for (g32 i = 0; i < 3; i++) F(A + 0xc4)[i] = uniform(0, 255);	// colour
+	direction_or_zero(A + 0x74);				// spin
+	if (below(8)) coords(A + 0x80, 3, 400);			// velocity
+	*F(A + 0xf0) = uniform(1, 200), *F(A + 0x100) = uniform(0, 255);
+	coords(A + 0x104, 3, 4096);
+	ARGS(A, bits(*F(NOW)));
+	floats(A + 8, 0x138 / 4);
+	// what the trace says
+	memset(G2H(TRACE), 0, 68);
+	U(TRACE)[1] = !below(16);
+	*F(TRACE + 0x10) = below(3) ? uniform(0, 1) : 1;
+	coords(TRACE + 0x14, 3, 4096);
+	if (below(2)) direction(TRACE + 0x20); else F(TRACE + 0x20)[2] = 1;
+	U(TRACE)[12] = below(3);
+}
+
+// A random hull of up to MAX_CLIPNODES nodes, around the origin
+static void hull(g32 h)
+{
+	int n = 1 + (int)below(MAX_CLIPNODES);
+	U(h)[0] = CLIPNODES, U(h)[1] = PLANES, U(h)[2] = 0, U(h)[3] = (uint32_t)n;	// last: past the end, or a hull of one is empty
+	for (int i = 0; i < n; i++) {
+		plane(PLANES + 20 * (g32)i, WORLD / 4);
+		*I(CLIPNODES + 8 * (g32)i) = i;
+		for (int c = 0; c < 2; c++) {
+			int child = 2 * i + 1 + c;
+			H(CLIPNODES + 8 * (g32)i)[2 + c] = (int16_t)(child < n ? child : below(2) ? -1 : below(4) ? -2 : -3);
+		}
+	}
+}
+static void ends(void) { coords(A, 3, WORLD / 2); for (int i = 0; i < 3; i++) F(A)[3 + i] = F(A)[i] + coord_in(rnd() & 1 ? 8 : 400); }
+static void t_PM_HullPointContents(void) { hull(HULL); ends(); ARGS(HULL, 0, A); }
+static void t_PM_RecursiveHullCheck(void)
+{
+	hull(HULL), ends();
+	memset(G2H(OUT), 0, 68);
+	*F(OUT + 0x10) = 1;
+	ARGS(HULL, 0, 0, bits(1), A, A + 12, OUT);
+	ints(OUT, 4), floats(OUT + 16, 8), ints(OUT + 48, 5);
+}
+// Through all of it, as a puff calls it: walls, doors and rotating things
+static void t_EV_PlayerTrace(void)
+{
+	static g32 slot;
+	if (!slot) slot = sym(&hw, "_pmove");
+	*U(slot) = PMOVE;
+	memset(G2H(PMOVE), 0, 0x250 + 4 * 0xe0);
+	*U(PMOVE + 0xbc) = 2;					// point hull
+	uint32_t n = 1 + below(3);
+	*U(PMOVE + 0x24c) = n;
+	memset(G2H(MODEL), 0, 0x180);
+	hull(HULL);
+	for (g32 h = 0; h < 4; h++) memcpy(G2H(MODEL + 0xd0 + 0x28 * h), G2H(HULL), 16);
+	for (g32 i = 0; i < n; i++) {
+		g32 e = PMOVE + 0x250 + 0xe0 * i;
+		if (i) coords(e + 0x24, 3, 200);
+		*U(e + 0x30) = MODEL;
+		*U(e + 0x60) = 4;				// SOLID_BSP
+		if (i && below(2)) for (int k = 0; k < 3; k++) F(e + 0x54)[k] = angle();
+	}
+	ends();
+	memset(G2H(OUT), 0, 68);
+	ARGS(A, A + 12, below(2) ? 2 : 10, ~0u, OUT);
+	ints(OUT, 4), floats(OUT + 16, 8), ints(OUT + 48, 5);
+}
+
 static const struct test {
 	const char *name;
 	void (*setup)(void);
@@ -838,6 +976,20 @@ static const struct test {
 	{ "__ZN11cl_entity_sC2ERKS_", t_cl_entity, NOTHING, &cl },
 	{ "__Z15QuaternionSlerpPfS_fS_", t_QuaternionSlerp, NOTHING, &cl },
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl },
+	T(tri_GL_Color4f, NOTHING), T(PM_HullPointContents, INT), T(PM_RecursiveHullCheck, INT), T(EV_PlayerTrace, NOTHING),
+#define P(name, t, r) { name, t, r, &pm }
+	P("__Z11VectorScalePKffPf", t_VectorScale, NOTHING), P("__Z8VectorMAPKffS0_Pf", t_VectorMA, NOTHING),
+	P("__Z15VectorNormalizePf", t_VectorNormalize, FLOAT), P("__Z12VectorAnglesPKfPf", t_VectorAngles, NOTHING),
+	P("__ZN8CFrustum21NormalizeFrustumPlaneEPA4_fi", t_NormalizeFrustumPlane, NOTHING),
+	P("__ZN8CFrustum16CalculateFrustumEv", t_CalculateFrustum, NOTHING),
+	P("__ZN8CFrustum18PointInsideFrustumEfff", t_PointInside, INT), P("__ZN8CFrustum19SphereInsideFrustumEffff", t_VolumeInside, INT),
+	P("__ZN8CFrustum18PlaneInsideFrustumEffff", t_VolumeInside, INT),
+	P("__ZN19CCoreTriangleEffect15CheckVisibilityEv", t_puff, INT), P("__ZN19CCoreTriangleEffect4DrawEv", t_puff, NOTHING),
+	P("__ZN19CCoreTriangleEffect7AnimateEf", t_puff, NOTHING), P("__ZN19CCoreTriangleEffect13AnimateAndDieEf", t_puff, NOTHING),
+	P("__ZN19CCoreTriangleEffect6ExpandEf", t_puff, NOTHING), P("__ZN19CCoreTriangleEffect8ContractEf", t_puff, NOTHING),
+	P("__ZN19CCoreTriangleEffect4FadeEf", t_puff, NOTHING), P("__ZN19CCoreTriangleEffect4SpinEf", t_puff, NOTHING),
+	P("__ZN19CCoreTriangleEffect17CalculateVelocityEf", t_puff, NOTHING),
+	P("__ZN19CCoreTriangleEffect14CheckCollisionEf", t_puff, NOTHING), P("__ZN19CCoreTriangleEffect5ThinkEf", t_puff, NOTHING),
 };
 
 // ---- OpenGL: every call is logged with its arguments ----
@@ -849,12 +1001,22 @@ static void stub_gl(void)
 		{ "Enable", 1 }, { "Disable", 1 }, { "BlendFunc", 2 }, { "TexEnvf", 3 }, { "Vertex3f", 3 }, { "Vertex3fv", -3 },
 		{ "TexCoord2f", 2 }, { "MTexCoord2fSGIS", 3 }, { "Translatef", 3 }, { "Rotatef", 4 }, { "BindTexture", 2 },
 	};
+	static const struct { uint32_t slot; int args; } triangles[] = {	// triangleapi_t
+		{ 0x4, 1 }, { 0x8, 1 }, { 0xc, 0 }, { 0x10, 4 }, { 0x18, 2 }, { 0x1c, -3 }, { 0x28, 1 }, { 0x2c, 2 }, { 0x40, -3 }, { 0x44, -3 },
+	};
 	uint8_t *p = B(IMPORTS + 0x1000);
-	for (size_t i = 0; i < sizeof gl / sizeof gl[0]; i++) {
-		char name[64];
-		snprintf(name, sizeof name, "_qgl%s", gl[i].name);
-		*U(sym(&hw, name)) = (g32)(uintptr_t)p;
-		int n = gl[i].args, vector = n < 0 || !strcmp(gl[i].name, "Color3ubv");
+	size_t ngl = sizeof gl / sizeof gl[0];
+	for (size_t i = 0; i < ngl + sizeof triangles / sizeof triangles[0]; i++) {
+		int n, vector;
+		if (i < ngl) {
+			char name[64];
+			snprintf(name, sizeof name, "_qgl%s", gl[i].name);
+			*U(sym(&hw, name)) = (g32)(uintptr_t)p;
+			n = gl[i].args, vector = n < 0 || !strcmp(gl[i].name, "Color3ubv");
+		} else {
+			*U(TRIANGLES + triangles[i - ngl].slot) = (g32)(uintptr_t)p;
+			n = triangles[i - ngl].args, vector = n < 0;
+		}
 		if (!n && vector) n = -1;
 #define BYTES(...) (uint8_t[]){ __VA_ARGS__ }, sizeof (uint8_t[]){ __VA_ARGS__ }
 #define EMIT(...) (memcpy(p, BYTES(__VA_ARGS__)), p += sizeof (uint8_t[]){ __VA_ARGS__ })
@@ -871,6 +1033,16 @@ static void stub_gl(void)
 		EMIT(0x31, 0xc0, 0x31, 0xc9, 0x31, 0xd2, 0xc3);			// clear the scratch registers
 	}
 	*U(GL_LOG_POS) = GL_LOG + 16;
+
+	g32 engine = sym(&pm, "_gEngfuncs");		// what SetUp would copy
+	*U(engine + 0xd8) = IMPORTS + (g32)(i_time - i_sin);
+	*U(engine + 0xe4) = IMPORTS + (g32)(i_zero - i_sin);	// PM_PointContents
+	*U(engine + 0x60) = sym(&hw, "_AngleVectors");
+	*U(engine + 0x148) = TRIANGLES;
+	*U(engine + 0x150) = EVENTS;
+	*U(TRIANGLES + 0x3c) = IMPORTS + (g32)(i_matrix - i_sin);
+	*U(EVENTS + 0x24) = *U(EVENTS + 0x38) = IMPORTS + (g32)(i_zero - i_sin);
+	*U(EVENTS + 0x3c) = IMPORTS + (g32)(i_trace - i_sin);
 }
 
 // ---- comparison ----
@@ -978,7 +1150,17 @@ static const char *label(const char *name)	// shortens the mangled ones
 	};
 	for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
 		if (strstr(name, known[i].part)) return known[i].shown;
-	return name + 1;
+	if (strncmp(name, "__Z", 3)) return name + 1;
+	static char part[8][32];		// the function's own name: the last <length><name> before E, or the only one
+	static int turn;
+	char *out = part[turn++ % 8];
+	const char *p = name + 3 + (name[3] == 'N');
+	for (int skip = name[3] == 'N';; skip = 0) {
+		char *end;
+		long n = strtol(p, &end, 10);
+		if (!skip || !*end) return snprintf(out, 32, "%.*s (smoke)", (int)n, end), out;
+		p = end + n;
+	}
 }
 
 int main(int argc, char **argv)
@@ -993,9 +1175,11 @@ int main(int argc, char **argv)
 	*U(IMPORTS + 0x8000) = 0x1234abcd;
 	load(&hw, argv[1], "hw.dylib");
 	load(&cl, argv[1], "cstrike/cl_dlls/client.dylib");
+	load(&pm, argv[1], "valve/cl_dlls/particleman.dylib");
 	setenv("MAC32_X87SSE", "1", 1);
 	patch_goldsrc_x87_engine.apply(&hw);
 	patch_goldsrc_x87_client.apply(&cl);
+	patch_goldsrc_x87_particles.apply(&pm);
 
 	stub_gl();
 	g_cl = sym(&hw, "_cl"), g_time = g_cl + 0x2af94;

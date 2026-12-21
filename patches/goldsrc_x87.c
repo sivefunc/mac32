@@ -12,6 +12,11 @@
 // prediction, user commands, delta coding, interpolation, traces, hull checks
 // and the server stay with the original code.
 //
+// Smoke puffs are the one thing here that traces: each asks every frame whether
+// it hit a wall. particleman.dylib, which moves and draws them and nothing else,
+// has its own copy of the engine's function table, so only the entries in that
+// copy lead to the translated trace. Everyone else's lead to the original.
+//
 // Helpers that both sides use (VectorMA, QuaternionSlerp...) are not hooked: their translated
 // copies are reached only from the drawing functions that call them.
 //
@@ -20,6 +25,7 @@
 #include "../src/patches.h"
 #include "../src/x87sse.h"
 #include <string.h>
+#include <sys/mman.h>
 
 enum {
 	PRIVATE = 1,		// for translated callers only: leave the original in place
@@ -72,6 +78,14 @@ static const struct function engine[] = {
 	{ "_AddTEntity", 0xff3a0, 0x150, 0 },
 	{ "_R_DrawParticles", 0xdfc90, 0x1490, FROM_FILE },
 	{ "_tri_GL_Brightness", 0xfed50, 0x60, 0 },
+	{ "_tri_GL_Color4f", 0xfead0, 0x160, 0 },
+	// for particleman.dylib only, see give_particles_copies
+	{ "_PM_HullPointContents", 0x2a0f0, 0xd0, PRIVATE },
+	{ "_PM_RecursiveHullCheck", 0x2b790, 0x440, PRIVATE },
+	{ "_AngleVectorsTranspose", 0x24da0, 0x160, PRIVATE },
+	{ "__PM_PlayerTrace", 0x2ad10, 0xa80, PRIVATE },
+	{ "_PM_PlayerTrace", 0x2ac60, 0x70, PRIVATE },
+	{ "_EV_PlayerTrace", 0xffd00, 0x50, PRIVATE },
 	{ "_Draw_Frame", 0xa9040, 0x370, 0 },
 	{ "__Z19ScissorRect_TCoordsiiiiffffP6RECT_sP10TCoordRect", 0xbedd0, 0x380, 0 },
 	{ "__ZN13EngineSurface13drawPrintCharEiiiiffff", 0xbf7b0, 0x190, 0 },
@@ -82,6 +96,35 @@ static const struct function client[] = {
 	{ "__ZN11cl_entity_sC2ERKS_", 0x42790, 0x980, 0 },
 	{ "__Z15QuaternionSlerpPfS_fS_", 0x7e00, 0x290, PRIVATE },
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 0x5dfd0, 0x130, 0 },
+	{ "__Z11VectorScalePKffPf", 0x62f10, 0x30, PRIVATE },
+	{ "__ZN17CPartSmokeGrenade5ThinkEf", 0x61ed0, 0x230, 0 },
+};
+// All of it is effects: nothing in this library reaches the game's rules.
+static const struct function particles[] = {
+	{ "__Z11VectorScalePKffPf", 0x22f0, 0x30, 0 },
+	{ "__Z8VectorMAPKffS0_Pf", 0x2460, 0x30, 0 },
+	{ "__Z15VectorNormalizePf", 0x2400, 0x60, 0 },
+	{ "__Z12VectorAnglesPKfPf", 0x2320, 0xe0, 0 },
+	{ "__ZN8CFrustum21NormalizeFrustumPlaneEPA4_fi", 0xc20, 0x50, 0 },
+	{ "__ZN8CFrustum16CalculateFrustumEv", 0xc70, 0x640, 0 },
+	{ "__ZN8CFrustum18PointInsideFrustumEfff", 0x12b0, 0x70, 0 },
+	{ "__ZN8CFrustum19SphereInsideFrustumEffff", 0x1320, 0x70, 0 },
+	{ "__ZN8CFrustum18PlaneInsideFrustumEffff", 0x1390, 0x200, 0 },
+	{ "__ZN9ForceList11UpdateForceEf", 0x1db0, 0x140, 0 },
+	{ "__Z14ParticleSortFnPKvS0_", 0x2b30, 0x30, 0 },
+	{ "__ZN19CCoreTriangleEffect15CheckVisibilityEv", 0x3840, 0x170, 0 },
+	{ "__ZN19CCoreTriangleEffect4DrawEv", 0x39b0, 0x460, 0 },
+	{ "__ZN19CCoreTriangleEffect7AnimateEf", 0x3e10, 0x60, 0 },
+	{ "__ZN19CCoreTriangleEffect13AnimateAndDieEf", 0x3e70, 0x90, 0 },
+	{ "__ZN19CCoreTriangleEffect6ExpandEf", 0x3f00, 0x50, 0 },
+	{ "__ZN19CCoreTriangleEffect8ContractEf", 0x3f50, 0x50, 0 },
+	{ "__ZN19CCoreTriangleEffect4FadeEf", 0x3fa0, 0x80, 0 },
+	{ "__ZN19CCoreTriangleEffect4SpinEf", 0x4020, 0xe0, 0 },
+	{ "__ZN19CCoreTriangleEffect17CalculateVelocityEf", 0x4100, 0x140, 0 },
+	{ "__ZN19CCoreTriangleEffect14CheckCollisionEf", 0x4240, 0x630, 0 },
+	{ "__ZN19CCoreTriangleEffect5ThinkEf", 0x48a0, 0xa0, 0 },
+	{ "__ZN8CMiniMem10ApplyForceE6VectorS0_ff", 0x2db0, 0x390, 0 },
+	{ "__ZN8CMiniMem10ProcessAllEv", 0x2b60, 0x250, 0 },
 };
 
 // Is name in the comma-separated list (with or without its leading underscore)?
@@ -146,6 +189,41 @@ static int apply(struct image *img, const struct function *list, size_t count)
 static int apply_engine(struct image *img) { return apply(img, engine, sizeof engine / sizeof engine[0]); }
 static int apply_client(struct image *img) { return apply(img, client, sizeof client / sizeof client[0]); }
 
+enum { SETUP_COPIES = 0x1605, ANGLE_VECTORS = 0x60, EVENT_API = 0x150, PLAYER_TRACE = 0x3c, EVENT_API_SIZE = 0x58 };
+
+// Stands in for the memcpy of IParticleMan_Active::SetUp, which takes a copy of
+// the engine's function table. Sends the two costly entries to the translated copies.
+static void give_particles_copies(uint32_t *a, struct hres *r)
+{
+	uint8_t *table = memcpy(G2H(a[0]), G2H(a[1]), a[2]);
+	r->rax = a[0];
+	static g32 events;		// our own copy of event_api_t: the engine's is shared
+	g32 api, trace, angles;
+	memcpy(&angles, table + ANGLE_VECTORS, 4);
+	if ((angles = x87sse_copy(angles))) memcpy(table + ANGLE_VECTORS, &angles, 4);
+	memcpy(&api, table + EVENT_API, 4);
+	if (!api) return;
+	memcpy(&trace, G2H(api + PLAYER_TRACE), 4);
+	if (!(trace = x87sse_copy(trace))) return;
+	if (!events) events = low_pages(4096, PROT_READ | PROT_WRITE);
+	memcpy(G2H(events), G2H(api), EVENT_API_SIZE);
+	memcpy(G2H(events + PLAYER_TRACE), &trace, 4);
+	memcpy(table + EVENT_API, &events, 4);
+}
+
+static int apply_particles(struct image *img)
+{
+	int ok = apply(img, particles, sizeof particles / sizeof particles[0]);
+	if (ok == PATCH_OFF) return ok;
+	static const uint8_t before[] = { 0xc7, 0x44, 0x24, 0x08, 0x1c, 0x02, 0x00, 0x00, 0xe8 };	// movl $0x21c, 8(%esp); call memcpy
+	static struct hfn hook = R("particleman_setup_copy", give_particles_copies);
+	g32 setup = macho_local_sym(img, "__ZN19IParticleMan_Active5SetUpEP16cl_enginefuncs_s"), at = setup + SETUP_COPIES - 0x15e0;
+	if (!setup || memcmp(G2H(at + 1 - sizeof before), before, sizeof before)) return ok;
+	uint32_t d = hfn_stub(&hook) - (at + 5);
+	memcpy(G2H(at + 1), &d, 4);
+	return 1;
+}
+
 const struct guest_patch patch_goldsrc_x87_engine = {
 	.library = "hw.dylib",
 	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
@@ -159,4 +237,11 @@ const struct guest_patch patch_goldsrc_x87_client = {
 	.game = "Counter-Strike 1.6",
 	.what = "x87 drawing code as SSE2 (MAC32_X87SSE)",
 	.apply = apply_client,
+};
+const struct guest_patch patch_goldsrc_x87_particles = {
+	.library = "particleman.dylib",
+	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc",
+	.game = "Half-Life",
+	.what = "x87 smoke and particle code as SSE2 (MAC32_X87SSE)",
+	.apply = apply_particles,
 };

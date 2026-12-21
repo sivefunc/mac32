@@ -1329,6 +1329,12 @@ int x87sse_translate_extended(g32 fn, uint32_t size, struct x87sse_result *r)
 	return translate(fn, size, 1, r);
 }
 
+g32 x87sse_copy(g32 fn)
+{
+	const struct done *d = find_done(fn, 1);
+	return d ? d->entry : 0;
+}
+
 int x87sse_install(g32 fn, g32 entry)
 {
 	if (!fn || !entry) return 0;
