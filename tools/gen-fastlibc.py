@@ -4,7 +4,7 @@ import struct, subprocess, sys, tempfile, pathlib
 root = pathlib.Path(__file__).resolve().parents[1]
 with tempfile.TemporaryDirectory() as d:
     obj = pathlib.Path(d)/'f.o'
-    subprocess.run(['clang','-c','-target','i386-apple-macos10.6','-O2','-fno-stack-protector','-fno-builtin',
+    subprocess.run(['clang','-c','-target','i386-apple-macos10.6','-O2','-fno-stack-protector','-fno-builtin','-msse2','-ffreestanding',
                     '-fomit-frame-pointer','-Wall',str(root/'guest/fastlibc.c'),'-o',str(obj)],check=True)
     b = obj.read_bytes()
 magic, cpu, sub, ft, ncmds, sizeofcmds, flags = struct.unpack_from('<7I', b, 0)

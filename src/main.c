@@ -247,6 +247,8 @@ int main(int argc, char **argv)
 		int e4 = (int)gcall(macho_sym(xi, "_test_dynamic_cast"), 0);
 		fprintf(stderr, "exceptions: int %d (7), deep %d (42), rethrow %d (5), dynamic_cast %d (1)\n", e1, e2, e3, e4);
 		if (!(e1 == 7 && e2 == 42 && e3 == 5 && e4 == 1)) return 1;
+		if (!fastlibc_test()) return 1;
+		fprintf(stderr, "libc functions in guest code: ok\n");
 		if (getenv("MAC32_GL_BATCH_TEST") && !gl_batch_test(img)) return 1;
 		return !(f == 6 && n == 13 && d == 104);
 	}

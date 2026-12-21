@@ -24,6 +24,8 @@ struct hfn {
 void thunk_register(struct hfn *list, size_t n);
 extern void *gl_last_context;			// the CGL context the program last made current
 g32 hfn_stub(struct hfn *f);				// a stub for a dynamically made entry
+g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *));	// leaf libc calls as guest code (fastlibc.c)
+int fastlibc_test(void);
 #define REGISTER(list) thunk_register(list, sizeof list / sizeof list[0])
 
 void thunks_libc_init(void);

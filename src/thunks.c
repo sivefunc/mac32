@@ -17,7 +17,6 @@
 #include <os/lock.h>
 #include <time.h>
 #include <sys/mman.h>
-#include "fastlibc.h"
 
 uint64_t host_invoke(void *fn, const uint64_t ints[6], const double fps[8],
 		     const uint64_t *stk, long nstk, double *xmm0_out);
@@ -73,17 +72,9 @@ static g32 bind_entry(struct hfn *f)
 		f->idx = nhfn;
 		table[nhfn++] = f;
 		f->addr = gl_batch_stub(f->name, make_stub(f->idx));
-		if (f->kind != 'M' && !getenv("MAC32_NO_FASTLIBC")) {
-			// leaf libc calls answered by guest code, without crossing the bridge
-			static g32 fast_base;
-			for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++)
-				if (!strcmp(f->name, fastlibc_syms[i].name)) {
-					if (!fast_base) {
-						fast_base = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-						memcpy(G2H(fast_base), fastlibc_code, sizeof fastlibc_code);
-					}
-					f->addr = fast_base + fastlibc_syms[i].offset;
-				}
+		if (f->kind != 'M') {			// maybe guest code can answer without crossing the bridge
+			g32 fast = fastlibc_code_for(f->name, bind_entry);
+			if (fast) f->addr = fast;
 		}
 	}
 	return f->addr;
