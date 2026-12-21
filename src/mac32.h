@@ -46,6 +46,10 @@ typedef void (*rawfn)(uint32_t *args, struct hres *r);
 
 void cpu_init(void);
 void guestprof_start(void);	// diagnostic: MAC32_GUEST_PROFILE
+extern int guestprof_on;
+const char *guestprof_note(const char *call);
+// names the host work in progress for the profile; returns what it replaces
+static inline const char *guestprof_enter(const char *call) { return __builtin_expect(guestprof_on, 0) ? guestprof_note(call) : 0; }
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);
 void cpu_guest_stack_bounds(g32 *lo, g32 *hi);

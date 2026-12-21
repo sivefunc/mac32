@@ -9,12 +9,22 @@
 #include <unistd.h>
 
 enum { RING = 1 << 16 };
-static struct { double t; uint64_t ip; } ring[RING];
+static struct { double t; uint64_t ip; const char *call; } ring[RING];
 static volatile uint32_t head;
 static pthread_t target;
 static FILE *out;
+static const char *volatile current;	// host work in progress on the main thread
+int guestprof_on;
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+
+const char *guestprof_note(const char *call)
+{
+	if (!pthread_equal(pthread_self(), target)) return NULL;
+	const char *was = current;
+	current = call;
+	return was;
+}
 
 static void hit(int sig, siginfo_t *si, void *ucv)
 {
@@ -22,6 +32,7 @@ static void hit(int sig, siginfo_t *si, void *ucv)
 	uint32_t i = head;
 	ring[i % RING].t = now();
 	ring[i % RING].ip = ((ucontext_t *)ucv)->uc_mcontext->__ss.__rip;
+	ring[i % RING].call = current;
 	__sync_synchronize();
 	head = i + 1;
 }
@@ -30,6 +41,7 @@ static void *drive(void *arg)
 {
 	(void)arg;
 	uint32_t tail = 0;
+	sleep(10);	// signals during startup can interrupt the Steam connection
 	for (unsigned tick = 1;; tick++) {
 		usleep(1000);
 		pthread_kill(target, SIGPROF);
@@ -39,6 +51,7 @@ static void *drive(void *arg)
 			g32 off = 0;
 			const char *name = ip < 0x100000000ull ? macho_addr_name((g32)ip, &off) : "host";
 			fprintf(out, "%.6f %llx %s+%x ", ring[tail % RING].t, (unsigned long long)ip, name ? name : "stub", off);
+			if (ip >= 0x100000000ull) fprintf(out, "%s", ring[tail % RING].call ? ring[tail % RING].call : "-");
 			if (name && ip < 0x100000000ull)
 				for (int i = 0; i < 8; i++) fprintf(out, "%02x", ((uint8_t *)G2H((g32)ip))[i]);
 			fputc('\n', out);
@@ -56,6 +69,7 @@ void guestprof_start(void)
 	target = pthread_self();
 	struct sigaction sa = { .sa_sigaction = hit, .sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART };
 	sigaction(SIGPROF, &sa, NULL);
+	guestprof_on = 1;
 	pthread_t t;
 	pthread_create(&t, NULL, drive, NULL);
 	pthread_detach(t);

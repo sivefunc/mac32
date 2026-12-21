@@ -344,8 +344,11 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 {
 	struct hfn *h = table[idx];
 	uint64_t before = profile_calls ? profile_now() : 0;
+	const char *outer = guestprof_enter("(dispatch)");
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
+	guestprof_enter("(gl flush)");
 	gl_batch_before(h->name);
+	guestprof_enter(h->name);
 	ring[ring_n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	uint32_t qres = 0;
@@ -358,7 +361,9 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
+	guestprof_enter("(gl after)");
 	gl_batch_after(h, args, r->rax);
+	guestprof_enter(outer);
 	if (profile_calls) {
 		uint64_t after = profile_now();
 		profile_count[idx]++; profile_ns[idx] += after - before;
