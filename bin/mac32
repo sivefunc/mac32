@@ -144,6 +144,9 @@ cmd_run() {
 			export MAC32_WORLD_CULL=${MAC32_WORLD_CULL:-1}
 			# x87 code is ~20 ns per instruction under Rosetta: run the client's bone math natively
 			export MAC32_CLIENT_MATH=${MAC32_CLIENT_MATH:-1}
+			# and its other drawing code as SSE2, rounding to double instead of
+			# extended precision (patches/goldsrc_x87.c); MAC32_X87SSE=0 falls back to x87.
+			export MAC32_X87SSE=${MAC32_X87SSE:-1}
 		fi
 		appid=${STEAM_APPID:-$appid}		# STEAM_APPID=<id> by hand
 		[ -n "$appid" ] && export SteamAppId=$appid SteamGameId=$appid
