@@ -8,9 +8,13 @@
 // compute with doubles, so a stored float now and then differs in its last
 // bit, and a compare or integer conversion near a tie can go the other way.
 // tools/test-x87-render.c measures how far they drift.
-// Therefore only client-side drawing is on the lists below. Player movement,
+// Therefore the lists below hold client-side drawing only. Player movement,
 // prediction, user commands, delta coding, interpolation, traces, hull checks
 // and the server stay with the original code.
+//
+// The exception is a function that does no arithmetic. Loading a float, comparing
+// it and storing it gives the same bits either way, so a few busy ones outside
+// drawing are listed too, marked EXACT. The test demands that not one bit differs.
 //
 // Smoke puffs are the one thing here that traces: each asks every frame whether
 // it hit a wall. particleman.dylib, which moves and draws them and nothing else,
@@ -29,6 +33,7 @@
 
 enum {
 	PRIVATE = 1,		// for translated callers only: leave the original in place
+	EXACT = 0,		// a note, not a switch: only copies and compares floats, so not one bit can differ
 	FROM_FILE = 2,		// other patches put faster blocks inside; translate the code as shipped
 };
 struct function { const char *name; uint32_t at, size; int flags; };
@@ -39,7 +44,7 @@ static const struct function engine[] = {
 	{ "_VectorScale", 0x25650, 0x30, PRIVATE },
 	{ "_VectorNormalize", 0x255d0, 0x60, PRIVATE },
 	{ "_Length", 0x255b0, 0x20, PRIVATE },
-	{ "_VectorCompare", 0x25460, 0x40, PRIVATE },
+	{ "_VectorCompare", 0x25460, 0x40, EXACT },
 	{ "_SignbitsForPlane", 0xc75a0, 0x30, PRIVATE },
 	{ "_BoxOnPlaneSide", 0x243b0, 0x1b0, PRIVATE },
 	{ "_AngleVectors", 0x24bd0, 0x1d0, PRIVATE },
@@ -79,6 +84,27 @@ static const struct function engine[] = {
 	{ "_R_DrawParticles", 0xdfc90, 0x1490, FROM_FILE },
 	{ "_tri_GL_Brightness", 0xfed50, 0x60, 0 },
 	{ "_tri_GL_Color4f", 0xfead0, 0x160, 0 },
+	{ "_CrossProduct", 0x25570, 0x40, PRIVATE },
+	{ "_RotatePointAroundVector", 0xc5320, 0x320, PRIVATE },
+	{ "_InvertMatrix", 0x24560, 0x670, PRIVATE },
+	{ "_ScreenTransform", 0xe2ee0, 0x90, 0 },
+	{ "_R_LightStrength", 0x392b0, 0x1a0, 0 },
+	{ "_R_LightLambert", 0x39450, 0x390, 0 },
+	{ "_R_StudioChrome", 0x397e0, 0x2c0, 0 },
+	{ "_R_SetupGL", 0xc7f00, 0x7b0, 0 },
+	{ "_PVSNode", 0x2d8e0, 0xf0, 0 },
+	{ "_R_MarkLeaves", 0xd9290, 0x170, 0 },
+	{ "_R_DecalMPoly", 0xdc0f0, 0x140, 0 },
+	{ "_studioapi_GetViewInfo", 0x3fba0, 0x80, 0 },
+	{ "_tri_GL_Color4ub", 0xfecb0, 0xa0, 0 },
+	{ "__ZN13BaseUISurface15DrawUnicodeCharEw", 0x10d3c0, 0x190, 0 },
+	{ "__ZN13BaseUISurface13DrawPrintCharEiiiiffff", 0x10df30, 0x60, 0 },
+	// not drawing, but EXACT
+	{ "_CL_AddStateToEntlist", 0x846c0, 0x2e0, EXACT },
+	{ "_CL_SetSolidPlayers", 0x85150, 0x320, EXACT },
+	{ "_CL_FindInterpolationUpdates", 0x8aac0, 0xe0, EXACT },
+	{ "_CL_IsDevOverviewMode", 0x8b0f0, 0x50, EXACT },
+	{ "_hudGetClientTime", 0xb12f0, 0x30, EXACT },
 	// for particleman.dylib only, see give_particles_copies
 	{ "_PM_HullPointContents", 0x2a0f0, 0xd0, PRIVATE },
 	{ "_PM_RecursiveHullCheck", 0x2b790, 0x440, PRIVATE },
@@ -98,6 +124,31 @@ static const struct function client[] = {
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 0x5dfd0, 0x130, 0 },
 	{ "__Z11VectorScalePKffPf", 0x62f10, 0x30, PRIVATE },
 	{ "__ZN17CPartSmokeGrenade5ThinkEf", 0x61ed0, 0x230, 0 },
+	{ "__Z15VectorTransformPKfPA4_fPf", 0x7b60, 0x60, PRIVATE },
+	{ "_AngleVectors", 0x88280, 0x180, PRIVATE },
+	{ "__ZN20CStudioModelRenderer17StudioCalcBoneAdjEfPfPKhS2_h", 0x5d950, 0x200, 0 },
+	{ "__ZN20CStudioModelRenderer25StudioEstimateInterpolantEv", 0x5e550, 0x60, 0 },
+	{ "__ZN20CStudioModelRenderer19StudioEstimateFrameEP16mstudioseqdesc_t", 0x5e970, 0x110, 0 },
+	{ "__ZN20CStudioModelRenderer19StudioCalcRotationsEPA3_fPA4_fP16mstudioseqdesc_tP13mstudioanim_tf", 0x5e5b0, 0x260, 0 },
+	{ "__ZN20CStudioModelRenderer20StudioSetUpTransformEi", 0x5e2c0, 0x290, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioSetupBonesEv", 0x5ea80, 0xa70, 0 },
+	{ "__ZN24CGameStudioModelRenderer18StudioEstimateGaitEP14entity_state_s", 0x40690, 0x400, 0 },
+	{ "__ZN24CGameStudioModelRenderer17CalculateYawBlendEP14entity_state_s", 0x40bc0, 0x1b0, 0 },
+	{ "__ZN24CGameStudioModelRenderer17StudioProcessGaitEP14entity_state_s", 0x40d70, 0x110, 0 },
+	{ "__ZN24CGameStudioModelRenderer16StudioSetupBonesEv", 0x3f430, 0x1260, 0 },
+	{ "__ZN10CHudHealth9DrawRadarEf", 0x449d0, 0xb00, 0 },
+	{ "__ZN14CHudVGUI2Print15DrawVGUI2StringEPwiifff", 0x51de0, 0x890, 0 },
+	{ "_HUD_TempEntUpdate", 0x3e0a0, 0xd70, 0 },
+	{ "__ZN12CEnvironment10UpdateWindEv", 0x667f0, 0x3a0, 0 },
+	{ "__ZN13CBaseParticle7AnimateEf", 0x62af0, 0x30, 0 },
+	{ "__ZN13CBaseParticle13AnimateAndDieEf", 0x62b20, 0x30, 0 },
+	{ "__ZN13CBaseParticle6ExpandEf", 0x62b50, 0x30, 0 },
+	{ "__ZN13CBaseParticle8ContractEf", 0x62b80, 0x30, 0 },
+	{ "__ZN13CBaseParticle4FadeEf", 0x62bb0, 0x30, 0 },
+	{ "__ZN13CBaseParticle4SpinEf", 0x62be0, 0x30, 0 },
+	{ "__ZN13CBaseParticle17CalculateVelocityEf", 0x62c10, 0x30, 0 },
+	{ "__ZN13CBaseParticle14CheckCollisionEf", 0x62c40, 0x30, 0 },
+	{ "_HUD_ProcessPlayerState", 0x3dbc0, 0x1c0, EXACT },
 };
 // All of it is effects: nothing in this library reaches the game's rules.
 static const struct function particles[] = {
@@ -123,6 +174,17 @@ static const struct function particles[] = {
 	{ "__ZN19CCoreTriangleEffect17CalculateVelocityEf", 0x4100, 0x140, 0 },
 	{ "__ZN19CCoreTriangleEffect14CheckCollisionEf", 0x4240, 0x630, 0 },
 	{ "__ZN19CCoreTriangleEffect5ThinkEf", 0x48a0, 0xa0, 0 },
+	{ "__ZN19IParticleMan_Active9CoreThinkEP19CCoreTriangleEffectf", 0x1af0, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active11CoreAnimateEP19CCoreTriangleEffectf", 0x1b30, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active17CoreAnimateAndDieEP19CCoreTriangleEffectf", 0x1b50, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active10CoreExpandEP19CCoreTriangleEffectf", 0x1b70, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active12CoreContractEP19CCoreTriangleEffectf", 0x1b90, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active8CoreFadeEP19CCoreTriangleEffectf", 0x1bb0, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active8CoreSpinEP19CCoreTriangleEffectf", 0x1bd0, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active21CoreCalculateVelocityEP19CCoreTriangleEffectf", 0x1bf0, 0x20, 0 },
+	{ "__ZN19IParticleMan_Active18CoreCheckCollisionEP19CCoreTriangleEffectf", 0x1c10, 0x20, 0 },
+	{ "__Z12IsGamePausedv", 0x15b0, 0x30, 0 },
+	{ "__ZN19IParticleMan_Active6UpdateEv", 0x1650, 0xe0, 0 },
 	{ "__ZN8CMiniMem10ApplyForceE6VectorS0_ff", 0x2db0, 0x390, 0 },
 	{ "__ZN8CMiniMem10ProcessAllEv", 0x2b60, 0x250, 0 },
 };

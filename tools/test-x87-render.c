@@ -103,7 +103,7 @@ static void set_control_word(uint16_t cw) { __asm__ volatile("fldcw %0" : : "m"(
 
 // What the functions import. Results are rounded to double, as the loader's
 // thunks do, so both sides get the same.
-extern const uint8_t i_sin[], i_cos[], i_acos[], i_fmod[], i_sqrt[], i_atan2[], i_memcpy[], i_memset[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_time[], i_zero[], i_trace[], i_matrix[], i_end[];
+extern const uint8_t i_sin[], i_cos[], i_acos[], i_fmod[], i_sqrt[], i_atan2[], i_memcpy[], i_memset[], i_probe[], i_ret[], i_rect[], i_rect_null[], i_trap[], i_time[], i_zero[], i_entity[], i_strncpy[], i_trace[], i_matrix[], i_end[];
 __asm__(
 	".text\n.code32\n"
 	"_i_sin: fldl 4(%esp); fsin; jmp 1f\n"
@@ -128,6 +128,10 @@ __asm__(
 	"_i_trap: int3\n"
 	"_i_time: flds 0x5307f000; ret\n"			// NOW
 	"_i_zero: xor %eax, %eax; ret\n"
+	"_i_entity: mov $0x53001000, %eax; ret\n"		// ENT
+	"_i_strncpy: push %esi; push %edi; mov 12(%esp), %edi; mov 16(%esp), %esi; mov 20(%esp), %ecx; jecxz 5f\n"
+	"4: lodsb; stosb; test %al, %al; loopnz 4b; rep stosb\n"
+	"5: pop %edi; pop %esi; mov 4(%esp), %eax; ret\n"
 	"_i_trace: push %esi; push %edi; mov 28(%esp), %edi; mov $0x5307f100, %esi; mov $17, %ecx\n"	// TRACE
 	"	rep movsl; pop %edi; pop %esi; xor %eax, %eax; ret\n"
 	"_i_matrix: push %esi; push %edi; mov 12(%esp), %esi; and $1, %esi; shl $6, %esi; add $0x5307f200, %esi\n"	// MATRICES
@@ -139,6 +143,7 @@ static g32 import(const char *name)
 	static const struct { const char *name; const uint8_t *code; } known[] = {
 		{ "_sin", i_sin }, { "_cos", i_cos }, { "_acos", i_acos }, { "_fmod", i_fmod }, { "_sqrt", i_sqrt }, { "_atan2", i_atan2 }, { "_memcpy", i_memcpy }, { "_memset", i_memset },
 		{ "_CGRectIntersection", i_rect }, { "_CGRectIsNull", i_rect_null },
+		{ "___snprintf_chk", i_zero }, { "_strncpy", i_strncpy },
 	};
 	if (!strcmp(name, "___stack_chk_guard")) return IMPORTS + 0x8000;
 	for (size_t i = 0; i < sizeof known / sizeof known[0]; i++)
@@ -267,13 +272,13 @@ static g32 sym(struct image *img, const char *name)
 
 // ---- the copies ----
 
-static struct copy { g32 fn, entry; int hooked; } copies[128];
+static struct copy { g32 fn, entry; int hooked; } copies[256];
 static unsigned ncopies;
 
 static int note_translate(g32 fn, uint32_t size, struct x87sse_result *r)
 {
 	int ok = x87sse_translate_extended(fn, size, r);
-	assert(ncopies < 128);
+	assert(ncopies < 256);
 	if (ok) copies[ncopies++] = (struct copy){ fn, r->entry, 0 };
 	return ok;
 }
@@ -956,14 +961,246 @@ static void t_EV_PlayerTrace(void)
 	ints(OUT, 4), floats(OUT + 16, 8), ints(OUT + 48, 5);
 }
 
+// ---- functions that only copy and compare: these must not differ at 64-bit either ----
+
+// What a pointer in the library's __nl_symbol_ptr leads to, for globals without a name.
+static g32 global(const struct image *img, uint32_t slot) { return *U(img->base + slot); }
+static g32 code(const uint8_t *stub) { return IMPORTS + (g32)(stub - i_sin); }
+
+// Floats, and integers, which look like denormals to a float load
+static void anything(g32 a, int bytes)
+{
+	for (int i = 0; i < bytes / 4; i++) {
+		uint32_t u = below(3) ? bits(coord()) : below(2) ? rnd() : below(4096);
+		U(a)[i] = (u & 0x7f800000) == 0x7f800000 ? 0 : u;	// no NaN or infinity
+	}
+}
+static void t_CL_AddStateToEntlist(void)
+{
+	anything(A, 0x154), anything(OUT, 0xe0);
+	uint32_t n = below(512);
+	g32 model = MODEL;
+	memset(G2H(model), 0, 0x60);
+	strcpy((char *)G2H(model), "models/player.mdl");
+	*U(model + 0x44) = below(4), *U(model + 0x50) = rnd();
+	U(A)[1] = below(64), *U(A + 0x28) = n;
+	H(A + 0x3a)[0] = (int16_t)below(6);
+	*U(g_cl + 0x1a34e0) = 32, *U(g_cl + 0x19ccac + 4 * n) = model;
+	ARGS(OUT, A);
+	ints(OUT, 0xe0 / 4);
+}
+static void t_CL_SetSolidPlayers(void)
+{
+	uint32_t frame = below(8), first = below(4);
+	g32 players = sym(&hw, "_predicted_players");
+	*F(global(&hw, 0x18664c) + 12) = 1;
+	*U(global(&hw, 0x1862b8)) = PMOVE;
+	*U(PMOVE + 0x24c) = first;
+	*U(g_cl + 0x2ab28) = frame, *U(g_cl + 0x19bca8) = below(32);
+	anything(players, 32 * 0x28);
+	for (g32 i = 0; i < 32; i++) {
+		*U(players + 0x28 * i + 0x04) = below(4) ? 2 : 0;	// solid
+		*U(players + 0x28 * i + 0x08) = below(4);		// hull
+		*U(players + 0x28 * i + 0x0c) = below(4) != 0;		// active
+	}
+	anything(g_cl + 0x2b10c + frame * 0x42b8 - 0x150, 32 * 0x154 + 4);
+	anything(global(&hw, 0x1861e8), 48), anything(global(&hw, 0x1861e4), 48);
+	memset(G2H(PMOVE + 0x250), 0, 36 * 0xe0);
+	ARGS(below(4) ? below(32) : ~0u);
+	ints(PMOVE + 0x24c, 1);
+	for (g32 i = 0; i < 36; i += 1) if (nouts < 16 && i % 3 == 0) ints(PMOVE + 0x250 + 0xe0 * i, 3 * 0xe0 / 4);
+}
+static void t_CL_FindInterpolationUpdates(void)
+{
+	uint32_t newest = below(64);
+	float now = uniform(1, 3600), t = now;
+	*U(ENT + 0x404) = newest;
+	for (uint32_t i = 0; i < 64; i++) {
+		F(ENT + 0x408 + 0x1c * ((newest - i) & 63))[0] = below(40) ? t : 0;
+		if (below(8)) t -= uniform(0, 0.05f);
+	}
+	float at = below(3) ? now - uniform(-0.05f, 1) : F(ENT + 0x408 + 0x1c * below(64))[0];
+	memset(G2H(OUT), 0, 12);
+	ARGS(ENT, bits(at), OUT, OUT + 4, OUT + 8);
+	ints(OUT, 3);
+}
+static void t_CL_IsDevOverviewMode(void)
+{
+	float some[] = { 0, 1, 2, -0.0f };
+	*F(sym(&hw, "_dev_overview") + 12) = some[below(4)];
+	*F(global(&hw, 0x186204) + 12) = some[below(4)];
+	*U(global(&hw, 0x186010) + 0x4384) = below(2);
+}
+static void t_hudGetClientTime(void) { *U(global(&hw, 0x186030) + 0xd8) = code(i_ret); }
+static void t_HUD_ProcessPlayerState(void)
+{
+	anything(A, 0x154), anything(OUT, 0x154);
+	uint32_t n = below(32);
+	*U(A + 4) = n, *U(ENT) = below(2) ? n : below(32);
+	*U(OUT + 4) = n;
+	*U(global(&cl, 0xf4008) + 0xcc) = code(i_entity);
+	H(global(&cl, 0xf41c4) + 0x74 * n + 0x2a)[0] = (int16_t)below(4);
+	ARGS(OUT, A);
+	ints(OUT, 0x154 / 4), ints(sym(&cl, "_iOnTrain") + 4 * n, 1);
+	ints(global(&cl, 0xf419c), 1), ints(global(&cl, 0xf4014), 1), ints(global(&cl, 0xf4018), 1), ints(global(&cl, 0xf4238), 1);
+}
+static void t_PVSNode(void)
+{
+	world();
+	*U(global(&hw, 0x1862dc)) = 5;
+	for (g32 n = 0; n < NNODES; n++) *U(NODES + 0x40 * n + 4) = below(8) ? 5 : 4, *U(NODES + 0x40 * n) = 0;
+	*U(NODES + 0x40 * NNODES + 4) = 5, *I(NODES + 0x40 * NNODES) = -1 - (int)below(3);
+	for (int k = 0; k < 3; k++) F(A)[k] = coord_in(WORLD / 2), F(A)[3 + k] = F(A)[k] + uniform(0, 100);
+	ARGS(NODES, A, A + 12);
+}
+static void t_studioapi_GetViewInfo(void)
+{
+	anything(g_r_origin, 12), anything(g_vup, 12), anything(g_vright, 12), anything(g_vpn, 12);
+	ARGS(OUT, OUT + 12, OUT + 24, OUT + 36);
+	ints(OUT, 12);
+}
+
+// ---- more of the studio renderer ----
+
+static void t_ScreenTransform(void)
+{
+	matrix(global(&hw, 0x1874cc));
+	F(global(&hw, 0x1874cc))[12] = coord(), F(global(&hw, 0x1874cc))[13] = coord(), F(global(&hw, 0x1874cc))[15] = coord();
+	coords(A, 3, 4096);
+	ARGS(A, OUT);
+	floats(OUT, 2);
+}
+static void t_R_LightStrength(void)
+{
+	uint32_t bone = below(16), frame = 1 + below(1000), n = below(4);
+	g32 age = sym(&hw, "_lightage"), pos = sym(&hw, "_lightbonepos");
+	*U(global(&hw, 0x186434)) = frame;
+	matrix(global(&hw, 0x186408) + 48 * bone);
+	*U(age + 4 * bone) = below(4) ? 0 : frame;
+	*U(sym(&hw, "_numlights")) = n;
+	for (g32 i = 0; i < 3; i++) coords(LIGHTS + 0x28 * i, 3, 1024), *U(sym(&hw, "_locallight") + 4 * i) = LIGHTS + 0x28 * i;
+	coords(pos + 36 * bone, 9, 100), coords(A, 3, 64);
+	memset(G2H(OUT), 0, 64);
+	ARGS(bone, A, OUT);
+	floats(OUT, 12), floats(pos + 36 * bone, 9), ints(age + 4 * bone, 1);
+}
+static void t_R_LightLambert(void)
+{
+	g32 up = global(&hw, 0x186358), down = global(&hw, 0x1863c8);
+	for (int i = 0; i < 1024; i++) I(up)[i] = i, I(down)[i] = i;
+	uint32_t n = below(4);
+	*U(sym(&hw, "_numlights")) = n;
+	for (g32 i = 0; i < 3; i++) {
+		coords(A + 16 * i, 3, 200), F(A + 16 * i)[3] = below(2) ? 0 : uniform(0, 1);
+		F(sym(&hw, "_locallightR2"))[i] = uniform(10, 40000);
+		for (int k = 0; k < 3; k++) I(sym(&hw, "_locallinearlight"))[3 * i + (g32)k] = (int)below(1024);
+	}
+	direction(A + 64);
+	for (int k = 0; k < 3; k++) F(A + 80)[k] = uniform(0, 1);
+	ARGS(A, A + 64, A + 80, OUT);
+	floats(OUT, 3), floats(A, 12);
+}
+static void t_R_StudioChrome(void)
+{
+	uint32_t bone = below(16), frame = 1 + below(1000);
+	g32 age = sym(&hw, "_chromeage"), up = sym(&hw, "_r_chromeup") + 12 * bone, right = sym(&hw, "_r_chromeright") + 12 * bone;
+	*U(global(&hw, 0x186434)) = frame, *U(age + 4 * bone) = below(4) ? 0 : frame;
+	matrix(global(&hw, 0x186408) + 48 * bone);
+	for (int k = 0; k < 3; k++) F(global(&hw, 0x186408) + 48 * bone)[4 * k + 3] = coord_in(300);
+	coords(sym(&hw, "_g_ChromeOrigin"), 3, 300);
+	direction(g_vright), direction(up), direction(right), direction(A);
+	ARGS(OUT, bone, A);
+	ints(OUT, 2), floats(up, 3), floats(right, 3);
+}
+static void t_tri_GL_Color4ub(void)
+{
+	ARGS(below(256), below(256), below(256), below(256));
+	for (uint32_t i = 0; i < 4; i++) floats(global(&hw, 0x1877dc + 4 * i), 1);
+}
+
+enum { SELF = A, INFO = ARENA + 0x9000, VTABLE = ARENA + 0xa000, SEQ = HDR + 0x400 };
+static void renderer(void)	// CStudioModelRenderer with an entity, a model and a player
+{
+	entity();
+	double now = *D(g_time);
+	memset(G2H(SELF), 0, 0x1000);
+	*U(SELF) = VTABLE;
+	for (g32 i = 0; i < 64; i++) U(VTABLE)[i] = code(i_ret);
+	double before = now - (below(8) ? uniform(0, 0.03f) : 0);
+	memcpy(G2H(SELF + 4), &now, 8), memcpy(G2H(SELF + 12), &before, 8);
+	*U(SELF + 0x14) = below(4) != 0, *U(SELF + 0x18) = below(2), *U(SELF + 0x1c) = 7;
+	*U(SELF + 0x2c) = ENT, *U(SELF + 0x34) = INFO, *U(SELF + 0x40) = HDR;
+	F(SELF + 0x3c)[0] = below(4) ? coord_in(20) : 0;	// m_flGaitMovement
+	F(ENT + 0x30c)[0] = (float)now - uniform(-0.05f, 1);	// animtime
+	F(ENT + 0xb10)[0] = F(ENT + 0x30c)[0] - (below(4) ? 0.1f : 0);
+	F(ENT + 0x310)[0] = below(2) ? 1 : uniform(0, 2);	// framerate
+	F(ENT + 0x2e0)[0] = uniform(0, 256);			// frame
+	*U(ENT + 0x2dc) = below(120);				// sequence
+	F(ENT + 0x11c)[0] = uniform(0, 1);
+	anything(INFO, 0x200);
+	*U(INFO + 0x178) = below(8) ? 6 : 7;
+	for (int k = 0; k < 3; k++) F(INFO + 0x188)[k] = F(ENT + 0xb48)[k] + coord_in(4);
+	if (!below(4)) F(INFO + 0x188)[0] = F(ENT + 0xb48)[0], F(INFO + 0x188)[1] = F(ENT + 0xb48)[1];
+	F(INFO + 0x180)[0] = uniform(0, 60), F(INFO + 0x184)[0] = angle();
+	*U(HDR + 0xa8) = SEQ - HDR;
+	for (g32 i = 0; i < 4; i++) {				// mstudioseqdesc_t
+		g32 q = SEQ + 0xb0 * i;
+		memset(G2H(q), 0, 0xb0);
+		F(q + 0x20)[0] = uniform(1, 60), *U(q + 0x24) = below(2), *U(q + 0x38) = 1 + below(60);
+		F(q + 0x4c)[0] = below(2) ? uniform(1, 300) : 0;
+	}
+	*U(A + 0xf00 + 0xb8) = below(4);			// the player state's gaitsequence
+	coords(A + 0xf00 + 0x70, 3, 300);
+}
+static void t_StudioCalcBoneAdj(void)
+{
+	renderer();
+	uint32_t n = below(9);
+	*U(HDR + 0x94) = n, *U(HDR + 0x98) = 0x800;
+	for (g32 i = 0; i < n; i++) {
+		static const uint32_t types[] = { 1, 2, 4, 8, 16, 32 };
+		g32 c = HDR + 0x800 + 24 * i;
+		*U(c + 4) = types[below(6)] | (below(2) ? 0x8000 : 0), *U(c + 0x14) = below(5);
+		F(c)[2] = uniform(-180, 180), F(c)[3] = uniform(-180, 180);
+	}
+	U(OUT + 0x100)[0] = rnd(), U(OUT + 0x100)[1] = rnd(), U(OUT + 0x110)[0] = rnd(), U(OUT + 0x110)[1] = rnd();
+	memset(G2H(OUT), 0, 32);
+	ARGS(SELF, bits(uniform(0, 1)), OUT, OUT + 0x100, OUT + 0x110, below(256));
+	floats(OUT, 8);
+}
+static void t_StudioEstimateInterpolant(void) { renderer(); ARGS(SELF); }
+static void t_StudioEstimateFrame(void) { renderer(); ARGS(SELF, SEQ); }
+static void t_StudioSetUpTransform(void)
+{
+	renderer();
+	g32 self = ARENA + 0x50000, rotation = OUT, alias = OUT + 0x100, view = sym(&cl, "__ZZN20CStudioModelRenderer20StudioSetUpTransformEiE10viewmatrix");
+	*U(sym(&cl, "_IEngineStudio") + 0xa0) = code(i_zero);	// IsHardware
+	*U(ENT + 0x308) = below(2);
+	for (int k = 0; k < 3; k++) F(ENT + 0x2cc)[k] = angle();
+	*U(self + 0x2c) = ENT;
+	F(self + 0x405c)[0] = uniform(100, 1000), F(self + 0x4060)[0] = uniform(100, 1000);
+	direction(self + 0x4064), direction(self + 0x4070), direction(self + 0x407c), coords(self + 0x4088, 3, 4096);
+	*U(self + 0x409c) = rotation, *U(self + 0x40a0) = alias;
+	ARGS(self, below(2));
+	floats(rotation, 12), floats(alias, 12), floats(view, 12);
+}
+static void gait(void)
+{
+	renderer();
+	ARGS(SELF, A + 0xf00);
+	floats(INFO + 0x180, 5), floats(SELF + 0x3c, 1), floats(ENT + 0xb58, 1), floats(ENT + 0xb2c, 1), floats(ENT + 0x11c, 1);
+	ints(ENT + 0x31c, 1);
+}
+
 static const struct test {
 	const char *name;
 	void (*setup)(void);
 	int returns;
 	struct image *img;
+	int exact;		// not one bit may differ at 64-bit precision either
 } tests[] = {
-#define T(f, r) { "_" #f, t_##f, r, &hw }
-	T(VectorMA, NOTHING), T(VectorScale, NOTHING), T(VectorNormalize, FLOAT), T(Length, FLOAT), T(VectorCompare, INT),
+#define T(f, r) { "_" #f, t_##f, r, &hw, 0 }
+	T(VectorMA, NOTHING), T(VectorScale, NOTHING), T(VectorNormalize, FLOAT), T(Length, FLOAT),
 	T(SignbitsForPlane, INT), T(BoxOnPlaneSide, INT), T(AngleVectors, NOTHING), T(R_CullBox, INT),
 	T(SurfaceAtPoint, INT), T(RecursiveLightPoint, NOTHING), T(R_LightVec, NOTHING),
 	T(R_StudioSetupLighting, NOTHING), T(R_StudioEntityLight, NOTHING), T(R_StudioCheckBBox, INT),
@@ -971,13 +1208,26 @@ static const struct test {
 	T(DrawGLSolidPoly, NOTHING), T(DrawGLPolyScroll, NOTHING), T(Intersect, NOTHING), T(SHClip, INT),
 	T(R_DecalVertsClip, INT), T(R_MarkLights, NOTHING), T(R_RotateForEntity, NOTHING), T(R_GetSpriteAxes, NOTHING),
 	T(R_SpriteColor, NOTHING), T(AddTEntity, NOTHING), T(R_DrawParticles, NOTHING), T(tri_GL_Brightness, NOTHING),
-	{ "__Z19ScissorRect_TCoordsiiiiffffP6RECT_sP10TCoordRect", t_ScissorRect_TCoords, INT, &hw },
-	{ "__ZN13EngineSurface13drawPrintCharEiiiiffff", t_drawPrintChar, NOTHING, &hw },
-	{ "__ZN11cl_entity_sC2ERKS_", t_cl_entity, NOTHING, &cl },
-	{ "__Z15QuaternionSlerpPfS_fS_", t_QuaternionSlerp, NOTHING, &cl },
-	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl },
+	{ "__Z19ScissorRect_TCoordsiiiiffffP6RECT_sP10TCoordRect", t_ScissorRect_TCoords, INT, &hw, 0 },
+	{ "__ZN13EngineSurface13drawPrintCharEiiiiffff", t_drawPrintChar, NOTHING, &hw, 0 },
+	{ "__ZN11cl_entity_sC2ERKS_", t_cl_entity, NOTHING, &cl, 0 },
+	{ "__Z15QuaternionSlerpPfS_fS_", t_QuaternionSlerp, NOTHING, &cl, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl, 0 },
 	T(tri_GL_Color4f, NOTHING), T(PM_HullPointContents, INT), T(PM_RecursiveHullCheck, INT), T(EV_PlayerTrace, NOTHING),
-#define P(name, t, r) { name, t, r, &pm }
+	T(PVSNode, INT), T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(tri_GL_Color4ub, NOTHING),
+#define EXACTLY(f, r, img) { "_" #f, t_##f, r, img, 1 }
+	EXACTLY(VectorCompare, INT, &hw), EXACTLY(CL_AddStateToEntlist, NOTHING, &hw), EXACTLY(CL_SetSolidPlayers, NOTHING, &hw),
+	EXACTLY(CL_FindInterpolationUpdates, INT, &hw), EXACTLY(CL_IsDevOverviewMode, INT, &hw), EXACTLY(hudGetClientTime, FLOAT, &hw),
+	EXACTLY(HUD_ProcessPlayerState, NOTHING, &cl), EXACTLY(studioapi_GetViewInfo, NOTHING, &hw),
+#define STUDIO(name, t, r) { name, t, r, &cl, 0 }
+	STUDIO("__ZN20CStudioModelRenderer17StudioCalcBoneAdjEfPfPKhS2_h", t_StudioCalcBoneAdj, NOTHING),
+	STUDIO("__ZN20CStudioModelRenderer25StudioEstimateInterpolantEv", t_StudioEstimateInterpolant, FLOAT),
+	STUDIO("__ZN20CStudioModelRenderer19StudioEstimateFrameEP16mstudioseqdesc_t", t_StudioEstimateFrame, FLOAT),
+	STUDIO("__ZN20CStudioModelRenderer20StudioSetUpTransformEi", t_StudioSetUpTransform, NOTHING),
+	STUDIO("__ZN24CGameStudioModelRenderer18StudioEstimateGaitEP14entity_state_s", gait, NOTHING),
+	STUDIO("__ZN24CGameStudioModelRenderer17CalculateYawBlendEP14entity_state_s", gait, NOTHING),
+	STUDIO("__ZN24CGameStudioModelRenderer17StudioProcessGaitEP14entity_state_s", gait, NOTHING),
+#define P(name, t, r) { name, t, r, &pm, 0 }
 	P("__Z11VectorScalePKffPf", t_VectorScale, NOTHING), P("__Z8VectorMAPKffS0_Pf", t_VectorMA, NOTHING),
 	P("__Z15VectorNormalizePf", t_VectorNormalize, FLOAT), P("__Z12VectorAnglesPKfPf", t_VectorAngles, NOTHING),
 	P("__ZN8CFrustum21NormalizeFrustumPlaneEPA4_fi", t_NormalizeFrustumPlane, NOTHING),
@@ -1158,7 +1408,7 @@ static const char *label(const char *name)	// shortens the mangled ones
 	for (int skip = name[3] == 'N';; skip = 0) {
 		char *end;
 		long n = strtol(p, &end, 10);
-		if (!skip || !*end) return snprintf(out, 32, "%.*s (smoke)", (int)n, end), out;
+		if (!skip || !*end) return snprintf(out, 32, "%.*s%s", (int)n, end, strstr(name, "Renderer") ? "" : " (smoke)"), out;
 		p = end + n;
 	}
 }
@@ -1200,6 +1450,7 @@ int main(int argc, char **argv)
 		struct stats strict = compare(t, fn, copy, inputs / 10, 0x27f), s = compare(t, fn, copy, inputs, 0x37f);
 		double x87 = cost(t, fn), sse = cost(t, copy);
 		failed |= strict.runs_differ != 0;
+		if (t->exact && (s.runs_differ || s.returns_differ)) printf("%-28s must be exact, and is not\n", ""), failed = 1;
 		printf("%-28s %8llu | %8.4f%% %10.3g %10.3g | %9llu %9llu %9llu | %9llu %11llu | %.0f -> %.0f\n", label(t->name), strict.runs_differ,
 		       s.values ? 100.0 * (double)s.floats_differ / (double)s.values : 0, s.abs, s.rel, s.ints, s.ints_differ, s.max_int,
 		       s.runs_differ, s.runs, x87, sse);
