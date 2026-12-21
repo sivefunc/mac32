@@ -81,9 +81,11 @@ static void init_sF(g32 a)
 	gfile_bind(a + 2 * GFILE_SIZE, stderr);
 }
 
+uint32_t files_created;
 static void t_fopen(uint32_t *args, struct hres *r)
 {
 	FILE *f = fopen(G2H(A(0)), G2H(A(1)));
+	if (*(char *)G2H(A(1)) != 'r') files_created++;
 	if (!f) LOG("fopen(%s, %s): %s\n", (char *)G2H(A(0)), (char *)G2H(A(1)), strerror(errno));	// with -v
 	RET(gfile_new(f));
 }

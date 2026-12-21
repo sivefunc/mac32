@@ -16,6 +16,7 @@
 #import <Carbon/Carbon.h>
 #include <sys/mount.h>
 #include <dlfcn.h>
+#include <pthread.h>
 #include "thunks.h"
 
 #define FIX2D(f) ((double)(int32_t)(f) / 65536.0)
@@ -140,8 +141,10 @@ static void t_ATSUFindFontFromName(uint32_t *args, struct hres *r)
 	*(uint32_t *)G2H(A(6)) = id;
 	RET(id ? 0 : -8796);
 }
+static void forget_fonts(void);
 static void t_ATSFontActivateFromFileReference(uint32_t *args, struct hres *r)
 {
+	forget_fonts();
 	char path[PATH_MAX];
 	if (FSRefMakePath(G2H(A(0)), (UInt8 *)path, sizeof path)) { RET(-43); return; }	// fnfErr
 	CFURLRef u = CFURLCreateFromFileSystemRepresentation(NULL, (UInt8 *)path, (CFIndex)strlen(path), false);
@@ -157,6 +160,7 @@ static void t_ATSFontActivateFromFileReference(uint32_t *args, struct hres *r)
 
 static void t_ATSFontActivateFromMemory(uint32_t *args, struct hres *r)
 {
+	forget_fonts();
 	CFDataRef d = CFDataCreate(NULL, G2H(A(0)), A(1));
 	CGDataProviderRef p = CGDataProviderCreateWithCFData(d);
 	CGFontRef f = CGFontCreateWithDataProvider(p);
@@ -219,6 +223,68 @@ static struct layout *layouts[4096];
 static struct style *S(g32 h) { return h >= SBASE && h - SBASE < 4096 ? styles[h - SBASE] : NULL; }
 static struct layout *L(g32 h) { return h >= LBASE && h - LBASE < 4096 ? layouts[h - LBASE] : NULL; }
 
+// Games measure and draw one character at a time, each in a new layout of the
+// same few styles: keep the fonts, and the lines of single characters. Main thread only.
+struct look { uint32_t font; int traits; double size; };
+static struct { struct look look; CTFontRef font; } kept_fonts[64];
+static struct { struct look look; float rgb[3]; UniChar ch; CTLineRef line; } kept_lines[1024];
+static int main_thread(void) { return pthread_main_np(); }
+static struct look look_of(const struct style *s)
+{
+	return (struct look){ s ? s->font : 0, (s && s->bold ? kCTFontBoldTrait : 0) | (s && s->italic ? kCTFontItalicTrait : 0), s ? s->size : 12 };
+}
+static int same_look(struct look a, struct look b) { return a.font == b.font && a.traits == b.traits && a.size == b.size; }
+static void forget_fonts(void)		// a font was added
+{
+	for (int i = 0; i < 64; i++) if (kept_fonts[i].font) { CFRelease(kept_fonts[i].font); kept_fonts[i].font = NULL; }
+	for (int i = 0; i < 1024; i++) if (kept_lines[i].line) { CFRelease(kept_lines[i].line); kept_lines[i].line = NULL; }
+}
+
+static CTFontRef new_style_font(struct style *s);
+
+// The first drawing of a character takes 25 us, later ones 2, whichever thread drew
+// it first. GoldSrc draws each when it first appears, up to 50 in one frame, so its
+// fonts are drawn once in the background as soon as it has made them.
+static void draw_all(void *ctx)
+{
+	@autoreleasepool {
+		struct style *s = ctx;
+		CTFontRef f = new_style_font(s);
+		CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+		CGContextRef c = CGBitmapContextCreate(NULL, 128, 128, 8, 512, space, kCGImageAlphaPremultipliedLast);
+		CGColorRef color = CGColorCreateGenericRGB(s->rgb[0], s->rgb[1], s->rgb[2], 1);
+		NSDictionary *at = @{ (id)kCTFontAttributeName: (id)f, (id)kCTForegroundColorAttributeName: (id)color };
+		for (UniChar ch = '!'; c && ch <= 0xff; ch++) {
+			if (ch > '~' && ch < 0xa1) continue;
+			NSAttributedString *as = [[NSAttributedString alloc] initWithString:[NSString stringWithCharacters:&ch length:1] attributes:at];
+			CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef)as);
+			CGContextSetTextPosition(c, 0, 32);
+			CTLineDraw(line, c);
+			CFRelease(line);
+			[as release];
+		}
+		CGColorRelease(color);
+		if (c) CGContextRelease(c);
+		CGColorSpaceRelease(space);
+		CFRelease(f);
+		free(s);
+	}
+}
+static void draw_ahead(const struct style *s)
+{
+	static struct look done[64];
+	static unsigned n;
+	struct look k = look_of(s);
+	if (!main_thread() || n == 64) return;
+	for (unsigned i = 0; i < n; i++) if (same_look(done[i], k)) return;
+	done[n++] = k;
+	static dispatch_queue_t queue;
+	if (!queue) queue = dispatch_queue_create("mac32.fonts", dispatch_queue_attr_make_with_qos_class(NULL, QOS_CLASS_UTILITY, 0));
+	struct style *copy = malloc(sizeof *copy);
+	*copy = *s;
+	dispatch_async_f(queue, copy, draw_all);
+}
+
 static void t_ATSUCreateStyle(uint32_t *args, struct hres *r)
 {
 	for (uint32_t i = 1; i < 4096; i++)
@@ -252,6 +318,7 @@ static void t_ATSUSetAttributes(uint32_t *args, struct hres *r)
 		case 288: { float *c = v; for (int k = 0; k < 3; k++) s->rgb[k] = c[k]; break; }	// kATSURGBAlphaColorTag
 		default: break;
 		}
+		if (s->font && tags[i] == 288) draw_ahead(s);	// GoldSrc sets the color last
 	}
 	RET(0);
 }
@@ -295,7 +362,7 @@ static void t_ATSUSetLayoutControls(uint32_t *args, struct hres *r)
 	RET(0);
 }
 
-static CTFontRef style_font(struct style *s)
+static CTFontRef new_style_font(struct style *s)
 {
 	CTFontRef f = font_at(s ? s->font : 0, s ? s->size : 12);
 	CTFontSymbolicTraits t = (s && s->bold ? kCTFontBoldTrait : 0) | (s && s->italic ? kCTFontItalicTrait : 0);
@@ -305,20 +372,46 @@ static CTFontRef style_font(struct style *s)
 	}
 	return f;
 }
+static CTFontRef style_font(struct style *s)
+{
+	if (!main_thread()) return new_style_font(s);
+	struct look k = look_of(s);
+	unsigned at = (k.font * 31 + (unsigned)k.traits * 7 + (unsigned)(k.size * 4)) % 64;
+	if (!kept_fonts[at].font || !same_look(kept_fonts[at].look, k)) {
+		if (kept_fonts[at].font) CFRelease(kept_fonts[at].font);
+		kept_fonts[at].look = k, kept_fonts[at].font = new_style_font(s);
+	}
+	return CFRetain(kept_fonts[at].font);
+}
+static CTLineRef new_line(struct layout *l);
 static CTLineRef layout_line(struct layout *l)
 {
 	if (l->line) return l->line;
+	if (l->len != 1 || !main_thread()) return l->line = new_line(l);
+	struct look k = look_of(l->style);
+	static const float black[3];
+	const float *rgb = l->style ? l->style->rgb : black;
+	unsigned at = (l->text[0] + k.font * 131 + (unsigned)k.traits * 257 + (unsigned)(k.size * 4) * 37) % 1024;
+	if (!kept_lines[at].line || kept_lines[at].ch != l->text[0] || !same_look(kept_lines[at].look, k) || memcmp(kept_lines[at].rgb, rgb, sizeof black)) {
+		if (kept_lines[at].line) CFRelease(kept_lines[at].line);
+		kept_lines[at].look = k, kept_lines[at].ch = l->text[0], kept_lines[at].line = new_line(l);
+		memcpy(kept_lines[at].rgb, rgb, sizeof black);
+	}
+	return l->line = CFRetain(kept_lines[at].line);
+}
+static CTLineRef new_line(struct layout *l)
+{
 	CTFontRef f = style_font(l->style);
 	CGColorRef c = CGColorCreateGenericRGB(l->style ? l->style->rgb[0] : 0, l->style ? l->style->rgb[1] : 0,
 					       l->style ? l->style->rgb[2] : 0, 1);
 	NSDictionary *at = @{ (id)kCTFontAttributeName: (id)f, (id)kCTForegroundColorAttributeName: (id)c };
 	NSString *s = [NSString stringWithCharacters:l->text length:l->len];
 	NSAttributedString *as = [[NSAttributedString alloc] initWithString:s attributes:at];
-	l->line = CTLineCreateWithAttributedString((CFAttributedStringRef)as);
+	CTLineRef line = CTLineCreateWithAttributedString((CFAttributedStringRef)as);
 	[as release];
 	CFRelease(f);
 	CGColorRelease(c);
-	return l->line;
+	return line;
 }
 static void t_ATSUDrawText(uint32_t *args, struct hres *r)
 {

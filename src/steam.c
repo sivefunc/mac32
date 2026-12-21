@@ -494,8 +494,14 @@ static void ask_or_remember(const struct smethod *m, void *fn, void *self, const
 		r->rax = a->rax;
 		return;
 	}
+	// Opening the scoreboard asks about every player at once. After a millisecond of
+	// questions the other avatars are "not yet here", and the game asks again shortly.
+	static double busy_from, busy;
+	if (now > busy_from + 0.02) busy_from = now, busy = 0;
+	if (!known && busy > 0.001 && !strcmp(m->name, "GetSmallFriendAvatar")) { r->rax = 0; return; }
 	call_sig(fn, m->sig, name, args, r);
-	last_question = now;
+	last_question = seconds();
+	busy += last_question - now;
 	*a = (struct answer){ .method = m, .self = self, .about = about, .rax = r->rax };
 	if (size) {
 		if (!(r->rax & 0xff)) return;

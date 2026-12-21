@@ -145,7 +145,9 @@ static int32_t w_read(int fd, void *b, uint32_t n) { return (int32_t)read(fd, b,
 static int32_t w_write(int fd, const void *b, uint32_t n) { return (int32_t)write(fd, b, n); }
 static int32_t w_pread(int fd, void *b, uint32_t n, int64_t off) { return (int32_t)pread(fd, b, n, off); }
 static int32_t w_pwrite(int fd, const void *b, uint32_t n, int64_t off) { return (int32_t)pwrite(fd, b, n, off); }
-static int w_open(const char *p, int fl, int mode) { return open(p, fl, mode); }
+static int w_open(const char *p, int fl, int mode) { int f = open(p, fl, mode); if (fl & O_CREAT) files_created++; return f; }
+static int w_mkdir(const char *p, int mode) { int e = mkdir(p, (mode_t)mode); files_created++; return e; }
+static int w_rename(const char *a, const char *b) { int e = rename(a, b); files_created++; return e; }
 static int w_ftruncate(int fd, int64_t len) { return ftruncate(fd, len); }
 
 static void t_getcwd(uint32_t *args, struct hres *r)
@@ -423,8 +425,8 @@ static struct hfn libc2[] = {
 	G("_read", w_read, "i:ipu"), G("_write", w_write, "i:ipu"),
 	G("_pread", w_pread, "i:ipul"), G("_pwrite", w_pwrite, "i:ipul"),
 	G("_lseek", w_lseek, "l:ili"), G("_ftruncate", w_ftruncate, "i:il"),
-	G("_access", access, "i:pi"), G("_chdir", chdir, "i:p"), G("_mkdir", mkdir, "i:pi"),
-	G("_rmdir", rmdir, "i:p"), G("_rename", rename, "i:pp"), G("_remove", remove, "i:p"),
+	G("_access", access, "i:pi"), G("_chdir", chdir, "i:p"), G("_mkdir", w_mkdir, "i:pi"),
+	G("_rmdir", rmdir, "i:p"), G("_rename", w_rename, "i:pp"), G("_remove", remove, "i:p"),
 	G("_dup", dup, "i:i"), G("_dup2", dup2, "i:ii"), G("_pipe", pipe, "i:p"),
 	G("_fchmod", fchmod, "i:ii"), G("_chmod", chmod, "i:pi"), G("_ioctl", ioctl, "i:iup"),
 	G("_fcntl", fcntl, "i:iii"), G("_isatty", isatty, "i:i"), G("_fsync", fsync, "i:i"),
