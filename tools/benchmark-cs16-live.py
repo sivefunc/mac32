@@ -92,6 +92,23 @@ for run in range(args.runs):
             time.sleep(1)
         if not joined:
             raise RuntimeError('Player did not join the Terrorist team; benchmark discarded')
+        # Joining a team is not spawning: if the model choice is lost the game
+        # stays on the spectator camera. Nothing else is on the map, so the
+        # first model drawn (the player's own weapon) shows the player is in.
+        def drawn():
+            text = log.read_text(errors='replace')
+            return 'studio-normals] native draws' in text[text.index('joining the Terrorist force'):]
+        spawned = False
+        for attempt in range(4):
+            deadline = time.monotonic()+3
+            while time.monotonic()<deadline and not drawn():
+                time.sleep(.1)
+            if drawn():
+                spawned = True
+                break
+            subprocess.run([str(helper), str(process.pid), '18'], check=False)
+        if not spawned:
+            raise RuntimeError('Player did not spawn (spectator camera); benchmark discarded')
         time.sleep(2)
         started = time.clock_gettime(time.CLOCK_MONOTONIC)
         subprocess.run([str(helper), str(process.pid), '--stress', str(args.seconds), *(['--no-fire'] if args.no_fire else [])], check=True)
