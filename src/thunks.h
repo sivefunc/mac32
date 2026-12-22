@@ -66,6 +66,10 @@ g32 gfile_new(FILE *h);
 // Optional guest-side immediate-mode command buffer.
 g32 gl_batch_stub(const char *name, g32 fallback);
 void gl_batch_before(const char *name);
+enum { GL_LEAVES_QUEUE = 16 };				// in gl_class: the queue need not be drawn before the call
+int gl_batch_queue_upload(const uint32_t *args);		// glTexSubImage2D goes into the queue, or 0
+void gl_batch_texture_changed(void);			// the texture now bound, by such a call outside the queue
+void gl_upload_buffer(const void *data, uint32_t size);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
 int gl_state_cache_query(const char *name, const uint32_t *args, uint32_t *out);

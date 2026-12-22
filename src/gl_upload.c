@@ -3,7 +3,8 @@
 // flash), and a plain glTexSubImage2D then blocks until that work is done.
 // Reading the pixels from a buffer object makes the copy asynchronous; the
 // texture, its contents and the order of commands stay the same.
-// MAC32_GL_STREAM_UPLOADS=1 enables it.
+// Changes of light maps go through the GL queue where they can (gl_lightmaps.c).
+// MAC32_GL_STREAM_UPLOADS=1 enables both.
 #include "thunks.h"
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
@@ -40,25 +41,34 @@ static void learn(CGLContextObj context)
 	known = context;
 }
 
+// Makes data the source of the next uploads, whose pointers count from its start. NULL: no more
+void gl_upload_buffer(const void *data, uint32_t size)
+{
+	glBindBuffer(GL_PIXEL_UNPACK_BUFFER, data ? buffers[next++ % BUFFERS] : 0);
+	if (data) glBufferData(GL_PIXEL_UNPACK_BUFFER, size, data, GL_STREAM_DRAW);
+}
+
 static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 {
 	(void)r;
 	GLsizei width = (GLsizei)A(4), height = (GLsizei)A(5);
 	const void *pixels = G2H(A(8));
 	int texel = A(7) != GL_UNSIGNED_BYTE ? 0 : A(6) == GL_RGBA || A(6) == GL_BGRA ? 4 : A(6) == GL_RGB || A(6) == GL_BGR ? 3 : 0;
+	int stream = 0;
 	if (enabled() && texel && A(8) && pthread_main_np() && width > 0 && height > 0 &&
 	    width <= 1024 && height <= 1024 && width * height * texel <= MAX_BYTES) {
 		CGLContextObj context = CGLGetCurrentContext();
 		if (context && context != known) learn(context);
-		if (context && !bound && !other && width * texel % alignment == 0) {
-			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, buffers[next++ % BUFFERS]);
-			glBufferData(GL_PIXEL_UNPACK_BUFFER, width * height * texel, pixels, GL_STREAM_DRAW);
-			glTexSubImage2D(A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3), width, height, A(6), A(7), NULL);
-			glBindBuffer(GL_PIXEL_UNPACK_BUFFER, 0);
-			return;
-		}
+		stream = context && !bound && !other && width * texel % alignment == 0;
 	}
-	glTexSubImage2D(A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3), width, height, A(6), A(7), pixels);
+	if (stream && alignment <= 4 && gl_batch_queue_upload(args)) return;
+	gl_batch_before("_glTexSubImage2D");	// the queue comes first after all
+	if (stream) {
+		gl_upload_buffer(pixels, (uint32_t)(width * height * texel));
+		glTexSubImage2D(A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3), width, height, A(6), A(7), NULL);
+		gl_upload_buffer(NULL, 0);
+	} else glTexSubImage2D(A(0), (GLint)A(1), (GLint)A(2), (GLint)A(3), width, height, A(6), A(7), pixels);
+	gl_batch_texture_changed();
 }
 
 // Calls that can change unpack state make the next upload look it up again.

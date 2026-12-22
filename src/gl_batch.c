@@ -1,6 +1,7 @@
 // Opt-in immediate-mode/state command recording in guest code. Hot stubs stay
 // in i386 mode; calls we do not record flush the queue through the normal bridge.
 #include "thunks.h"
+#include "gl_lightmaps.h"
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
@@ -290,7 +291,7 @@ static int filt_enable(GLenum cap,int on)
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
-static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws, bstats_quads_joined;
+static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws, bstats_quads_joined, bstats_uploads, bstats_uploads_ahead;
 static double bstats_epoch;
 static const char *bstats_trig_name[32];
 static uint64_t bstats_trig_count[32];
@@ -314,8 +315,9 @@ static void bstats_report(double now)
 	if (bstats_text_glyphs) fprintf(stderr, " text_glyphs=%llu text_draws=%llu", bstats_text_glyphs, bstats_text_draws);
 	if (bstats_walls) fprintf(stderr, " walls=%llu wall_draws=%llu", bstats_walls, bstats_wall_draws);
 	if (bstats_quads_joined) fprintf(stderr, " quads_joined=%llu", bstats_quads_joined);
+	if (bstats_uploads) fprintf(stderr, " uploads=%llu ahead=%llu", bstats_uploads, bstats_uploads_ahead);
 	fprintf(stderr,"\n");
-	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = bstats_quads_joined = 0;
+	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = bstats_quads_joined = bstats_uploads = bstats_uploads_ahead = 0;
 	for(int i=0;i<NOPS;i++)bstats_cmds[i]=0;
 	bstats_flushes=bstats_total_cmds=bstats_ns=0;bstats_epoch=now;
 }
@@ -341,6 +343,7 @@ static int batch_on(void);
 // the program, the vertex array object, the array buffer, an open display list,
 // the render mode, GL_COLOR_MATERIAL and GL_VERTEX_PROGRAM_ARB.
 static uint32_t draw_epoch = 1;
+static int moved_coordinates;		// ever: texture coordinates may not mean what the game passes
 static void draw_state_changed(void) { if (!++draw_epoch) draw_epoch = 1; }
 // A polygon drawn as lines or points, or with smoothed edges, is not the same as a fan
 static int only_filled = 1;
@@ -349,6 +352,7 @@ static void draw_state_enable(GLenum cap)
 {
 	if (cap == GL_POLYGON_SMOOTH) only_filled = 0;
 	if (cap == GL_COLOR_MATERIAL || cap == GL_VERTEX_PROGRAM_ARB) draw_state_changed();
+	if (cap == GL_VERTEX_PROGRAM_ARB || cap == GL_FRAGMENT_PROGRAM_ARB || (cap >= GL_TEXTURE_GEN_S && cap <= GL_TEXTURE_GEN_Q)) moved_coordinates = 1;
 }
 static void unknown_gl_call(void) { text_arrays_reset(); draw_state_changed(); }
 
@@ -491,7 +495,7 @@ static GLenum begin_mode(const struct command *p, const struct command *end)
 // begin_mode makes of it, as triangles that share its corners: then not one pixel
 // differs, while triangles with corners of their own differ in a few.
 // The arrays have a vertex array object to themselves, so the game's stay as they are.
-enum { OP_WALL = NOPS + 2, WALLS_WORTH_A_BUFFER = 8 };
+enum { OP_WALL = NOPS + 2, OP_UPLOAD, OP_UPLOADED, WALLS_WORTH_A_BUFFER = 8 };
 static struct {
 	CGLContextObj ctx;
 	uint32_t state;			// gl_batch_draw_state when the two below were asked for
@@ -604,7 +608,7 @@ static int between_walls(uint32_t op)
 {
 	switch (op) {
 	case OP_BIND_TEXTURE: case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE:
-	case OP_ENABLE: case OP_DISABLE: case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_WALL: return 1;
+	case OP_ENABLE: case OP_DISABLE: case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_WALL: case OP_UPLOADED: return 1;
 	}
 	return 0;
 }
@@ -662,10 +666,84 @@ static const struct command *quads_go_on(const struct command *p, const struct c
 	return NULL;
 }
 
+// OP_UPLOAD is a changed light map; its a[] is a struct strip. This finds which of them
+// go ahead of the draws in the queue, and leaves OP_UPLOADED in their place.
+// Coordinates mean texels only while no shader and no texture matrix is in the way.
+_Static_assert(sizeof(struct strip) == sizeof ((struct command *)0)->a, "strip layout");
+static int uploads_queued, shader;
+
+static void coordinates_move(void)	// a texture matrix changes; the game has one for a unit past the light maps'
+{
+	if (matrix_mode == GL_TEXTURE && filt_unit() < 2) moved_coordinates = 1;
+}
+static int plan_uploads(struct command *end)
+{
+	enum { LIGHTMAPS = 1 };		// the unit walls have them on
+	int unit = filt_unit(), known[FILT_UNITS];
+	GLuint bound[FILT_UNITS];
+	GLenum mode = matrix_mode;
+	for (int u = 0; u < FILT_UNITS; ++u) known[u] = filt.bound_ok[u], bound[u] = filt.bound[u];
+	lightmaps_begin();
+	int plain = !moved_coordinates && !shader, unknown_draws = 0;
+	for (struct command *p = rec->commands; p < end; ++p) {
+		switch (p->op) {
+		case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE:
+			unit = p->a[0] >= GL_TEXTURE0 && p->a[0] < GL_TEXTURE0 + FILT_UNITS ? (int)(p->a[0] - GL_TEXTURE0) : -1;
+			break;
+		case OP_BIND_TEXTURE:
+			if (p->a[0] != GL_TEXTURE_2D) break;
+			if (unit < 0) memset(known, 0, sizeof known);
+			else known[unit] = 1, bound[unit] = p->a[1];
+			break;
+		case OP_MATRIX_MODE: mode = p->a[0]; break;
+		case OP_LOAD_IDENTITY: case OP_POP_MATRIX: case OP_TRANSLATEF: case OP_ROTATEF: case OP_SCALEF:
+			if (mode == GL_TEXTURE && unit < 2) plain = 0;
+			break;
+		case OP_ENABLE:
+			if (p->a[0] >= GL_TEXTURE_GEN_S && p->a[0] <= GL_TEXTURE_GEN_Q) plain = 0;
+			break;
+		case OP_WALL: case OP_BEGIN: case OP_VGUI_TEXT: {
+			if (!known[0] || !known[LIGHTMAPS]) unknown_draws = 1;
+			for (int u = 0; u < FILT_UNITS; ++u)
+				if (known[u] && (u != LIGHTMAPS || p->op != OP_WALL)) lightmaps_all_used(bound[u]);
+			if (p->op != OP_WALL || !known[LIGHTMAPS]) break;
+			const float (*c)[7] = G2H(p->a[1]);
+			float s0 = c[0][5], s1 = s0, t0 = c[0][6], t1 = t0;
+			for (uint32_t i = 1; i < p->a[0]; ++i) {
+				s0 = fminf(s0, c[i][5]), s1 = fmaxf(s1, c[i][5]);
+				t0 = fminf(t0, c[i][6]), t1 = fmaxf(t1, c[i][6]);
+			}
+			lightmaps_used(bound[LIGHTMAPS], s0, t0, s1, t1);
+			break;
+		}
+		case OP_UPLOAD: {
+			struct strip strip;
+			memcpy(&strip, p->a, sizeof strip);
+			++bstats_uploads;
+			if (unit < 0 || !known[unit]) { lightmaps_unknown_change(); break; }
+			if (!plain || unknown_draws) lightmaps_all_used(bound[unit]);
+			if (lightmaps_change(bound[unit], &strip)) p->op = OP_UPLOADED, ++bstats_uploads_ahead;
+			break;
+		}
+		}
+	}
+	return lightmaps_end();
+}
+static void send_ahead(void)
+{
+	use_unit();
+	const int u = filt_unit();
+	GLint was;
+	if (u >= 0 && filt.bound_ok[u]) was = (GLint)filt.bound[u];
+	else glGetIntegerv(GL_TEXTURE_BINDING_2D, &was);
+	lightmaps_send_ahead();
+	glBindTexture(GL_TEXTURE_2D, (GLuint)was);
+}
+
 static void flush(void)
 {
-	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
-	if(atomic_exchange(&filt_foreign,0)) { filt_reset(); unknown_gl_call(); }
+	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); lightmaps_forget(0); }
+	if(atomic_exchange(&filt_foreign,0)) { filt_reset(); unknown_gl_call(); lightmaps_forget(0); }
 	cache_use(context);
 	int stats=bstats_on();
 	double t0=0;
@@ -676,9 +754,19 @@ static void flush(void)
 	unsigned corners = 0;
 	const struct command *skip_to = NULL;	// up to here only colors count
 	walls.uploaded = 0;
+	int ahead = uploads_queued && plan_uploads(end);	// to send before the first draw
 	for(struct command *p=rec->commands;p<end;p++) {
 		if (p < skip_to && !is_color(p->op)) continue;
 		if (walls.open && !between_walls(p->op)) walls_close();
+		if (ahead && (p->op == OP_BEGIN || p->op == OP_WALL || p->op == OP_VGUI_TEXT || p->op == OP_UPLOAD)) ahead = 0, send_ahead();
+		if (p->op == OP_UPLOADED) continue;
+		if (p->op == OP_UPLOAD) {
+			struct strip strip;
+			memcpy(&strip, p->a, sizeof strip);
+			use_unit();
+			lightmaps_send(&strip);
+			continue;
+		}
 		if (p->op == OP_WALL) {
 			wall(p, end);
 			if (stats) {
@@ -768,20 +856,20 @@ static void flush(void)
 			filt_issued++; break;
 		}
 		case OP_MATRIX_MODE: glMatrixMode(p->a[0]); matrix_mode=p->a[0]; break;
-		case OP_LOAD_IDENTITY: use_unit(); glLoadIdentity(); mat_identity(); break;
+		case OP_LOAD_IDENTITY: use_unit(); coordinates_move(); glLoadIdentity(); mat_identity(); break;
 		case OP_PUSH_MATRIX: use_unit(); glPushMatrix(); mat_push(); break;
-		case OP_POP_MATRIX: use_unit(); glPopMatrix(); mat_pop(); break;
+		case OP_POP_MATRIX: use_unit(); coordinates_move(); glPopMatrix(); mat_pop(); break;
 		case OP_TRANSLATEF: {
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
-			use_unit(); glTranslatef(x,y,z); mat_translate(x,y,z); break;
+			use_unit(); coordinates_move(); glTranslatef(x,y,z); mat_translate(x,y,z); break;
 		}
 		case OP_ROTATEF: {
 			float a=fbits(p->a[0]),x=fbits(p->a[1]),y=fbits(p->a[2]),z=fbits(p->a[3]);
-			use_unit(); glRotatef(a,x,y,z); mat_rotate(a,x,y,z); break;
+			use_unit(); coordinates_move(); glRotatef(a,x,y,z); mat_rotate(a,x,y,z); break;
 		}
 		case OP_SCALEF: {
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
-			use_unit(); glScalef(x,y,z); mat_scale(x,y,z); break;
+			use_unit(); coordinates_move(); glScalef(x,y,z); mat_scale(x,y,z); break;
 		}
 		case OP_DEPTH_MASK: { int8_t v=(p->a[0]&0xff)!=0; if(filt.depthmask==v) { filt_skipped++; break; } filt.depthmask=v; glDepthMask((GLboolean)(p->a[0]&0xff)); filt_issued++; break; }
 		case OP_COLOR_MASK: glColorMask(p->a[0]&0xff,p->a[1]&0xff,p->a[2]&0xff,p->a[3]&0xff); break;
@@ -806,8 +894,10 @@ static void flush(void)
 		case OP_TEXCOORD_POINTER: glTexCoordPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
 		}
 	}
+	if (ahead) send_ahead();
 	walls_close();
 	use_unit();
+	if (uploads_queued) lightmaps_done(), uploads_queued = 0;
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
 	rec->write=rec_base;
 	rec->corner = H2G(rec->corners);
@@ -833,6 +923,33 @@ void gl_batch_before(const char *name)
 	if(current!=context)CGLSetCurrentContext(context);
 	flush();
 	if(current!=context)CGLSetCurrentContext(current);
+}
+
+int gl_batch_queue_upload(const uint32_t *args)
+{
+	if (!batch_on() || !rec || !have_owner || compiling_list || !atomic_load(&rec->active)) return 0;
+	if (!pthread_main_np() || CGLGetCurrentContext() != context) return 0;
+	struct command *next = G2H(rec->write);
+	struct strip strip;
+	if (next >= rec->commands + CAPACITY || !lightmaps_take(args, &strip)) return 0;
+	next->op = OP_UPLOAD;
+	memcpy(next->a, &strip, sizeof strip);
+	rec->write += sizeof *next;
+	uploads_queued = 1;
+	return 1;
+}
+// The texture now bound, or 0
+static GLuint texture_bound(void)
+{
+	GLint texture = 0;
+	const int u = filt_unit();
+	if (filt.ctx == CGLGetCurrentContext() && u >= 0 && filt.bound_ok[u]) return filt.bound[u];
+	glGetIntegerv(GL_TEXTURE_BINDING_2D, &texture);
+	return (GLuint)texture;
+}
+void gl_batch_texture_changed(void)
+{
+	if (batch_on() && pthread_main_np()) lightmaps_forget(texture_bound());
 }
 
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
@@ -869,7 +986,7 @@ static int pure_gl_call(const char *n)
 }
 
 // Decided once per call name, so ordinary host calls compare no strings.
-enum { GL_KEEPS_FILTER=1, GL_KEEPS_ARRAYS=2, GL_TRACKED=4 };
+enum { GL_KEEPS_FILTER=1, GL_KEEPS_ARRAYS=2, GL_TRACKED=4, GL_KEEPS_TEXTURES=8, GL_CHANGES_TEXTURES=32 };	// and GL_LEAVES_QUEUE
 uint8_t gl_batch_class(const char *name)
 {
 	// Beyond the calls that leave the filtered state alone, these cannot change
@@ -886,7 +1003,31 @@ uint8_t gl_batch_class(const char *name)
 	for(unsigned i=0;i<sizeof keeps/sizeof keeps[0];i++) if(!strcmp(name,keeps[i])) c|=GL_KEEPS_ARRAYS;
 	for(unsigned i=0;i<sizeof tracked/sizeof tracked[0];i++) if(!strcmp(name,tracked[i])) c|=GL_TRACKED;
 	if(matrix_mutator(name)) c|=GL_TRACKED;
+	// These cannot change what is in a texture, or say so themselves
+	static const char *const others[]={"_glTexImage2D","_glDeleteTextures","_glBindTexture","_glEnable","_glDisable",
+		"_glTexEnvf","_glTexEnvi","_glTexParameterf","_glTexParameteri","_glMatrixMode","_glLoadIdentity","_glPushMatrix",
+		"_glPopMatrix","_glPushAttrib","_glPopAttrib","_glBegin","_glEnd","_glUseProgram","_glUseProgramObjectARB",
+		"_glBindFramebufferEXT","_glBindFramebuffer","_glBlitFramebufferEXT","_glBlitFramebuffer"};
+	if(pure_gl_call(name)) c|=GL_KEEPS_TEXTURES;
+	for(unsigned i=0;i<sizeof others/sizeof others[0];i++) if(!strcmp(name,others[i])) c|=GL_KEEPS_TEXTURES;
+	for(unsigned i=0;i<NOPS;i++) if(!strcmp(name,ops[i].name)) c|=GL_KEEPS_TEXTURES;
+	if((strstr(name,"TexImage") && !strstr(name,"Get")) || strstr(name,"TexStorage") || strstr(name,"_gluBuild") ||
+	   !strcmp(name,"_glDeleteTextures") || strstr(name,"_glFramebufferTexture") || strstr(name,"_glUseProgram")) c|=GL_CHANGES_TEXTURES;
+	if(!strcmp(name,"_glTexSubImage2D") || !strcmp(name,"_glTexSubImage2DEXT") || !strcmp(name,"_exp2")) c|=GL_LEAVES_QUEUE;
 	return c;
+}
+
+// What light maps need to know: sizes, names that go and shaders
+static void texture_call(const char *name, const uint32_t *args)
+{
+	if (strstr(name, "_glUseProgram")) shader = args[0] != 0;
+	else if (!strcmp(name, "_glDeleteTextures")) {
+		const GLuint *textures = G2H(args[1]);
+		for (GLint i = 0; args[1] && i < (GLint)args[0]; ++i) lightmaps_sized(textures[i], 0, 0);
+	} else if (!strcmp(name, "_glFramebufferTexture2D") || !strcmp(name, "_glFramebufferTexture2DEXT")) lightmaps_sized(args[3], 0, 0);
+	else if (!strcmp(name, "_glTexImage2D")) {
+		if (args[0] == GL_TEXTURE_2D && !args[1]) lightmaps_sized(texture_bound(), (int)args[3], (int)args[4]);
+	} else lightmaps_sized(texture_bound(), 0, 0);
 }
 
 void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
@@ -899,8 +1040,11 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 	if(h->gl && !(h->gl_class&GL_KEEPS_FILTER)) filt_reset();
 	if(h->gl && !(h->gl_class&GL_KEEPS_ARRAYS)) unknown_gl_call();
 	const char *name=h->name;
+	if(h->gl && !(h->gl_class&GL_KEEPS_TEXTURES)) lightmaps_forget(0);
+	if(h->gl && h->gl_class&GL_CHANGES_TEXTURES) texture_call(name,args);
 	if(h->gl && h->gl_class&GL_TRACKED) {
 		cache_use(CGLGetCurrentContext());
+		if(matrix_mutator(name)) coordinates_move();
 		int isnew=!strcmp(name,"_glNewList"), isend=!strcmp(name,"_glEndList");
 		if(isnew) {
 			compiling_list=args[1]!=0;
@@ -1302,6 +1446,7 @@ static int test_uploads(void)
 	int ok = 1;
 	glGetIntegerv(GL_TEXTURE_BINDING_2D, &previous);
 	glGenTextures(1, &texture); glBindTexture(GL_TEXTURE_2D, texture);
+	filt_reset();
 	memset(want, 7, sizeof want);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, want);
 	uint32_t seed = 1;
@@ -1327,6 +1472,7 @@ static int test_uploads(void)
 	memcpy(want + 100 * SIDE * 4, pixels + 256, 4 * SIDE * 4);
 	gcall(upload, 9, GL_TEXTURE_2D, 0, 0, 0, SIDE, 1, GL_RGBA, GL_UNSIGNED_BYTE, source);
 	memcpy(want, pixels, SIDE * 4);
+	gcall(host_lookup("_glFinish"), 0);		// draws the queue
 	glGetIntegerv(GL_PIXEL_UNPACK_BUFFER_BINDING, &unbound);
 	glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got);
 	for (unsigned i = 0; ok && i < BYTES; i++)
@@ -1556,6 +1702,138 @@ static int test_surfaces(void)
 #undef F
 }
 
+// Walls drawn from two light maps that change in between, by the guest's own calls: the
+// same pixels as when every change is made where it is, and the light maps end the same.
+static int test_lightmaps(void)
+{
+	if (!rec) return 1;
+	enum { SIDE = 256, MAP = 128, CELL = 16, CELLS = MAP / CELL, MAPS = 2, ROUNDS = 60, STEPS = 40 };
+	static uint8_t pixels[2][SIDE * SIDE * 4], maps[2][MAPS][MAP * MAP * 4], got[2][MAPS][MAP * MAP * 4];
+	const g32 upload = host_lookup("_glTexSubImage2D"), image = host_lookup("_glTexImage2D"), bind = host_lookup("_glBindTexture"), finish = host_lookup("_glFinish");
+	const g32 unit = host_lookup("_glActiveTexture"), enable = host_lookup("_glEnable"), remove = host_lookup("_glDeleteTextures");
+	const g32 source = gcalloc(1, MAP * MAP * 4);
+	const int streams = getenv("MAC32_GL_STREAM_UPLOADS") && !strcmp(getenv("MAC32_GL_STREAM_UPLOADS"), "1");
+	GLuint fb, target, base, lights[2][MAPS];
+	GLint old_fb;
+	uint32_t seed = 99, noise = 7;
+#define RANDOM(n) ((seed = seed * 1103515245 + 12345) >> 8 & 0xffff) % (n)
+	glPushAttrib(GL_ALL_ATTRIB_BITS);
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &old_fb);
+	glActiveTexture(GL_TEXTURE0);
+	// Tests before this one moved the texture coordinates
+	glMatrixMode(GL_TEXTURE);
+	for (int u = 1; u >= 0; u--) glActiveTexture(GL_TEXTURE0 + u), glLoadIdentity();
+	glMatrixMode(GL_MODELVIEW);
+	moved_coordinates = 0;
+	glGenTextures(1, &target), glBindTexture(GL_TEXTURE_2D, target);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glGenFramebuffersEXT(1, &fb), glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, target, 0);
+	glViewport(0, 0, SIDE, SIDE);
+	glDisable(GL_BLEND), glDisable(GL_DEPTH_TEST), glDisable(GL_CULL_FACE), glDisable(GL_ALPHA_TEST), glShadeModel(GL_SMOOTH);
+	glGenTextures(1, &base), glBindTexture(GL_TEXTURE_2D, base);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 1, 1, 0, GL_RGBA, GL_UNSIGNED_BYTE, (uint8_t[]){ 255, 255, 255, 255 });
+	glGenTextures(2 * MAPS, lights[0]);
+	filt_reset();
+	gcall(finish, 0);
+	for (int way = 0; way < 2; way++)
+		for (int m = 0; m < MAPS; m++) {
+			glBindTexture(GL_TEXTURE_2D, lights[way][m]), filt_reset();
+			glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+			gcall(image, 9, GL_TEXTURE_2D, 0, GL_RGBA8, MAP, MAP, 0, GL_RGBA, GL_UNSIGNED_BYTE, source);
+		}
+	int ok = 1;
+	unsigned long long before = bstats_uploads, ahead = bstats_uploads_ahead;
+	for (int round = 0; round < ROUNDS && ok; round++) {
+		const uint32_t again = seed, noise_again = noise;
+		for (int way = 0; way < 2; way++) {	// 0: the same calls to GL itself
+			seed = again, noise = noise_again;
+			int map = 0;
+			if (way) {
+				gcall(finish, 0);
+				glActiveTexture(GL_TEXTURE0), filt_reset();
+				gcall(unit, 1, GL_TEXTURE0), gcall(enable, 1, GL_TEXTURE_2D), gcall(bind, 2, GL_TEXTURE_2D, base);
+				gcall(unit, 1, GL_TEXTURE1), gcall(enable, 1, GL_TEXTURE_2D), gcall(bind, 2, GL_TEXTURE_2D, lights[1][0]);
+			} else {
+				glActiveTexture(GL_TEXTURE0), glEnable(GL_TEXTURE_2D), glBindTexture(GL_TEXTURE_2D, base);
+				glActiveTexture(GL_TEXTURE1), glEnable(GL_TEXTURE_2D), glBindTexture(GL_TEXTURE_2D, lights[0][0]);
+				glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+			}
+			glClear(GL_COLOR_BUFFER_BIT);
+			glColor4f(1, 1, 1, 1);
+			for (int step = 0; step < STEPS; step++) {
+				const int what = (int)(RANDOM(10)), cx = (int)(RANDOM(CELLS)), cy = (int)(RANDOM(CELLS));
+				if (what < 2) {
+					map = (int)(RANDOM(MAPS));
+					if (way) gcall(bind, 2, GL_TEXTURE_2D, lights[1][map]);
+					else glBindTexture(GL_TEXTURE_2D, lights[0][map]);
+				} else if (what < 6) {		// one cell changes, and the strip of its rows is sent
+					uint8_t *all = maps[way][map];
+					const int more = !(RANDOM(4));	// now and then a second one, or none
+					for (int k = 0; k < 1 + more; k++) {
+						const int x0 = k ? (int)(RANDOM(CELLS)) : cx;
+						for (int y = cy * CELL; y < (cy + 1) * CELL; y++)
+							for (int x = x0 * CELL * 4; x < (x0 + 1) * CELL * 4; x++) all[y * MAP * 4 + x] = (uint8_t)((noise = noise * 1103515245 + 12345) >> 16);
+					}
+					const uint32_t row = (uint32_t)cy * CELL - (cy ? RANDOM(CELL) : 0), rows = (uint32_t)(cy + 1) * CELL - row;
+					const GLenum format = RANDOM(40) ? GL_RGBA : GL_BGRA;
+					if (way) {
+						memcpy(G2H(source), all + row * MAP * 4, rows * MAP * 4);
+						gcall(upload, 9, GL_TEXTURE_2D, 0, 0, row, MAP, rows, format, GL_UNSIGNED_BYTE, source);
+					} else glTexSubImage2D(GL_TEXTURE_2D, 0, 0, (GLint)row, MAP, (GLsizei)rows, format, GL_UNSIGNED_BYTE, all + row * MAP * 4);
+				} else {			// a wall lit by one cell, by all of it or by its inner texels
+					const float in = RANDOM(3) ? .5f : 0, x = (float)(RANDOM(180)) / 100 - 1, y = (float)(RANDOM(180)) / 100 - 1, size = .2f;
+					float corner[4][7];
+					for (int k = 0; k < 4; k++) {
+						const float u = k == 1 || k == 2, v = k >= 2;
+						const float c[7] = { x + size * u, y + size * v, 0, u, v,
+							((float)cx * CELL + in + u * (CELL - 2 * in)) / MAP, ((float)cy * CELL + in + v * (CELL - 2 * in)) / MAP };
+						memcpy(corner[k], c, sizeof c);
+					}
+					if (way) {
+						struct command *p = G2H(rec->write);
+						*p = (struct command) { OP_WALL, { 4, rec->corner } };
+						memcpy(G2H(rec->corner), corner, sizeof corner);
+						rec->write += sizeof *p, rec->corner += sizeof corner;
+					} else {
+						glBegin(GL_TRIANGLE_FAN);
+						for (int k = 0; k < 4; k++) glMultiTexCoord2fv(GL_TEXTURE0, corner[k] + 3), glMultiTexCoord2fv(GL_TEXTURE1, corner[k] + 5), glVertex3fv(corner[k]);
+						glEnd();
+					}
+				}
+				if (way && !(RANDOM(60))) gcall(finish, 0);
+				else if (!way) (void)(RANDOM(60));
+			}
+			if (way) gcall(finish, 0);
+			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
+			glActiveTexture(GL_TEXTURE0);
+			for (int m = 0; m < MAPS; m++) {
+				glBindTexture(GL_TEXTURE_2D, lights[way][m]);
+				glGetTexImage(GL_TEXTURE_2D, 0, GL_RGBA, GL_UNSIGNED_BYTE, got[way][m]);
+			}
+			filt_reset();
+		}
+		if (memcmp(pixels[0], pixels[1], sizeof pixels[0]) || memcmp(got[0], got[1], sizeof got[0])) {
+			fprintf(stderr, "light maps, round %d: %s differ\n", round, memcmp(got[0], got[1], sizeof got[0]) ? "the maps" : "pixels");
+			ok = 0;
+		}
+	}
+	const unsigned long long sent = bstats_uploads - before, moved = bstats_uploads_ahead - ahead;
+	fprintf(stderr, "light maps: %llu of %llu changes went ahead of the walls\n", moved, sent);
+	if (streams) ok &= moved > sent / 4 && moved < sent;	// both kinds
+	const g32 name = gcalloc(1, 4);
+	for (int m = 0; m < MAPS; m++) memcpy(G2H(name), &lights[1][m], 4), gcall(remove, 2, 1, name);
+	gcall(finish, 0);
+	gfree(name), gfree(source);
+	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, (GLuint)old_fb);
+	glDeleteFramebuffersEXT(1, &fb), glDeleteTextures(1, &target), glDeleteTextures(1, &base), glDeleteTextures(MAPS, lights[0]);
+	glPopAttrib();
+	filt_reset();
+	return ok && glGetError() == GL_NO_ERROR;
+#undef RANDOM
+}
+
 int gl_batch_test(struct image *img)
 {
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
@@ -1657,6 +1935,7 @@ int gl_batch_test(struct image *img)
 	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
 	if (!test_surfaces()) { fprintf(stderr, "surfaces differ\n"); ok = 0; }
 	if (!test_uploads()) { fprintf(stderr, "texture uploads differ\n"); ok = 0; }
+	if (!test_lightmaps()) { fprintf(stderr, "light maps differ\n"); ok = 0; }
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
 	compiling_list=compiling_executes=0;
