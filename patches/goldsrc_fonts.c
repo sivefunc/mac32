@@ -1,6 +1,7 @@
 // The engine looks the width of every character it draws up in a tree, and the
 // client asks for the widths of all 256 twice a frame (hudGetScreenInfo).
-// This makes the lookup cheap and answers the 256 in one go.
+// This makes the lookup cheap and answers the 256 in one go, from memory as long
+// as the trees are what they were.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <string.h>
@@ -8,12 +9,50 @@
 
 struct font_range { int first, last; g32 font; };
 struct amalgam { g32 ranges; int allocated, grow, count; uint8_t rest[0x3c - 16]; };	// CFontAmalgam
-struct tree { g32 less, nodes; int allocated, used; uint16_t root; };
+struct tree { g32 less, nodes; int allocated, grow; uint16_t root, count; };
 struct node { uint16_t left, right, parent, tag; int ch; int16_t b; int8_t a, c; };	// of COSXFont's widths
 _Static_assert(sizeof(struct amalgam) == 0x3c && sizeof(struct node) == 16, "engine layout");
 enum { WIDTHS = 0x48 };				// the tree in COSXFont
 
 static g32 surface, manager, get_width;
+
+// The last answers, each with a copy of all it was read from.
+enum { KEPT = 4, KEPT_RANGES = 4, KEPT_NODES = 1024 };
+static struct answer {
+	uint32_t font;
+	int count;
+	struct font_range ranges[KEPT_RANGES];
+	struct tree trees[KEPT_RANGES];
+	struct node nodes[KEPT_RANGES][KEPT_NODES];
+	int16_t widths[256];
+} answers[KEPT];
+
+static int still_true(const struct answer *a, const struct amalgam *font)
+{
+	if (!a->count || a->count != font->count || memcmp(a->ranges, G2H(font->ranges), (size_t)a->count * sizeof a->ranges[0])) return 0;
+	for (int i = 0; i < a->count; i++) {
+		if (!a->ranges[i].font) continue;
+		const struct tree *t = G2H(a->ranges[i].font + WIDTHS);
+		if (memcmp(t, &a->trees[i], sizeof *t) || memcmp(a->nodes[i], G2H(t->nodes), (size_t)t->allocated * sizeof(struct node))) return 0;
+	}
+	return 1;
+}
+
+static void keep(struct answer *a, uint32_t id, const struct amalgam *font, const int16_t *widths)
+{
+	a->count = 0;
+	if (font->count > KEPT_RANGES) return;
+	memcpy(a->ranges, G2H(font->ranges), (size_t)font->count * sizeof a->ranges[0]);
+	for (int i = 0; i < font->count; i++) {
+		if (!a->ranges[i].font) continue;
+		const struct tree *t = G2H(a->ranges[i].font + WIDTHS);
+		if (t->allocated < 0 || t->allocated > KEPT_NODES) return;
+		a->trees[i] = *t;
+		memcpy(a->nodes[i], G2H(t->nodes), (size_t)t->allocated * sizeof(struct node));
+	}
+	memcpy(a->widths, widths, sizeof a->widths);
+	a->font = id, a->count = font->count;
+}
 
 // char_widths(short *widths, font): 1 if all 256 were known
 static void char_widths(uint32_t *a, struct hres *r)
@@ -24,6 +63,12 @@ static void char_widths(uint32_t *a, struct hres *r)
 	if (!object || ((g32 *)G2H(*(g32 *)G2H(object)))[0x100 / 4] != get_width) return;
 	const struct amalgam *all = G2H(*(g32 *)G2H((g32)gcall(manager, 0))), *font = &all[a[1]];
 	const struct font_range *ranges = G2H(font->ranges);
+	struct answer *kept = &answers[a[1] % KEPT];
+	if (kept->font == a[1] && still_true(kept, font)) {
+		memcpy(G2H(a[0]), kept->widths, sizeof kept->widths);
+		r->rax = 1;
+		return;
+	}
 	int16_t widths[256];
 	for (int ch = 0; ch < 256; ch++) {
 		int i = 0;
@@ -39,6 +84,7 @@ static void char_widths(uint32_t *a, struct hres *r)
 		}
 		widths[ch] = (int16_t)(n->a + n->b + n->c);
 	}
+	keep(kept, a[1], font, widths);
 	memcpy(G2H(a[0]), widths, sizeof widths);
 	r->rax = 1;
 }
