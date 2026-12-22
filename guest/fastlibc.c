@@ -398,8 +398,14 @@ static int hull_trace(const struct hull *hull, int num, float af, float bf, cons
 		double over = side ? high_a + 0.03125 : high_a - 0.03125, all = high_a - high_b, part = over / all;
 		float f, mid[3], midf;
 		double wrong = (wrong_a * 2 + mag(part) * (wrong_a + wrong_b) * 2) / mag(all) + mag(part) * 0x1p-50;
-		if (over == 0 || !(wrong < 0x1p-26)) return UNSURE;
-		if (part + wrong < 0) f = 0;
+		if (!(wrong < 0x1p-26)) return UNSURE;
+		if (over == 0) {
+			// just 1/32 off the plane, as a player stands on a floor: the original's part
+			// is this same zero if nothing was rounded on the way to it
+			if (plane->type > 2) return UNSURE;
+			if (high_a + plane->dist != a[plane->type] || a[plane->type] - high_a != plane->dist) return UNSURE;
+			f = (float)part;
+		} else if (part + wrong < 0) f = 0;
 		else if (part - wrong > 1) f = 1;
 		else {
 			if (!same_float(part, wrong, &f)) return UNSURE;

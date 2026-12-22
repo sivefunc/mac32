@@ -86,8 +86,24 @@ static uint32_t interpolate(uint64_t seed, g32 fn, int *answer)
 
 // A line and a point in a random clipping hull. Many points lie on a plane or within a few bits of one.
 enum { RHULL = ARENA + 0x20000, RNODES = RHULL + 0x100, RPLANES = RHULL + 0x1000, RLINE = RHULL + 0x4000, HULL_TRACE = RHULL + 0x5000, HULL_NODES = 40 };
+// For a player standing on something: exactly 1/32 above a level or upright plane,
+// or so nearly that only the lost bits tell, near 0 of either sign and far out
+static void place_on(g32 p, const float *near)
+{
+	for (int i = 0; i < 3; i++) F(p)[i] = near && below(2) ? near[i] : below(5) ? coord_in(300) : below(2) ? 0.f : -0.f;
+	for (int n = (int)below(4); n--;) {
+		uint32_t *q = U(RPLANES + 0x14 * below(HULL_NODES));
+		float *f = (float *)q, off = below(2) ? 0.03125f : -0.03125f;
+		if (q[4] > 2) continue;
+		if (!below(6)) f[3] = off + (below(2) ? ldexpf((float)below(5) - 2, -30) : 0);
+		else if (!below(4)) f[3] = ldexpf((float)((int)(rnd() & 0xffffff) - 0x800000), -(int)below(24));
+		F(p)[q[4]] = f[3] + (below(2) ? off : -off);
+		if (!below(5)) F(p)[q[4]] = ldexpf(below(2) ? 1 : -1, -(int)below(90)), f[3] = off;
+	}
+}
 static void place(g32 p, const float *near)
 {
+	if (below(2)) { place_on(p, near); return; }
 	for (int i = 0; i < 3; i++) F(p)[i] = near && below(2) ? near[i] : coord_in(300);
 	if (below(3)) {		// move it onto a plane
 		uint32_t *q = U(RPLANES + 0x14 * below(HULL_NODES));
@@ -97,7 +113,8 @@ static void place(g32 p, const float *near)
 		double d = f[3];
 		for (int i = 0; i < 3; i++) if (i != k) d -= q[4] <= 2 ? 0 : (double)f[i] * F(p)[i];
 		F(p)[k] = (float)(d / (q[4] <= 2 ? 1 : f[k]));
-		if (below(2) && fabsf(F(p)[k]) > 1e-3f) U(p)[k] += below(5) - 2;	// not below 0: the original never returns for a NaN
+		if (!below(3)) F(p)[k] += below(2) ? 0.03125f : -0.03125f;	// as a player stands on it
+		else if (below(2) && fabsf(F(p)[k]) > 1e-3f) U(p)[k] += below(5) - 2;	// not below 0: the original never returns for a NaN
 	}
 }
 static uint32_t hulls(uint64_t seed, g32 line, g32 point, uint32_t *contents)
@@ -340,6 +357,13 @@ int main(int argc, char **argv)
 		}
 		printf("%s: %.0f ns for a hull, a point and a line\n", pass ? "patched" : "original", (double)(clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - from) / n);
 	}
+	unsigned lines_left = 0;
+	for (unsigned i = 0; i < n / 10; i++) {
+		uint32_t c;
+		hulls((i + 1) * 0x9e3779b97f4a7c15u, no_stub, no_stub, &c);
+		lines_left += (uint32_t)run(fastlibc_code_for("_hull_trace", NULL), 7, (uint32_t[]){ RHULL, 0, bits(0), bits(1), RLINE, RLINE + 12, HULL_TRACE }, NULL) == 2;
+	}
+	printf("%u of %u hull lines left to the original\n", lines_left, n / 10);
 	uint32_t rel = *U(solid + 0x2e1 + 1);
 	for (unsigned i = 0; i < n; i++) {
 		rng = (i + 1) * 0x9e3779b97f4a7c15u;
