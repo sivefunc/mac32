@@ -561,6 +561,10 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 			sync_nsapp();
 			return;
 		}
+		if (selname[0] == 'd' && target == [NSDate class] && !strcmp(selname, "distantPast")) {
+			r->rax = objc_wrap([NSDate distantPast]);
+			return;
+		}
 	}
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
@@ -1800,7 +1804,9 @@ void mac32_become_foreground(void)
 // NSPrincipalClass, else the first subclass it defines.
 void mac32_early_app(void)
 {
-	[[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"ApplePressAndHoldEnabled": @NO }];
+	// ApplePersistence: a while after a window opens, macOS saves the program's windows
+	// to bring them back after a restart, and a running game stood still for 20 ms.
+	[[NSUserDefaults standardUserDefaults] registerDefaults:@{ @"ApplePressAndHoldEnabled": @NO, @"ApplePersistence": @NO }];
 	Class c = Nil;
 	NSString *pc = [[NSBundle mainBundle] objectForInfoDictionaryKey:@"NSPrincipalClass"];
 	if (pc) c = NSClassFromString(pc);
