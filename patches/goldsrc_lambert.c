@@ -216,7 +216,7 @@ enum { BUFFER_VERTICES=65536 };
 static GLuint array_buffer;
 static int buffer_used;
 static CGLContextObj array_context;
-static GLuint array_vao;
+static GLuint array_vao,glow_vao;	// the same slices; a glow shell keeps the current colour
 static int supports_arrays,supports_vertex_program;
 // What GL answered, and for which gl_batch_draw_state
 static struct { uint32_t epoch; int usable; GLint vao,buffer; } gl_state;
@@ -240,7 +240,7 @@ static int mesh_array_state(void)
   CGLRetainContext(context);
   if(array_context)CGLReleaseContext(array_context);
   array_context=context;
-  array_vao=0;
+  array_vao=glow_vao=0;
   gl_state.epoch=0;
   const char *extensions=(const char *)glGetString(GL_EXTENSIONS);
   const char *version=(const char *)glGetString(GL_VERSION);
@@ -265,23 +265,28 @@ static int mesh_array_state(void)
 
 static int create_mesh_buffer(void)
 {
- glGenVertexArraysAPPLE(1,&array_vao);
- if(!array_vao)return 0;
+ GLuint vaos[2]={0};
+ glGenVertexArraysAPPLE(2,vaos);
+ if(!vaos[0] || !vaos[1])return 0;
+ array_vao=vaos[0];glow_vao=vaos[1];
  GLint client_texture;
  glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE,&client_texture);
  glGenBuffers(1,&array_buffer);
- glBindVertexArrayAPPLE(array_vao);
  glBindBuffer(GL_ARRAY_BUFFER,array_buffer);
  // no waiting for the GPU: a slice is written once, before the draw that reads it
  glBufferParameteriAPPLE(GL_ARRAY_BUFFER,GL_BUFFER_SERIALIZED_MODIFY_APPLE,GL_FALSE);
  glBufferParameteriAPPLE(GL_ARRAY_BUFFER,GL_BUFFER_FLUSHING_UNMAP_APPLE,GL_FALSE);
  glClientActiveTexture(GL_TEXTURE0);
- glEnableClientState(GL_TEXTURE_COORD_ARRAY);
- glEnableClientState(GL_COLOR_ARRAY);
- glEnableClientState(GL_VERTEX_ARRAY);
- glTexCoordPointer(2,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,texcoord));
- glColorPointer(4,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,color));
- glVertexPointer(3,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,position));
+ for(int i=0;i<2;i++) {
+  glBindVertexArrayAPPLE(vaos[i]);
+  glBindBuffer(GL_ARRAY_BUFFER,array_buffer);
+  glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+  if(vaos[i]==array_vao)glEnableClientState(GL_COLOR_ARRAY);
+  glEnableClientState(GL_VERTEX_ARRAY);
+  glTexCoordPointer(2,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,texcoord));
+  glColorPointer(4,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,color));
+  glVertexPointer(3,GL_FLOAT,sizeof(struct mesh_vertex),(void *)offsetof(struct mesh_vertex,position));
+ }
  glClientActiveTexture(client_texture);
  glBindVertexArrayAPPLE(gl_state.vao);
  glBindBuffer(GL_ARRAY_BUFFER,gl_state.buffer);
@@ -329,23 +334,28 @@ static int mesh_triangles(int n,int first,int length,int fan)
  return n;
 }
 
-static void end_mesh_arrays(int used,int nindices,const struct mesh_vertex *last)
+static void end_mesh_arrays(int used,int nindices,const struct mesh_vertex *last,int glow)
 {
  glFlushMappedBufferRangeAPPLE(GL_ARRAY_BUFFER,(GLintptr)buffer_used*(GLintptr)sizeof *last,(GLsizeiptr)used*(GLsizeiptr)sizeof *last);
  glUnmapBuffer(GL_ARRAY_BUFFER);
  glBindBuffer(GL_ARRAY_BUFFER,gl_state.buffer);
- glBindVertexArrayAPPLE(array_vao);
+ glBindVertexArrayAPPLE(glow?glow_vao:array_vao);
  glDrawElements(GL_TRIANGLES,nindices,GL_UNSIGNED_SHORT,indices);
  glBindVertexArrayAPPLE(gl_state.vao);
  buffer_used+=used;
  // Array draws leave the current attributes indeterminate.
  glTexCoord2fv(last->texcoord);
- glColor4fv(last->color);
+ if(!glow)glColor4fv(last->color);
  array_meshes++;
  array_vertices+=used;
 }
 
-static void mesh(uint32_t *args,struct hres *r)
+// The engine has a loop for each: a plain part, a shiny one, whose texture
+// coordinates come from the chrome table, and the shell of a glowing model, which
+// takes them from there too and is all in the current colour.
+enum mesh_kind { MESH_PLAIN, MESH_SHINY, MESH_GLOW };
+
+static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
 {
  uint32_t *regs=G2H(args[0]);
  g32 pic=regs[4],frame=regs[2];
@@ -356,6 +366,7 @@ static void mesh(uint32_t *args,struct hres *r)
  g32 normals=*(g32 *)G2H(frame-0x54);
  int flip=*(int *)G2H(frame-0x5c),remaining=0;
  int limit=(int)*(uint8_t *)G2H(pic+0x1aca9b)<<11;
+ if(kind==MESH_GLOW)limit=INT16_MAX+1;	// this loop does not look at the normals' numbers
  // These model/frame values are invariant across every command in this mesh.
  // Resolve them once instead of repeating guest address translation per vertex.
  float alpha=*(float *)G2H(*(g32 *)G2H(pic+0x1489ab));
@@ -376,11 +387,27 @@ static void mesh(uint32_t *args,struct hres *r)
   else glBegin(count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP);
   while(remaining>0 && commands[1]<limit) {
    int vertex=commands[0],normal=commands[1];
-   float s=(float)((double)scale_s*commands[2]);
-   float t=(float)((double)scale_t*commands[3]);
+   int across=commands[2],down=commands[3];
+   if(kind!=MESH_PLAIN) {
+    // guest addresses wrap at 32 bits, so a broken model's numbers stay in the guest
+    uint32_t index=kind==MESH_GLOW?*(uint32_t *)G2H(pic+0x17beab+4*(uint32_t)vertex):(uint32_t)normal;
+    const int *at=G2H(pic+0x1c4a9f+8*index);
+    across=at[0];down=at[1];
+   }
+   float s=(float)((double)scale_s*across);
+   float t=(float)((double)scale_t*down);
    if(!out)glTexCoord2f(s,t);
+   if(kind==MESH_GLOW) {
+    const float *v=G2H(positions+12*vertex);
+    if(out) {
+     last=(struct mesh_vertex){{s,t},{0},{v[0],v[1],v[2]}};
+     out[used++]=last;
+    } else glVertex3f(v[0],v[1],v[2]);
+    commands+=4;remaining--;mesh_vertices++;
+    continue;
+   }
    g32 normal_ptr=normals+12*normal;
-   if(flip) {
+   if(flip && kind==MESH_PLAIN) {
     float *source=G2H(normal_ptr),*mirror=G2H(frame-0x28);
     mirror[0]=source[0];mirror[1]=-source[1];mirror[2]=source[2];
     normal_ptr=frame-0x28;
@@ -408,7 +435,7 @@ static void mesh(uint32_t *args,struct hres *r)
   if(!out)glEnd();
   count=*commands++;
  }while(count);
- if(out)end_mesh_arrays(used,nindices,&last);
+ if(out)end_mesh_arrays(used,nindices,&last,kind==MESH_GLOW);
  if(verify_native_mesh && mesh_lambert_verified &&
     (!previous_verified || (previous_verified>>18)!=(mesh_lambert_verified>>18)))
   fprintf(stderr,"[studio-mesh-lambert] verified=%llu double=%llu mismatches=%llu\n",
@@ -418,7 +445,12 @@ static void mesh(uint32_t *args,struct hres *r)
  regs[1]=H2G(commands);regs[0]=remaining;
  if(mesh_stats && !(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
 }
+static void mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_PLAIN); }
+static void shiny_mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_SHINY); }
+static void glow_mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_GLOW); }
 static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
+static struct hfn shiny_entry=R("mac32_native_studio_shiny_mesh",shiny_mesh);
+static struct hfn glow_entry=R("mac32_native_studio_glow_mesh",glow_mesh);
 /* The engine's vertex loop applies three rows of a 3x4 matrix per vertex.
    Keep this opt-in: the x87 reference remains the default. */
 static uint64_t transform_vertices;
@@ -1071,15 +1103,28 @@ static int apply(struct image *img)
  if(!radii||!linear_gamma||!screen_gamma)return installed!=0;
  original_lambert=copy_prologue(light,sizeof a);original_draw=copy_prologue(render,sizeof b);
  if(use_mesh) {
-  g32 at=render+0x8a0,resume=render+0xbb0;
-  const uint8_t expected[]={0x66,0x8b,0x04,0x11,0x66,0x85,0xc0};
+  // Each loop starts with the commands' address in ecx+edx and the first count in ax
+  // or yet to be read, and all go on at the same place.
+  static const struct { unsigned at; uint8_t expected[9]; struct hfn *entry; } loops[]={
+   {0x8a0,{0x66,0x8b,0x04,0x11,0x66,0x85,0xc0,0x0f,0x84},&mesh_entry},
+   {0xa60,{0x66,0x85,0xc0,0x0f,0x84,0x47,0x01,0x00,0x00},&shiny_entry},
+   {0x796,{0x66,0x85,0xc0,0x0f,0x84,0x11,0x04,0x00,0x00},&glow_entry},
+  };
+  enum { LOOPS=sizeof loops/sizeof loops[0] };
+  g32 resume=render+0xbb0;
   const uint8_t continuation[]={0x83,0x7d,0x84,0};
-  if(memcmp(G2H(at),expected,sizeof expected)||memcmp(G2H(resume),continuation,sizeof continuation))return installed!=0;
-  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&mesh_entry);
-  uint8_t *p=G2H(wrapper);const uint8_t begin[]={0x60,0x54,0xe8};memcpy(p,begin,3);
-  int32_t rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
-  const uint8_t end[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,end,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
-  p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
+  if(memcmp(G2H(resume),continuation,sizeof continuation))return installed!=0;
+  for(int i=0;i<LOOPS;i++)
+   if(memcmp(G2H(render+loops[i].at),loops[i].expected,sizeof loops[i].expected))return installed!=0;
+  g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
+  for(int i=0;i<LOOPS;i++,wrapper+=32) {
+   const uint8_t begin[]={0x60,0x54},end[]={0x83,0xc4,4,0x61};
+   memcpy(G2H(wrapper),begin,sizeof begin);
+   studio_branch(wrapper+2,0xe8,hfn_stub(loops[i].entry));
+   memcpy(G2H(wrapper+7),end,sizeof end);
+   studio_branch(wrapper+11,0xe9,resume);
+   studio_branch(render+loops[i].at,0xe9,wrapper);
+  }
   installed++;
  }
  if(use_transform) {

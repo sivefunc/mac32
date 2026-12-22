@@ -11,6 +11,8 @@ uint64_t gcallv(g32 fn,int nargs,const uint32_t *args,double *st0)
  abort();
 }
 
+uint32_t gl_batch_draw_state(void) { return 0; }	// always ask GL
+
 static g32 setup_mesh(void)
 {
  mach_vm_address_t memory=0x30000000;
@@ -42,6 +44,12 @@ static g32 setup_mesh(void)
   }
  }
  *command=0;
+ // the chrome table and each vertex's normal, for the shiny and the glowing kind
+ for(int i=0;i<vertex;i++) {
+  ((int *)G2H(pic+0x17beab))[i]=(i*5)%vertex;
+  ((int *)G2H(pic+0x1c4a9f))[2*i]=(i*37)%100;
+  ((int *)G2H(pic+0x1c4a9f))[2*i+1]=(i*53)%100;
+ }
  *(float *)G2H(frame-0x4c)=.01f;
  *(float *)G2H(frame-0x50)=.01f;
  *(g32 *)G2H(frame-0x54)=pic+0x9000;
@@ -111,22 +119,27 @@ int main(void)
  uint32_t *regs=G2H(args[0]);
  struct hres result={0};
  const int16_t invalid[]={0,2048,0,0,0};
- assert(mesh_array_ranges(invalid,1,2048)==0);
+ assert(mesh_array_total(invalid,1,2048)==0);
+ static void (*const kinds[])(uint32_t *,struct hres *)={mesh,shiny_mesh,glow_mesh};
+ static const char *const names[]={"plain","shiny","glow"};
+ GLubyte pictures[3][32*32*4];
 
- for(int flat=0;flat<2;flat++) {
+ for(int kind=0;kind<3;kind++)for(int flat=0;flat<2;flat++) {
   glShadeModel(flat?GL_FLAT:GL_SMOOTH);
   GLubyte reference[32*32*4],actual[32*32*4];
   GLfloat a[12],b[12];
   use_mesh_arrays=0;
-  glClear(GL_COLOR_BUFFER_BIT);mesh(args,&result);
+  glColor4ub(220,120,40,255);
+  glClear(GL_COLOR_BUFFER_BIT);kinds[kind](args,&result);
   assert(!regs[0] && regs[1]==regs[6]+sizeof(int16_t)*(4+4*13+1));
   glReadPixels(0,0,32,32,GL_RGBA,GL_UNSIGNED_BYTE,reference);current(a,a+4,a+8);
   assert(glGetError()==GL_NO_ERROR);
   glClear(GL_COLOR_BUFFER_BIT);
   use_mesh_arrays=1;
-  mesh(args,&result);
+  glColor4ub(220,120,40,255);
+  kinds[kind](args,&result);
   assert(!regs[0] && regs[1]==regs[6]+sizeof(int16_t)*(4+4*13+1));
-  assert(array_meshes==(uint64_t)(flat+1) && array_vertices==13*array_meshes);
+  assert(array_meshes==(uint64_t)(2*kind+flat+1) && array_vertices==13*array_meshes);
   glReadPixels(0,0,32,32,GL_RGBA,GL_UNSIGNED_BYTE,actual);current(b,b+4,b+8);
   GLenum error=glGetError();
   int different=0,max_delta=0;
@@ -135,7 +148,8 @@ int main(void)
    different+=delta!=0;
    if(delta>max_delta)max_delta=delta;
   }
-  printf("%s: %d bytes differ, max delta %d, attributes %s, error 0x%x\n",flat?"flat":"smooth",different,max_delta,memcmp(a,b,sizeof a)?"differ":"equal",error);
+  memcpy(pictures[kind],actual,sizeof actual);
+  printf("%s, %s: %d bytes differ, max delta %d, attributes %s, error 0x%x\n",names[kind],flat?"flat":"smooth",different,max_delta,memcmp(a,b,sizeof a)?"differ":"equal",error);
   assert(!different && !memcmp(a,b,sizeof a) && error==GL_NO_ERROR);
   GLint value; void *pointer=NULL;
   glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE,&value);assert(value==(GLint)caller_vao);
@@ -147,6 +161,7 @@ int main(void)
   glClientActiveTexture(GL_TEXTURE1);
   glGetIntegerv(GL_ACTIVE_TEXTURE,&value);assert(value==GL_TEXTURE1);
  }
+ assert(memcmp(pictures[0],pictures[1],sizeof pictures[0]) && memcmp(pictures[1],pictures[2],sizeof pictures[0]));
  glEnable(GL_COLOR_MATERIAL);assert(!mesh_array_state());glDisable(GL_COLOR_MATERIAL);
  GLuint list=glGenLists(1);glNewList(list,GL_COMPILE);assert(!mesh_array_state());glEndList();
  GLfloat feedback[64];

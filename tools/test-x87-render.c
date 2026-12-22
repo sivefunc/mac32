@@ -1114,6 +1114,29 @@ static void t_R_StudioChrome(void)
 	ARGS(OUT, bone, A);
 	ints(OUT, 2), floats(up, 3), floats(right, 3);
 }
+static void t_BuildGlowShellVerts(void)
+{
+	enum { VERTS = 12, BONES = 4, SUBMODEL = HDR + 0x200, BONE = HDR + 0x300, NORMALS = HDR + 0x400 };
+	static g32 studio, submodel, normal, origin, freq;
+	if (!studio) studio = sym(&hw, "_pstudiohdr"), submodel = sym(&hw, "_psubmodel"), normal = sym(&hw, "_g_NormalIndex"),
+		origin = sym(&hw, "_g_ChromeOrigin"), freq = sym(&hw, "_r_glowshellfreq");
+	entity();
+	*U(ENT + 0x2fc) = below(256);				// renderamt
+	*U(ENT + 0x300) = rnd();				// rendercolor
+	*U(studio) = HDR, *U(submodel) = SUBMODEL;
+	*U(HDR + 0x8c) = BONES, *U(SUBMODEL + 0x50) = VERTS, *U(SUBMODEL + 0x54) = BONE - HDR, *U(SUBMODEL + 0x64) = NORMALS - HDR;
+	for (g32 i = 0; i < BONES; i++) matrix(global(&hw, 0x1861b0) + 48 * i);
+	for (g32 i = 0; i < VERTS; i++) {
+		*(uint8_t *)G2H(BONE + i) = (uint8_t)below(BONES);
+		U(normal)[i] = below(VERTS);
+		direction(NORMALS + 12 * i);
+		coords(A + 0x800 + 12 * i, 3, 64);
+	}
+	F(freq)[3] = 2.2f;
+	U(global(&hw, 0x1863d4))[5] = code(i_ret);		// Color4ub
+	ARGS(A + 0x800, OUT);
+	floats(OUT, 3 * VERTS), floats(origin, 3), ints(sym(&hw, "_chromeage"), BONES);
+}
 static void t_tri_GL_Color4ub(void)
 {
 	ARGS(below(256), below(256), below(256), below(256));
@@ -1269,7 +1292,7 @@ static const struct test {
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl, 0 },
 	T(tri_GL_Color4f, NOTHING), T(PM_HullPointContents, INT), T(PM_RecursiveHullCheck, INT), T(EV_PlayerTrace, NOTHING),
 	T(R_SetFrustum, NOTHING), T(GlowBlend, FLOAT), T(NET_GetFrameData, NOTHING),
-	T(PVSNode, INT), T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(tri_GL_Color4ub, NOTHING),
+	T(PVSNode, INT), T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(BuildGlowShellVerts, NOTHING), T(tri_GL_Color4ub, NOTHING),
 #define EXACTLY(f, r, img) { "_" #f, t_##f, r, img, 1 }
 	EXACTLY(VectorCompare, INT, &hw), EXACTLY(CL_AddStateToEntlist, NOTHING, &hw), EXACTLY(CL_SetSolidPlayers, NOTHING, &hw),
 	EXACTLY(CL_FindInterpolationUpdates, INT, &hw), EXACTLY(CL_IsDevOverviewMode, INT, &hw), EXACTLY(hudGetClientTime, FLOAT, &hw),

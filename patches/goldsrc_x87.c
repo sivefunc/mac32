@@ -93,6 +93,7 @@ static const struct function engine[] = {
 	{ "_R_LightStrength", 0x392b0, 0x1a0, 0 },
 	{ "_R_LightLambert", 0x39450, 0x390, 0 },
 	{ "_R_StudioChrome", 0x397e0, 0x2c0, 0 },
+	{ "_BuildGlowShellVerts", 0x36570, 0x230, 0 },
 	{ "_R_SetupGL", 0xc7f00, 0x7b0, 0 },
 	{ "_PVSNode", 0x2d8e0, 0xf0, 0 },
 	{ "_R_MarkLeaves", 0xd9290, 0x170, 0 },
