@@ -30,8 +30,9 @@ struct sdk_fn {
 
 // ---- mathlib ----------------------------------------------------------------
 
-// QuaternionSlerp(float *p, float *q, float t, float *qt); flips q in place when needed
-static void slerp_math(const float *p, float *q, float t, float *qt)
+// QuaternionSlerp's work comes in two parts: what the two poses alone decide,
+struct turn { double omega, sinom; enum { SINES, STRAIGHT, OPPOSITE } kind; };
+static struct turn turn_between(const float *p, float *q)	// flips q when needed
 {
 	double a = 0, b = 0;
 	for (int i = 0; i < 4; i++) {
@@ -44,12 +45,19 @@ static void slerp_math(const float *p, float *q, float t, float *qt)
 	}
 	if (a > b) for (int i = 0; i < 4; i++) q[i] = -q[i];
 	double cosom = (double)p[0] * q[0] + (double)p[1] * q[1] + (double)p[2] * q[2] + (double)p[3] * q[3];
+	if (!(1.0 + cosom > 0.00000001)) return (struct turn){ .kind = OPPOSITE };
+	if (!(1.0 - cosom > 0.00000001)) return (struct turn){ .kind = STRAIGHT };
+	double omega = acos(cosom);
+	return (struct turn){ omega, sin(omega), SINES };
+}
+// and how far from one to the other.
+static void turn_by(const struct turn *turn, const float *p, const float *q, float t, float *qt)
+{
 	double sclp, sclq;
-	if (1.0 + cosom > 0.00000001) {
-		if (1.0 - cosom > 0.00000001) {
-			double omega = acos(cosom), sinom = sin(omega);
-			sclp = sin((1.0 - t) * omega) / sinom;
-			sclq = sin(t * omega) / sinom;
+	if (turn->kind != OPPOSITE) {
+		if (turn->kind == SINES) {
+			sclp = sin((1.0 - t) * turn->omega) / turn->sinom;
+			sclq = sin(t * turn->omega) / turn->sinom;
 		} else {
 			sclp = 1.0 - t;
 			sclq = t;
@@ -62,6 +70,12 @@ static void slerp_math(const float *p, float *q, float t, float *qt)
 		qt[0] = r[0]; qt[1] = r[1]; qt[2] = r[2]; qt[3] = r[3];
 		for (int i = 0; i < 3; i++) qt[i] = (float)(sclp * p[i] + sclq * r[i]);
 	}
+}
+// QuaternionSlerp(float *p, float *q, float t, float *qt); flips q in place when needed
+static void slerp_math(const float *p, float *q, float t, float *qt)
+{
+	struct turn turn = turn_between(p, q);
+	turn_by(&turn, p, q, t, qt);
 }
 static void quaternion_slerp(uint32_t *args)
 {
@@ -163,6 +177,22 @@ static const union animvalue *span_for(const union animvalue *track, int *frame)
 	return track;
 }
 
+// A bone goes from one frame of its animation to the next, and those change 10 to 30
+// times a second, not with every picture. So keep what the two frames' angles come to.
+// An entry counts only for the very same angles, so where it is kept does not matter.
+struct pose { float from[3], to[3], q1[4], q2[4]; struct turn turn; int filled; };
+enum { POSES = 16384 };
+static struct pose poses[POSES];	// for the main thread, which draws
+
+static void fill_pose(struct pose *pose, const float *from, const float *to)
+{
+	memcpy(pose->from, from, sizeof pose->from), memcpy(pose->to, to, sizeof pose->to);
+	angle_quaternion_math(from, pose->q1);
+	angle_quaternion_math(to, pose->q2);
+	pose->turn = turn_between(pose->q1, pose->q2);
+	pose->filled = 1;
+}
+
 // StudioCalcBoneQuaterion(this, frame, s, pbone, panim, adj, q)
 static void calc_bone_quaternion(uint32_t *args)
 {
@@ -199,10 +229,11 @@ static void calc_bone_quaternion(uint32_t *args)
 		}
 	}
 	if (angle1[0] != angle2[0] || angle1[1] != angle2[1] || angle1[2] != angle2[2]) {
-		float q1[4], q2[4];
-		angle_quaternion_math(angle1, q1);
-		angle_quaternion_math(angle2, q2);
-		slerp_math(q1, q2, s, q);
+		// neighbouring bones are 12 bytes apart
+		struct pose other, *pose = pthread_main_np() ? &poses[(args[4] / 12 + (uint32_t)frame * 1237) % POSES] : &other;
+		if (pose == &other || !pose->filled || memcmp(pose->from, angle1, sizeof angle1) || memcmp(pose->to, angle2, sizeof angle2))
+			fill_pose(pose, angle1, angle2);
+		turn_by(&pose->turn, pose->q1, pose->q2, s, q);
 	} else {
 		angle_quaternion_math(angle1, q);
 	}
