@@ -462,59 +462,280 @@ static int server_browser(const struct smethod *m, void *fn, void *self, uint32_
 
 // Counter-Strike's scoreboard asks for the relationship, avatar and avatar size of
 // every player several times a second, shown or not. Each question goes to the Steam
-// process and takes some 150 us, so one round is a 5 ms frame. Answers are kept
-// until Steam reports a change to that player, or for a while; expired ones are
-// asked again one at a time, not all in one frame. Main thread only.
-struct answer { const struct smethod *method; void *self; uint64_t about; uint64_t rax; int width, height; double until; };
+// process and takes 100 us to 1 ms, so opening the scoreboard was a slow frame. Answers
+// are kept, and a thread of its own asks again when Steam reports a change to that
+// player, or after a while; until it is back the last answer stands. When the caller
+// can wait (steam_later), the thread asks the first time too: an avatar is then "still
+// being loaded", which Steam itself says of pictures it does not have yet.
+// The table belongs to the main thread; questions and results pass through `mail`.
+// steam_later is 1 while a patch makes a call whose answer may come later, and
+// steam_later_return is the return address of the one call in the game that may wait.
+// steam_answers_came is called when the thread is done and an answer is not what was said before.
+enum question { RELATIONSHIP, AVATAR, SIZE, USER_INFORMATION };
+struct answer {
+	void *self; uint64_t about; enum question q;
+	int have, asked;		// an answer is here; the thread was asked for a newer one
+	int changed;			// Steam reported a change since it was asked
+	int32_t value; uint32_t width, height;
+	uint8_t *pixels;		// SIZE: the picture, if the thread asked for it
+	double until;
+};
+struct pictures { void *utils, *size, *pixels; };	// ISteamUtils and two of its methods
+struct letter { void *self, *fn; uint64_t about; enum question q; int32_t known; struct pictures pictures; struct answer result; };
 static struct answer answers[1024];
-static double last_question;
+static struct {
+	pthread_mutex_t lock, asking;	// `asking` is held during a question
+	pthread_cond_t any;
+	struct letter out[256], back[600];	// at most two results for each question and the one being asked
+	unsigned out_first, out_n, back_n, open;	// `open`: questions whose answers are not in `back` yet
+	int started;
+} mail = { .lock = PTHREAD_MUTEX_INITIALIZER, .asking = PTHREAD_MUTEX_INITIALIZER, .any = PTHREAD_COND_INITIALIZER };
+static struct pictures pictures;
+int steam_later;
+g32 steam_later_return;
+void (*steam_answers_came)(void);
+static int news;
 
 static double seconds(void) { return (double)clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e9; }
 
-static int remembered(const struct smethod *m)
+static void ask_picture(const struct pictures *p, int32_t handle, struct answer *a)
 {
-	return !strcmp(m->name, "GetFriendRelationship") || !strcmp(m->name, "GetSmallFriendAvatar") || !strcmp(m->name, "GetImageSize");
+	a->value = ((int (*)(void *, int, uint32_t *, uint32_t *))p->size)(p->utils, handle, &a->width, &a->height) & 0xff;
+	if (!a->value || !a->width || !a->height || a->width > 64 || a->height > 64 || !p->pixels) return;
+	int bytes = (int)(a->width * a->height * 4);
+	a->pixels = malloc((size_t)bytes);
+	if (!(((int (*)(void *, int, uint8_t *, int))p->pixels)(p->utils, handle, a->pixels, bytes) & 0xff)) {
+		free(a->pixels);
+		a->pixels = NULL;
+	}
 }
 
-static void ask_or_remember(const struct smethod *m, void *fn, void *self, const char *name, uint32_t *args, struct hres *r)
+static void post_back(const struct letter *l)
 {
-	int size = m->name[3] == 'I';			// about an image, not a player
-	uint64_t about = size ? args[1] : args[1] | (uint64_t)args[2] << 32;
-	double now = seconds();
+	pthread_mutex_lock(&mail.lock);
+	if (mail.back_n == 600) die("steam: too many answers");
+	mail.back[mail.back_n] = *l;
+	__atomic_store_n(&mail.back_n, mail.back_n + 1, __ATOMIC_RELEASE);
+	pthread_mutex_unlock(&mail.lock);
+}
+
+static void *ask_steam(void *arg)
+{
+	pthread_setname_np("mac32.steam");
+	for (;;) {
+		pthread_mutex_lock(&mail.lock);
+		while (!mail.out_n) pthread_cond_wait(&mail.any, &mail.lock);
+		pthread_mutex_unlock(&mail.lock);
+		pthread_mutex_lock(&mail.asking);
+		pthread_mutex_lock(&mail.lock);
+		int n = mail.out_n != 0;			// 0: taken back meanwhile
+		struct letter l = mail.out[mail.out_first];
+		if (n) mail.out_first = (mail.out_first + 1) % 256, mail.out_n--;
+		pthread_mutex_unlock(&mail.lock);
+		if (n) {
+			struct answer *a = &l.result;
+			*a = (struct answer){ .self = l.self, .about = l.about, .q = l.q, .have = 1 };
+			if (l.q == SIZE) ask_picture(&l.pictures, (int32_t)l.about, a);
+			else if (l.q == USER_INFORMATION) ((int (*)(void *, uint64_t, int))l.fn)(l.self, l.about, 0);
+			else a->value = ((int32_t (*)(void *, uint64_t))l.fn)(l.self, l.about);
+			if (l.q == AVATAR && a->value > 0 && a->value != l.known && l.pictures.utils) {	// the game will want its picture next
+				struct letter p = { .result = { .self = l.pictures.utils, .about = (uint32_t)a->value, .q = SIZE, .have = 1 } };
+				ask_picture(&l.pictures, a->value, &p.result);
+				post_back(&p);
+			}
+			if (l.q != USER_INFORMATION) post_back(&l);
+			pthread_mutex_lock(&mail.lock);
+			mail.open--;
+			pthread_mutex_unlock(&mail.lock);
+		}
+		pthread_mutex_unlock(&mail.asking);
+	}
+	return arg;
+}
+
+static int ask_thread(void *self, void *fn, uint64_t about, enum question q, int32_t known)
+{
+	pthread_mutex_lock(&mail.lock);
+	if (!mail.started) {
+		pthread_t t;
+		pthread_attr_t at;
+		pthread_attr_init(&at);
+		pthread_attr_setdetachstate(&at, PTHREAD_CREATE_DETACHED);
+		pthread_attr_set_qos_class_np(&at, QOS_CLASS_UTILITY, 0);
+		mail.started = !pthread_create(&t, &at, ask_steam, NULL);
+		pthread_attr_destroy(&at);
+	}
+	int ok = mail.started && mail.out_n < 256;
+	if (ok) {
+		mail.out[(mail.out_first + mail.out_n++) % 256] = (struct letter){
+			.self = self, .fn = fn, .about = about, .q = q, .known = known, .pictures = pictures };
+		mail.open++;
+		pthread_cond_signal(&mail.any);
+	}
+	pthread_mutex_unlock(&mail.lock);
+	return ok;
+}
+
+static struct answer *answer_for(void *self, uint64_t about, enum question q)
+{
 	struct answer *a = NULL;
-	unsigned at = (unsigned)((about ^ about >> 32 ^ (uintptr_t)m >> 4) * 0x9e3779b1u) >> 22;
+	unsigned at = (unsigned)((about ^ about >> 32 ^ (uint64_t)q << 20) * 0x9e3779b1u) >> 22;
 	for (unsigned i = 0; i < 8 && !a; i++) {
 		struct answer *b = &answers[(at + i) % 1024];
-		if (!b->method || (b->method == m && b->self == self && b->about == about)) a = b;
+		if (!b->self || (b->q == q && b->self == self && b->about == about)) a = b;
 	}
 	if (!a) a = &answers[at];			// full around here: replace one
-	int known = a->method == m && a->self == self && a->about == about;
-	if (known && a->until && (now < a->until || now < last_question + 0.1)) {
-		if (size) *(int *)G2H(args[2]) = a->width, *(int *)G2H(args[3]) = a->height;
-		r->rax = a->rax;
+	if (a->self != self || a->about != about || a->q != q) {
+		free(a->pixels);
+		*a = (struct answer){ .self = self, .about = about, .q = q };
+	}
+	return a;
+}
+
+static void keep(struct answer *a, const struct answer *from, double now)
+{
+	free(a->pixels);
+	*a = *from;
+	// no avatar or picture, or not yet: ask again soon. A picture never changes; a new one gets a new handle.
+	a->until = a->q == SIZE && a->value ? 1e300 : now + ((a->q == AVATAR && a->value <= 0) || a->q == SIZE ? 1 : 10);
+}
+
+// What the game shows for an answer: an avatar of 0 and of -1 are both none
+static int32_t shown(const struct answer *a) { return a->have && a->value > 0 ? a->value : 0; }
+
+static void read_mail(double now)
+{
+	if (!__atomic_load_n(&mail.back_n, __ATOMIC_ACQUIRE) && !news) return;
+	pthread_mutex_lock(&mail.lock);
+	for (unsigned i = 0; i < mail.back_n; i++) {
+		struct answer *from = &mail.back[i].result, *a = answer_for(from->self, from->about, from->q);
+		int again = a->changed;
+		if (a->asked && shown(a) != shown(from)) news = 1;
+		keep(a, from, now);
+		if (again) a->until = 0;
+	}
+	mail.back_n = 0;
+	int done = !mail.open;
+	pthread_mutex_unlock(&mail.lock);
+	if (!done || !news) return;
+	news = 0;
+	if (steam_answers_came) steam_answers_came();
+}
+
+static int question_of(const struct smethod *m)
+{
+	if (m->name[0] == 'G') {
+		if (!strcmp(m->name, "GetFriendRelationship")) return RELATIONSHIP;
+		if (!strcmp(m->name, "GetSmallFriendAvatar")) return AVATAR;
+		if (!strcmp(m->name, "GetImageSize")) return SIZE;
+	} else if (steam_later && !strcmp(m->name, "RequestUserInformation")) return USER_INFORMATION;
+	return -1;
+}
+
+// Another method of the interface that "steam:VERSION::Method#slot" belongs to
+static void *method_named(void *self, const char *stub, const char *method)
+{
+	char version[64];
+	if (sscanf(stub, "steam:%63[^:]", version) != 1) return NULL;
+	const struct siface *in = find_iface(version);
+	struct layout *l = in ? layout_for(in) : NULL;
+	for (int k = 0; l && k < l->n; k++) if (l->slot[k] && !strcmp(l->slot[k]->name, method)) return (*(void ***)self)[k];
+	return NULL;
+}
+
+static void ask_or_remember(enum question q, void *fn, const struct smethod *m, void *self, const char *name, uint32_t *args, struct hres *r)
+{
+	uint64_t about = q == SIZE ? args[1] : args[1] | (uint64_t)args[2] << 32;
+	int later = steam_later || (q == RELATIONSHIP && steam_later_return && args[-1] == steam_later_return);
+	double now = seconds();
+	if (q == USER_INFORMATION) {			// the news comes as a callback
+		if (ask_thread(self, fn, about, q, 0)) r->rax = 1;
+		else call_sig(fn, m->sig, name, args, r);
 		return;
 	}
-	// Opening the scoreboard asks about every player at once. After a millisecond of
-	// questions the other avatars are "not yet here", and the game asks again shortly.
-	static double busy_from, busy;
-	if (now > busy_from + 0.02) busy_from = now, busy = 0;
-	if (!known && busy > 0.001 && !strcmp(m->name, "GetSmallFriendAvatar")) { r->rax = 0; return; }
-	call_sig(fn, m->sig, name, args, r);
-	last_question = seconds();
-	busy += last_question - now;
-	*a = (struct answer){ .method = m, .self = self, .about = about, .rax = r->rax };
-	if (size) {
-		if (!(r->rax & 0xff)) return;
-		a->width = *(int *)G2H(args[2]), a->height = *(int *)G2H(args[3]);
+	if (q == SIZE && pictures.utils != self) pictures = (struct pictures){ self, fn, method_named(self, name, "GetImageRGBA") };
+	if (q == SIZE && (int32_t)about <= 0) { r->rax = 0; return; }	// "no picture"
+	read_mail(now);
+	struct answer *a = answer_for(self, about, q);
+	int stale = !a->have || now >= a->until;
+	if (stale && !a->asked && (later || (a->have && a->until > 0))) {
+		a->asked = ask_thread(self, fn, about, q, a->have ? a->value : 0);
+		a->changed = 0;
 	}
-	// no avatar, or not yet: ask again soon
-	int none = m->name[3] == 'S' && (int32_t)r->rax <= 0;
-	a->until = now + (none ? 1 : 10);
+	// a caller that cannot wait gets an answer of now when there is none, or when Steam said it changed
+	if (later ? !a->have && !a->asked : !a->have || a->until == 0) {
+		call_sig(fn, m->sig, name, args, r);
+		struct answer got = { .self = self, .about = about, .q = q, .have = 1, .value = (int32_t)r->rax, .asked = a->asked, .pixels = a->pixels };
+		if (q == SIZE) {
+			got.value &= 0xff;
+			if (got.value) got.width = *(uint32_t *)G2H(args[2]), got.height = *(uint32_t *)G2H(args[3]);
+		}
+		a->pixels = NULL;
+		keep(a, &got, now);
+		return;
+	}
+	if (!a->have) {					// the thread is asking for the first time
+		r->rax = q == AVATAR ? (uint32_t)-1 : 0;
+		return;
+	}
+	if (q == SIZE && a->value) *(uint32_t *)G2H(args[2]) = a->width, *(uint32_t *)G2H(args[3]) = a->height;
+	r->rax = (uint32_t)a->value;
+}
+
+// GetImageRGBA(handle, buffer, bytes): the thread fetched small pictures with their size
+static int picture_here(void *self, uint32_t *args, struct hres *r)
+{
+	struct answer *a = answer_for(self, args[1], SIZE);
+	if (!a->have || !a->pixels || a->width * a->height * 4 != args[3]) return 0;
+	memcpy(G2H(args[2]), a->pixels, args[3]);
+	r->rax = 1;
+	return 1;
 }
 
 static void something_changed(uint64_t player)
 {
-	for (int i = 0; i < 1024; i++) if (answers[i].about == player) answers[i].until = 0;
+	if (pthread_main_np())
+		for (int i = 0; i < 1024; i++) if (answers[i].about == player) answers[i].until = 0, answers[i].changed = answers[i].asked;
+}
+
+// A user and connection have one object of each interface. Each library asks for it when
+// it first needs it, which can be in a fight, and Steam takes up to 5 ms to answer.
+static struct { void *self; uint32_t user, pipe; char version[48]; g32 object; } interfaces[64];
+static unsigned interface_n;
+static int known_interface(void *self, uint32_t user, uint32_t pipe, const char *version, struct hres *r)
+{
+	int found = 0;
+	pthread_mutex_lock(&lk);
+	for (unsigned i = 0; i < interface_n && !found; i++)
+		if (interfaces[i].self == self && interfaces[i].user == user && interfaces[i].pipe == pipe && !strcmp(interfaces[i].version, version))
+			r->rax = interfaces[i].object, found = 1;
+	pthread_mutex_unlock(&lk);
+	return found;
+}
+static void keep_interface(void *self, uint32_t user, uint32_t pipe, const char *version, g32 object)
+{
+	pthread_mutex_lock(&lk);
+	if (object && interface_n < 64 && strlen(version) < sizeof interfaces[0].version) {
+		interfaces[interface_n].self = self, interfaces[interface_n].user = user, interfaces[interface_n].pipe = pipe;
+		strcpy(interfaces[interface_n].version, version);
+		interfaces[interface_n++].object = object;
+	}
+	pthread_mutex_unlock(&lk);
+}
+
+// A game or its server leaves Steam: not while the thread is asking, and take back its questions
+static void leave(void *fn, const struct smethod *m, const char *name, uint32_t *args, struct hres *r)
+{
+	pthread_mutex_lock(&mail.asking);
+	pthread_mutex_lock(&mail.lock);
+	mail.open -= mail.out_n, mail.out_n = 0;
+	pthread_mutex_unlock(&mail.lock);
+	call_sig(fn, m->sig, name, args, r);
+	pthread_mutex_unlock(&mail.asking);
+	pthread_mutex_lock(&lk);
+	interface_n = 0;
+	pthread_mutex_unlock(&lk);
+	if (pthread_main_np()) for (int i = 0; i < 1024; i++) answers[i].asked = 0;
 }
 
 // Every frame a game lets Steam work, collects its news and, when it is a server,
@@ -554,15 +775,21 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 	if (getenv("MAC32_STEAMARGS") && strstr(m->name, getenv("MAC32_STEAMARGS")))
 		fprintf(stderr, "[steamargs] %s: %08x %08x %08x %08x %08x %08x\n", m->name, args[1], args[2], args[3], args[4], args[5], args[6]);
 	if (m->sig[0] == 'I') {
+		const char *ver = m->ver_arg ? G2H(args[slot_of(m->sig, m->ver_arg)]) : "?";
+		int generic = !strcmp(m->name, "GetISteamGenericInterface");
+		if (generic && known_interface(self, args[1], args[2], ver, r)) return;
 		char s2[64];
 		snprintf(s2, sizeof s2, "h%s", m->sig + 1);	// raw host pointer back
 		call_sig(fn, s2, h->name, args, r);
-		const char *ver = m->ver_arg ? G2H(args[slot_of(m->sig, m->ver_arg)]) : "?";
 		r->rax = wrap_iface((void *)(uintptr_t)r->rax, ver);
+		if (generic) keep_interface(self, args[1], args[2], ver, (g32)r->rax);
 		return;
 	}
-	if (pthread_main_np() && remembered(m)) ask_or_remember(m, fn, self, h->name, args, r);
-	else if (!rests(m, fn, self, h->name, args, r)) call_sig(fn, m->sig, h->name, args, r);
+	int q = pthread_main_np() ? question_of(m) : -1;
+	if (q >= 0) { ask_or_remember((enum question)q, fn, m, self, h->name, args, r); return; }
+	if (pthread_main_np() && m->name[0] == 'G' && !strcmp(m->name, "GetImageRGBA") && picture_here(self, args, r)) return;
+	if (!strcmp(m->name, "BReleaseSteamPipe") || !strcmp(m->name, "ReleaseUser")) { leave(fn, m, h->name, args, r); return; }
+	if (!rests(m, fn, self, h->name, args, r)) call_sig(fn, m->sig, h->name, args, r);
 }
 
 // ---- steamclient exports -------------------------------------------------------
@@ -583,6 +810,7 @@ static void t_Steam_BGetCallback(uint32_t *args, struct hres *r)
 	int (*f)(int32_t, struct host_msg *) = sc_sym("Steam_BGetCallback");
 	static __thread struct { uint32_t pipe; uint64_t at; } nothing[2];	// a player's and a server's
 	unsigned which = A(0) & 1;
+	if (pthread_main_np()) read_mail(seconds());
 	if (nothing[which].at && nothing[which].pipe == A(0) && nanoseconds() - nothing[which].at < REST) { RET(0); return; }
 	struct host_msg m;
 	int ok = f((int32_t)A(0), &m) & 0xff;

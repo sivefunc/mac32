@@ -11,6 +11,9 @@
 static uint64_t test_now;
 #define clock_gettime_nsec_np(clock) test_now
 #include "../patches/goldsrc_client.c"
+int steam_later;
+g32 steam_later_return;
+void (*steam_answers_came)(void);
 
 #define SEC 1000000000ull
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #x); exit(1); } } while (0)
