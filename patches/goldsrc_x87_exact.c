@@ -46,8 +46,16 @@ static const struct function engine[] = {
 	F("_SPR_Set", 0x85b50, 0xd0),
 	F("_Draw_FillRGBABlend", 0xa99d0, 0x200),
 	F("_SND_Spatialize", 0xeae70, 0x260),
+	F("_Length", 0x255b0, 0x20),
+	F("_VectorNormalize", 0x255d0, 0x60),
+	F("_InterpolateAngles", 0x25210, 0x1f0),
+	F("_CL_PureOrigin", 0x8ad20, 0x250),		// where the others are between two updates
+	F("_CL_ComputePlayerOrigin", 0x8af70, 0xb0),
+	F("_CL_LinkPlayers", 0x841b0, 0x510),
 };
 static const struct function client[] = {
+	F("__Z6LengthPKf", 0x62d90, 0x20),
+	F("__Z15VectorTransformPKfPA4_fPf", 0x7b60, 0x60),
 	F("__Z20HUD_WeaponsPostThinkP13local_state_sS0_P9usercmd_sdj", 0x6540, 0xc80, .kept = { { 0x5e, 0x6f }, { 0x9a6, 0x9c4 } }),	// the loops in goldsrc_weapons.c
 	F("_Length", 0x88b40, 0x20),
 	F("_VectorScale", 0x88dc0, 0x30),

@@ -674,6 +674,7 @@ static const struct { uint8_t library; const char *name; rawfn fn; } replaced[] 
 	{ 0, "_SV_LinkEdict", h_note2 }, { 0, "_ED_Free", h_note1 }, { 0, "_SV_Physics_Step", h_note1 }, { 0, "_SV_Physics_Toss", h_note1 }, { 0, "_SV_Physics_Noclip", h_note1 }, { 0, "_SV_Physics_Follow", h_note1 },
 	{ 0, "_SV_PushMove", h_push }, { 0, "_SV_PushRotate", h_push }, { 0, "_SV_WriteMovevarsToClient", h_note1 }, { 0, "_Mod_LeafPVS", h_visible }, { 0, "_CM_LeafPAS", h_visible },
 	{ 0, "_ClientDLL_MoveClient", h_client_move }, { 0, "_ClientDLL_PostRunCmd", h_after_cmd }, { 0, "_CL_SetUpPlayerPrediction", h_note2 }, { 0, "_CL_SetSolidPlayers", h_note1 }, { 0, "_CL_SetIdealPitch", h_note0 },
+	{ 0, "_ClientDLL_IsThirdPerson", h_seldom }, { 0, "_R_ResetLatched", h_note2 }, { 0, "_CL_ResetPositions", h_note1 }, { 0, "_RandomFloat", h_random_float }, { 0, "_ClientDLL_AddEntity", h_note2 }, { 0, "_CL_PlayerFlashlight", h_note0 },
 	{ 0, "_Cvar_DirectSet", h_note1 }, { 0, "_Cvar_SetValue", h_note2 }, { 0, "_Con_Printf", h_note0 }, { 0, "_Con_DPrintf", h_note0 },
 	{ 1, "__Z21HUD_InitClientWeaponsv", h_note0 }, { 1, "__Z9CL_IsDeadv", h_seldom }, { 1, "__Z17HUD_GetWeaponAnimv", h_yes_or_no }, { 1, "__Z13HUD_GetWeaponv", h_weapon }, { 1, "__Z18HUD_SendWeaponAnimiiii", h_note4 },
 	{ 2, "__Z18UTIL_SetGroupTraceii", h_note2 }, { 2, "__Z20UTIL_UnsetGroupTracev", h_note0 },
@@ -681,7 +682,9 @@ static const struct { uint8_t library; const char *name; rawfn fn; } replaced[] 
 NOTED(h_method, 1, r->rax = chance_next() % 3)
 static g32 them;
 static void h_entity(uint32_t *a, struct hres *r) { (void)a, r->rax = them; }
-static g32 h_methods, h_methods_first, host_gl[5], host_colours, host_entity, host_yes_or_no, host_number;		// h_methods: a table of them
+enum { LIGHT = ROOM_FOR + 0x210000 };
+NOTED(h_light, 1, r->rax = LIGHT)
+static g32 h_methods, h_methods_first, host_light, host_gl[5], host_colours, host_entity, host_yes_or_no, host_number;		// h_methods: a table of them
 static void replace_callees(void)
 {
 	for (size_t i = 0; i < sizeof replaced / sizeof *replaced; i++) {
@@ -690,7 +693,7 @@ static void replace_callees(void)
 	}
 	g32 game = *U(sym(&hw, "_SV_Physics") + 0xe + 0x124342);			// gEntityInterface
 	U(game)[0x64 / 4] = host("frame", h_note0), U(game)[0x8 / 4] = host("think", h_think);
-	host_entity = host("entity", h_entity), host_yes_or_no = host("yes", h_yes_or_no), host_number = host("number", h_number), h_methods = THUNKS + 0x1000;
+	host_light = host("light", h_light), host_entity = host("entity", h_entity), host_yes_or_no = host("yes", h_yes_or_no), host_number = host("number", h_number), h_methods = THUNKS + 0x1000;
 	g32 method = h_methods_first = host("method", h_method);
 	host_gl[0] = host("gl0", h_note0), host_gl[1] = host("gl1", h_note1), host_gl[2] = host("gl2", h_note2), host_gl[3] = host("gl3", h_note3), host_gl[4] = host("gl4", h_note4), host_colours = host("colours", h_colours);
 	for (uint32_t i = 0; i < 0x60; i++) U(h_methods)[i] = method;
@@ -1023,6 +1026,72 @@ static void m_spatialize(int any)	// (channel)
 	GIVE(INPUT);
 }
 
+// Other players: an entity's last 64 places, each with its time
+enum { ENTITY = 0xbb8 };
+static void places_of(g32 e, double at, int any)
+{
+	uint32_t newest = below(1000);
+	float time = (float)(at - uniform(-0.02f, 0.1f)), step = below(4) ? 0.05f : uniform(0, 0.1f);
+	U(e)[0x404 / 4] = newest;
+	for (uint32_t i = 0; i < 64; i++) {
+		g32 h = e + 0x408 + 28 * (newest - i & 63);
+		U(h)[0] = calm || below(30) ? bits(time) : below(3) ? 0 : awkward(any);
+		if (calm || below(12)) time -= step;
+		for (int k = 1; k < 4; k++) U(h)[k] = number(-4096, 4096, any);
+		for (int k = 4; k < 7; k++) U(h)[k] = number(-540, 540, any);
+	}
+}
+static void m_interpolate(int any)	// (from, to, out, how far)
+{
+	for (int i = 0; i < 6; i++) U(INPUT)[i] = number(-540, 540, any);
+	GIVE(INPUT, INPUT + 16, INPUT + 48, number(0, 1, any));
+}
+static void m_pure_origin(int any)	// (entity, time, origin, angles)
+{
+	double at = clock_now(any);
+	places_of(ROOM_FOR, at, any);
+	GIVE(ROOM_FOR, below(9) ? bits((float)at - uniform(0, 0.3f)) : U(ROOM_FOR)[0x408 / 4 + 7 * below(64)], INPUT, INPUT + 16);
+	watch(ROOM_FOR, ENTITY);
+}
+static void player_time(double at, int any)
+{
+	const g32 p = sym(&hw, "_CL_ComputePlayerOrigin") + 0xd;
+	D(*U(p + 0xfb08f) + 0x2af94)[0] = at, U(p + 0x106b1f)[0] = below(3) ? bits(0.1f) : number(0, 0.2f, any);
+}
+static void m_player_origin(int any)	// (entity)
+{
+	double at = clock_now(any);
+	player_time(at, any), places_of(ROOM_FOR, at, any);
+	U(*U(sym(&hw, "_CL_ComputePlayerOrigin") + 0xd + 0xfb08f) + 0x19bca8)[0] = 3;
+	U(ROOM_FOR)[0] = below(9) ? 1 : 4, U(ROOM_FOR)[1] = below(9) != 0;
+	GIVE(ROOM_FOR);
+	watch(ROOM_FOR, ENTITY);
+}
+static void m_link_players(int any)
+{
+	enum { ENTITIES = ROOM_FOR + 0x40000, NUMBER = 77 };
+	const g32 p = sym(&hw, "_CL_LinkPlayers") + 0xe, now = *U(p + 0x101e4e);
+	uint32_t parse = below(64);
+	double at = clock_now(any);
+	player_time(at, any);
+	U(now + 0x2ab28)[0] = parse, U(now + 0x2ab24)[0] = NUMBER, U(now + 0x19bca8)[0] = below(32), U(now + 0x1a34e8)[0] = 1 + below(33);
+	for (int k = 0; k < 3; k++) U(now + 0x2ac08)[k] = number(-4096, 4096, any);
+	U(*U(p + 0x10247e))[3] = below(2) ? 0 : below(3) ? bits(1) : awkward(any);
+	*U(*U(p + 0x10248a)) = below(20) ? 10 : 512, *U(*U(p + 0x10210a)) = ENTITIES;
+	U(*U(p + 0x102496) + 0x100)[0] = host_light;
+	for (uint32_t i = 0; i < 32; i++) {
+		g32 state = now + parse * 0x42b8 + 0x2afbc + i * 0x154, e = ENTITIES + (i + 1) * ENTITY;
+		fill_with(state, 0x154, movement_field, any);
+		U(state)[3] = NUMBER - !below(5), U(state)[0x28 / 4] = below(6), B(state)[0x3c] &= below(5) ? 0x7f : 0xff;
+		fill_with(e, 0x404, movement_field, any), fill_with(e + 0xb18, 0xa0, movement_field, any), places_of(e, at, any);
+		U(e)[0] = below(9) ? i + 1 : below(40), U(e)[1] = below(9) != 0, U(e)[0x2ec / 4] = below(3) ? 0 : below(256);
+		if (below(3)) for (int k = 0; k < 3; k++) F(e + 0x2c0)[k] = F(e + 0x16c)[k] + uniform(-70, 70);
+	}
+	GIVE(0), ngiven = 0;
+	watch(ENTITIES, 33 * ENTITY), watch(LIGHT, 0x28);
+}
+static void m_transform(int any) { vectors(15, any), GIVE(INPUT, INPUT + 12, INPUT + 80); }
+
 static struct trial { const char *name; int library, returns, stands; void (*setup)(int any); unsigned hits; } trials[] = {
 #define MOVEMENT(lib) \
 	{ "_Length", lib, REAL, ANY, m_length, 0 }, { "_VectorScale", lib, VOID, ANY, m_scale, 0 }, { "_VectorMA", lib, VOID, ANY, m_ma, 0 }, { "_VectorNormalize", lib, REAL, ANY, m_length, 0 }, \
@@ -1049,6 +1118,9 @@ static struct trial { const char *name; int library, returns, stands; void (*set
 	{ "_SV_AddToFatPVS", 0, VOID, ANY, m_fat_pvs, 0 }, { "_SV_AddToFatPAS", 0, VOID, ANY, m_fat_pas, 0 }, { "_Mod_PointInLeaf", 0, NUMBER, ANY, m_leaf, 0 },
 	{ "_DELTA_MarkSendFields", 0, VOID, ANY, m_mark, 0 }, { "_DELTA_ParseDelta", 0, NUMBER, ANY, m_parse, 0 }, { "_SPR_Set", 0, VOID, ANY, m_sprite, 0 }, { "_Draw_FillRGBABlend", 0, VOID, ANY, m_blend, 0 },
 	{ "_SND_Spatialize", 0, VOID, ANY, m_spatialize, 0 }, { "_CL_DecayLights", 0, VOID, ANY, m_lights, 0 }, { "_SV_QueryMovevarsChanged", 0, VOID, ANY, m_movevars, 0 },
+	{ "_Length", 0, REAL, ANY, m_length, 0 }, { "_VectorNormalize", 0, REAL, ANY, m_length, 0 }, { "_InterpolateAngles", 0, VOID, ANY, m_interpolate, 0 }, { "_CL_PureOrigin", 0, VOID, ANY, m_pure_origin, 0 },
+	{ "_CL_ComputePlayerOrigin", 0, VOID, ANY, m_player_origin, 0 }, { "_CL_LinkPlayers", 0, VOID, ANY, m_link_players, 0 },
+	{ "__Z6LengthPKf", 1, REAL, ANY, m_length, 0 }, { "__Z15VectorTransformPKfPA4_fPf", 1, VOID, ANY, m_transform, 0 },
 	{ "__Z13AddToFullPackP14entity_state_siP7edict_sS2_iiPh", 2, NUMBER, ANY, m_full_pack, 0 }, { "__ZL21SetObjectCollisionBoxP9entvars_s", 2, VOID, ANY, m_collision_box, 0 },
 };
 enum { TRIALS = sizeof trials / sizeof *trials };
