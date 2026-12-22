@@ -258,8 +258,10 @@ static void filt_dump(void){fprintf(stderr,"[gl-batch] state calls issued=%llu s
 // The engine goes to the other texture unit and back for every surface, mostly to
 // find nothing to change there. So GL is told only once something needs the unit:
 // before a call that acts on it, and at the end of each replay.
+static void walls_draw(void), walls_close(void);
 static void use_unit(void)
 {
+	walls_draw();		// state is about to change
 	if(!filt.unit_ok || (filt.real_unit_ok && filt.real_unit==filt.unit)) return;
 	glActiveTexture(filt.unit); filt.real_unit=filt.unit; filt.real_unit_ok=1;
 }
@@ -288,7 +290,7 @@ static int filt_enable(GLenum cap,int on)
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
-static uint64_t bstats_text_glyphs, bstats_text_draws;
+static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws;
 static double bstats_epoch;
 static const char *bstats_trig_name[32];
 static uint64_t bstats_trig_count[32];
@@ -310,8 +312,9 @@ static void bstats_report(double now)
 	fprintf(stderr," ops:");
 	for(int i=0;i<NOPS;i++)if(bstats_cmds[i])fprintf(stderr," %s=%llu",ops[i].name+1,(unsigned long long)bstats_cmds[i]);
 	if (bstats_text_glyphs) fprintf(stderr, " text_glyphs=%llu text_draws=%llu", bstats_text_glyphs, bstats_text_draws);
+	if (bstats_walls) fprintf(stderr, " walls=%llu wall_draws=%llu", bstats_walls, bstats_wall_draws);
 	fprintf(stderr,"\n");
-	bstats_text_glyphs = bstats_text_draws = 0;
+	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = 0;
 	for(int i=0;i<NOPS;i++)bstats_cmds[i]=0;
 	bstats_flushes=bstats_total_cmds=bstats_ns=0;bstats_epoch=now;
 }
@@ -482,25 +485,40 @@ static GLenum begin_mode(const struct command *p, const struct command *end)
 	return GL_POLYGON;
 }
 
-// A wall: a[0] corners from a[1] on, all it takes from glBegin to glEnd. Drawn from
-// a buffer, a wall costs one call. The arrays have a vertex array object of their
-// own, so that the game's stay as they are.
+// A wall: a[0] corners from a[1] on, all it takes from glBegin to glEnd. Walls that
+// follow each other without a change of state are one draw. Each stays the fan that
+// begin_mode makes of it, as triangles that share its corners: then not one pixel
+// differs, while triangles with corners of their own differ in a few.
+// The arrays have a vertex array object to themselves, so the game's stay as they are.
 enum { OP_WALL = NOPS + 2, WALLS_WORTH_A_BUFFER = 8 };
 static struct {
 	CGLContextObj ctx;
 	uint32_t state;			// gl_batch_draw_state when the two below were asked for
 	GLint their_arrays, their_buffer;
-	GLuint arrays, buffer;
+	GLuint arrays, corners, indices;
 	int uploaded, open;		// in this flush: 1, or -1 if it cannot be; our arrays are bound
-	const float *last;		// the corner drawn last
+	uint32_t drawn, seen;		// how many indices
+	const float *last;		// the last corner of the walls seen
 } walls;
+static uint32_t wall_indices(uint32_t corners) { return corners < 3 ? 0 : 3 * (corners - 2); }
 
 static int walls_upload(const struct command *p, const struct command *end)
 {
-	int n = 0;
-	for (; p < end && n < WALLS_WORTH_A_BUFFER; ++p) n += p->op == OP_WALL;
+	static uint16_t indices[3 * CORNERS];
 	const uint32_t state = gl_batch_draw_state();
-	if (n < WALLS_WORTH_A_BUFFER || !state) return -1;
+	unsigned count = 0, n = 0;
+	if (!state || !only_filled) return -1;
+	for (; p < end; ++p) {
+		if (p->op != OP_WALL) continue;
+		const uint32_t first = (p->a[1] - H2G(rec->corners)) / (uint32_t)sizeof rec->corners[0];
+		for (uint32_t i = 2; i < p->a[0]; ++i) {
+			indices[n++] = (uint16_t)first;
+			indices[n++] = (uint16_t)(first + i - 1);
+			indices[n++] = (uint16_t)(first + i);
+		}
+		++count;
+	}
+	if (count < WALLS_WORTH_A_BUFFER) return -1;
 	if (walls.ctx != context || walls.state != state) {
 		glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE, &walls.their_arrays);
 		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &walls.their_buffer);
@@ -509,15 +527,17 @@ static int walls_upload(const struct command *p, const struct command *end)
 	const int first = walls.ctx != context;
 	if (first) {
 		glGenVertexArraysAPPLE(1, &walls.arrays);
-		glGenBuffers(1, &walls.buffer);
+		glGenBuffers(1, &walls.corners);
+		glGenBuffers(1, &walls.indices);
 		walls.ctx = context;
 	}
-	glBindBuffer(GL_ARRAY_BUFFER, walls.buffer);
+	glBindVertexArrayAPPLE(walls.arrays);
+	walls.open = 1;
+	glBindBuffer(GL_ARRAY_BUFFER, walls.corners);
 	glBufferData(GL_ARRAY_BUFFER, rec->corner - H2G(rec->corners), rec->corners, GL_STREAM_DRAW);
 	if (first) {
 		GLint unit;
 		glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE, &unit);
-		glBindVertexArrayAPPLE(walls.arrays);
 		glEnableClientState(GL_VERTEX_ARRAY);
 		glVertexPointer(3, GL_FLOAT, sizeof rec->corners[0], (void *)0);
 		for (int i = 0; i < 2; ++i) {
@@ -526,26 +546,39 @@ static int walls_upload(const struct command *p, const struct command *end)
 			glTexCoordPointer(2, GL_FLOAT, sizeof rec->corners[0], (void *)(uintptr_t)(12 + 8 * i));
 		}
 		glClientActiveTexture(unit);
-		glBindVertexArrayAPPLE(walls.their_arrays);
+		glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, walls.indices);	// stays with our arrays
 	}
+	glBufferData(GL_ELEMENT_ARRAY_BUFFER, n * sizeof indices[0], indices, GL_STREAM_DRAW);
 	glBindBuffer(GL_ARRAY_BUFFER, walls.their_buffer);
+	walls.drawn = walls.seen = 0;
 	return 1;
 }
 
-static void wall_draw(const struct command *p, const struct command *end)
+static void walls_draw(void)
+{
+	if (walls.seen == walls.drawn) return;
+	glDrawElements(GL_TRIANGLES, (GLsizei)(walls.seen - walls.drawn), GL_UNSIGNED_SHORT,
+	               (void *)(uintptr_t)(walls.drawn * sizeof(uint16_t)));
+	walls.drawn = walls.seen;
+	++bstats_wall_draws;
+}
+
+static void wall(const struct command *p, const struct command *end)
 {
 	const float (*corner)[7] = G2H(p->a[1]);
-	const GLenum mode = only_filled ? GL_TRIANGLE_FAN : GL_POLYGON;	// all of one color: see begin_mode
-	use_unit();
 	if (!walls.uploaded) walls.uploaded = walls_upload(p, end);
+	if (walls.uploaded > 0 && !only_filled) {
+		walls_close();
+		walls.uploaded = -1;
+	}
 	if (walls.uploaded > 0) {
 		if (!walls.open) glBindVertexArrayAPPLE(walls.arrays);
 		walls.open = 1;
-		glDrawArrays(mode, (GLint)(corner - rec->corners), (GLsizei)p->a[0]);
+		walls.seen += wall_indices(p->a[0]);
 		walls.last = corner[p->a[0] - 1];
 		return;
 	}
-	glBegin(mode);
+	glBegin(only_filled ? GL_TRIANGLE_FAN : GL_POLYGON);	// all of one color: see begin_mode
 	for (uint32_t i = 0; i < p->a[0]; ++i) {
 		glMultiTexCoord2fv(GL_TEXTURE0, corner[i] + 3);
 		glMultiTexCoord2fv(GL_TEXTURE1, corner[i] + 5);
@@ -558,18 +591,19 @@ static void wall_draw(const struct command *p, const struct command *end)
 static void walls_close(void)
 {
 	if (!walls.open) return;
+	walls_draw();
 	walls.open = 0;
 	glBindVertexArrayAPPLE(walls.their_arrays);
 	glMultiTexCoord2fv(GL_TEXTURE0, walls.last + 3);
 	glMultiTexCoord2fv(GL_TEXTURE1, walls.last + 5);
 }
 
-// What comes between two walls and has nothing to do with arrays or coordinates
+// What comes between two walls. Most of it changes nothing; what does goes through use_unit
 static int between_walls(uint32_t op)
 {
 	switch (op) {
-	case OP_BIND_TEXTURE: case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE: case OP_ENABLE: case OP_DISABLE:
-	case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_DEPTH_MASK: case OP_BLEND_FUNC: case OP_ALPHA_FUNC: case OP_WALL: return 1;
+	case OP_BIND_TEXTURE: case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE:
+	case OP_ENABLE: case OP_DISABLE: case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_WALL: return 1;
 	}
 	return 0;
 }
@@ -588,8 +622,9 @@ static void flush(void)
 	for(struct command *p=rec->commands;p<end;p++) {
 		if (walls.open && !between_walls(p->op)) walls_close();
 		if (p->op == OP_WALL) {
-			wall_draw(p, end);
+			wall(p, end);
 			if (stats) {
+				bstats_walls++;
 				bstats_cmds[OP_BEGIN]++;
 				bstats_cmds[OP_END]++;
 				bstats_cmds[OP_VERTEX3FV] += p->a[0];
@@ -1303,11 +1338,14 @@ static int test_surfaces(void)
 	int ok = 1;
 	// FEW, WALLS and LINES have some surfaces that are one command. STRAY: calls GL ignores, inside a surface
 	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, WALLS, WALLS_SMOOTH, LINES, KINDS };
+	unsigned joinable = 0;		// walls in the kinds that use the buffer
 	for (int kind = 0; kind < KINDS && ok; kind++) {
 		unsigned n = 0;
 		PUT(OP_SHADE_MODEL, { kind == SMOOTH || kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
 		if (kind == LINES) PUT(OP_POLYGON_MODE, { GL_FRONT_AND_BACK, GL_LINE });
 		for (int i = 0; i < SURFACES; i++) {
+			const int same = kind >= WALLS && i % 20 && RANDOM(3);	// as the one before
+			if (same) goto draw;
 			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
 			if (!(RANDOM(4))) PUT(OP_DISABLE, { GL_TEXTURE_2D });
 			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 });
@@ -1324,12 +1362,14 @@ static int test_surfaces(void)
 				PUT(OP_TRANSLATEF, { F(.25), F(.125), 0 });
 				PUT(OP_MATRIX_MODE, { GL_MODELVIEW });
 			}
+		draw:;
 			int corners = 3 + RANDOM(7), varied = kind == SMOOTH || kind == FLAT_COLORS;
 			float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .1f + (float)(RANDOM(60)) / 100;
-			PUT(OP_COLOR4F, { F(1), F(.75), F(.5), F(1) });
+			if (!same) PUT(OP_COLOR4F, { F(1), F(.75), F(.5), F(1) });
 			int wall = kind == FEW ? i % 20 == 3 : kind >= WALLS && RANDOM(4);
 			float (*corner)[7] = G2H(rec->corner);
 			if (wall) {
+				joinable += kind == WALLS || kind == WALLS_SMOOTH;
 				PUT(OP_WALL, { (uint32_t)corners, rec->corner });
 				rec->corner += (uint32_t)(corners * (int)sizeof *corner);
 			} else PUT(OP_BEGIN, { GL_POLYGON });
@@ -1362,6 +1402,7 @@ static int test_surfaces(void)
 			glClear(GL_COLOR_BUFFER_BIT);
 			filt_reset();
 			if (way) {
+				if (kind == WALLS) bstats_wall_draws = 0;
 				rec->write = rec_base + n * (uint32_t)sizeof(struct command);
 				flush();
 			} else test_play(rec->commands, rec->commands + n);
@@ -1393,11 +1434,14 @@ static int test_surfaces(void)
 		}
 		int differ = 0, drawn = 0;
 		for (int i = 0; i < SIDE * SIDE; i++) differ += memcmp(pixels[0] + i * 4, pixels[1] + i * 4, 4) != 0, drawn += pixels[0][i * 4 + 2] != 0;
+		if (kind == WALLS_SMOOTH) fprintf(stderr, "surfaces: %u walls in %llu draws\n", joinable, bstats_wall_draws);
 		if (differ || drawn < 2000 || memcmp(state[0], state[1], sizeof state[0])) {
 			fprintf(stderr, "surfaces %d: %d of %d pixels differ, state %s\n", kind, differ, drawn, memcmp(state[0], state[1], sizeof state[0]) ? "differs" : "same");
 			ok = 0;
 		}
 	}
+	ok &= bstats_wall_draws && bstats_wall_draws < joinable;	// some joined
+	bstats_wall_draws = 0;
 	ok &= !only_filled;		// LINES must have turned the fans off
 	only_filled = 1;
 	filt_reset();
