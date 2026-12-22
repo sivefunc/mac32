@@ -517,6 +517,31 @@ static void something_changed(uint64_t player)
 	for (int i = 0; i < 1024; i++) if (answers[i].about == player) answers[i].until = 0;
 }
 
+// Every frame a game lets Steam work, collects its news and, when it is a server,
+// sends what Steam has for other machines. Each of these can go to the Steam process
+// and wait there, now and then for many milliseconds. Hardly ever is there anything,
+// so for 4 ms after the last time there was nothing the answer stays "nothing".
+enum { REST = 4000000 };
+static uint64_t nanoseconds(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static int rests(const struct smethod *m, void *fn, void *self, const char *name, uint32_t *args, struct hres *r)
+{
+	static __thread struct { void *self; uint64_t at; } packets, work;
+	if (m->name[0] == 'G' && !strcmp(m->name, "GetNextOutgoingPacket")) {
+		if (packets.self == self && nanoseconds() - packets.at < REST) { r->rax = 0; return 1; }
+		call_sig(fn, m->sig, name, args, r);
+		packets.self = (uint32_t)r->rax ? NULL : self, packets.at = nanoseconds();
+		return 1;
+	}
+	if (m->name[0] == 'R' && !strcmp(m->name, "RunFrame") && !strncmp(name, "steam:SteamUtils", 16)) {
+		if (work.self == self && nanoseconds() - work.at < REST) return 1;
+		call_sig(fn, m->sig, name, args, r);
+		work.self = self, work.at = nanoseconds();
+		return 1;
+	}
+	return 0;
+}
+
 static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 {
 	const struct smethod *m = h->ctx;
@@ -537,7 +562,7 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 		return;
 	}
 	if (pthread_main_np() && remembered(m)) ask_or_remember(m, fn, self, h->name, args, r);
-	else call_sig(fn, m->sig, h->name, args, r);
+	else if (!rests(m, fn, self, h->name, args, r)) call_sig(fn, m->sig, h->name, args, r);
 }
 
 // ---- steamclient exports -------------------------------------------------------
@@ -556,8 +581,12 @@ static __thread uint32_t cb_cap;
 static void t_Steam_BGetCallback(uint32_t *args, struct hres *r)
 {
 	int (*f)(int32_t, struct host_msg *) = sc_sym("Steam_BGetCallback");
+	static __thread struct { uint32_t pipe; uint64_t at; } nothing[2];	// a player's and a server's
+	unsigned which = A(0) & 1;
+	if (nothing[which].at && nothing[which].pipe == A(0) && nanoseconds() - nothing[which].at < REST) { RET(0); return; }
 	struct host_msg m;
 	int ok = f((int32_t)A(0), &m) & 0xff;
+	nothing[which].pipe = A(0), nothing[which].at = ok ? 0 : nanoseconds();
 	if (ok) {
 		if ((uint32_t)m.size > cb_cap) {
 			gfree(cb_buf);
