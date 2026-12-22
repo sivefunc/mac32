@@ -15,10 +15,14 @@
 #include <math.h>
 #include <string.h>
 
+// Calls between bones would keep the processor from working on several at once: 28 ns
+// a bone instead of 8.
+#define BONE_INLINE static inline __attribute__((always_inline))
+
 #define MULTIPLY_ADD(r, z, c) _mm_add_pd(_mm_mul_pd(r, z), _mm_set1_pd(c))
 
 // Of angles from 0 to a quarter turn: the first ten terms of the series
-static inline __m128d quarter_sines(__m128d x)
+BONE_INLINE __m128d quarter_sines(__m128d x)
 {
 	const __m128d z = _mm_mul_pd(x, x);
 	__m128d r = _mm_set1_pd(-1 / 121645100408832000.);
@@ -34,7 +38,7 @@ static inline __m128d quarter_sines(__m128d x)
 }
 
 // Of angles up to a few hundred
-static inline void sines_and_cosines(__m128d x, __m128d *sines, __m128d *cosines)
+BONE_INLINE void sines_and_cosines(__m128d x, __m128d *sines, __m128d *cosines)
 {
 	const __m128i quarters = _mm_cvtpd_epi32(_mm_mul_pd(x, _mm_set1_pd(6.36619772367581382433e-01)));
 	const __m128d k = _mm_cvtepi32_pd(quarters);
@@ -60,7 +64,7 @@ static inline void sines_and_cosines(__m128d x, __m128d *sines, __m128d *cosines
 }
 
 // asin(x) = x + x * asin_rest(x * x), for x up to a half
-static inline double asin_rest(double z)
+BONE_INLINE double asin_rest(double z)
 {
 	const double p = z * (1.66666666666666657415e-01 + z * (-3.25565818622400915405e-01 + z * (2.01212532134862925881e-01 +
 		z * (-4.00555345006794114027e-02 + z * (7.91534994289814532176e-04 + z * 3.47933107596021167570e-05)))));
@@ -69,21 +73,21 @@ static inline double asin_rest(double z)
 	return p / q;
 }
 // acos, for cosines from 0 to 1
-static inline double quarter_angle(double cosine)
+BONE_INLINE double quarter_angle(double cosine)
 {
 	if (cosine < .5) return 1.57079632679489655800e+00 - (cosine - (6.12323399573676603587e-17 - cosine * asin_rest(cosine * cosine)));
 	const double z = (1 - cosine) * .5, s = __builtin_sqrt(z);
 	return 2 * (s + s * asin_rest(z));
 }
 
-static inline __m128d low_doubles(__m128 v) { return _mm_cvtps_pd(v); }
-static inline __m128d high_doubles(__m128 v) { return _mm_cvtps_pd(_mm_movehl_ps(v, v)); }
-static inline __m128 to_floats(__m128d low, __m128d high) { return _mm_movelh_ps(_mm_cvtpd_ps(low), _mm_cvtpd_ps(high)); }
+BONE_INLINE __m128d low_doubles(__m128 v) { return _mm_cvtps_pd(v); }
+BONE_INLINE __m128d high_doubles(__m128 v) { return _mm_cvtps_pd(_mm_movehl_ps(v, v)); }
+BONE_INLINE __m128 to_floats(__m128d low, __m128d high) { return _mm_movelh_ps(_mm_cvtpd_ps(low), _mm_cvtpd_ps(high)); }
 
 // ---- quaternions ------------------------------------------------------------
 
 // Of three angles; s and c have room for a fourth
-static inline void three_sines_and_cosines(const double *angles, double *s, double *c)
+BONE_INLINE void three_sines_and_cosines(const double *angles, double *s, double *c)
 {
 	if (fabs(angles[0]) < 256 && fabs(angles[1]) < 256 && fabs(angles[2]) < 256) {
 		__m128d sines, cosines;
@@ -96,7 +100,7 @@ static inline void three_sines_and_cosines(const double *angles, double *s, doub
 	}
 }
 
-static void angle_quaternion_math(const float *angles, float *quaternion)
+BONE_INLINE void angle_quaternion_math(const float *angles, float *quaternion)
 {
 	double s[4], c[4];
 	three_sines_and_cosines((double[]){ angles[0] * 0.5, angles[1] * 0.5, angles[2] * 0.5 }, s, c);
@@ -109,7 +113,7 @@ static void angle_quaternion_math(const float *angles, float *quaternion)
 
 // QuaternionSlerp's work comes in two parts: what the two poses alone decide,
 struct turn { double omega, sinom; enum { SINES, STRAIGHT, OPPOSITE } kind; };
-static struct turn turn_between(const float *p, float *q)	// flips q when needed
+BONE_INLINE struct turn turn_between(const float *p, float *q)	// flips q when needed
 {
 	const __m128 pf = _mm_loadu_ps(p), qf = _mm_loadu_ps(q);
 	const __m128d p01 = low_doubles(pf), p23 = high_doubles(pf);
@@ -133,7 +137,7 @@ static struct turn turn_between(const float *p, float *q)	// flips q when needed
 	return (struct turn){ omega, sin(omega), SINES };
 }
 // and how far from one to the other.
-static void turn_by(const struct turn *turn, const float *p, const float *q, float t, float *qt)
+BONE_INLINE void turn_by(const struct turn *turn, const float *p, const float *q, float t, float *qt)
 {
 	if (turn->kind == OPPOSITE) {
 		float r[4] = { -q[1], q[0], -q[3], q[2] };
@@ -170,7 +174,7 @@ static void blend(float *a, float by, const float *b, float with, unsigned n)
 
 // ---- matrices ---------------------------------------------------------------
 
-static inline void quaternion_matrix_math(const float *q, float (*m)[4])	// leaves the last column
+BONE_INLINE void quaternion_matrix_math(const float *q, float (*m)[4])	// leaves the last column
 {
 	const double x = q[0], y = q[1], z = q[2], w = q[3];
 	const double xx = 2 * x * x, xy = 2 * x * y, xz = 2 * x * z, yy = 2 * y * y, yz = 2 * y * z, zz = 2 * z * z;
@@ -199,7 +203,7 @@ static void angle_matrix_math(const float *angles, float (*m)[4])	// degrees
 }
 
 struct wide_matrix { __m128d low[3], high[3]; };
-static inline struct wide_matrix widen(const float (*m)[4])
+BONE_INLINE struct wide_matrix widen(const float (*m)[4])
 {
 	struct wide_matrix wide;
 	for (int i = 0; i < 3; i++) {
@@ -208,7 +212,7 @@ static inline struct wide_matrix widen(const float (*m)[4])
 	}
 	return wide;
 }
-static inline void concat_math(const float (*a)[4], const struct wide_matrix *b, float (*out)[4])	// out may be a
+BONE_INLINE void concat_math(const float (*a)[4], const struct wide_matrix *b, float (*out)[4])	// out may be a
 {
 	for (int i = 0; i < 3; i++) {
 		const __m128d x = _mm_set1_pd(a[i][0]), y = _mm_set1_pd(a[i][1]), z = _mm_set1_pd(a[i][2]);

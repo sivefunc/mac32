@@ -32,7 +32,7 @@ struct sdk_fn {
 // ---- mathlib ----------------------------------------------------------------
 
 // QuaternionSlerp(float *p, float *q, float t, float *qt); flips q in place when needed
-static void slerp_math(const float *p, float *q, float t, float *qt)
+BONE_INLINE void slerp_math(const float *p, float *q, float t, float *qt)
 {
 	struct turn turn = turn_between(p, q);
 	turn_by(&turn, p, q, t, qt);
@@ -92,63 +92,96 @@ static const union animvalue *span_for(const union animvalue *track, int *frame)
 // A bone goes from one frame of its animation to the next, and those change 10 to 30
 // times a second, not with every picture. So keep what the two frames' angles come to.
 // An entry counts only for the very same angles, so where it is kept does not matter.
-struct pose { float from[3], to[3], q1[4], q2[4]; struct turn turn; int filled; };
+struct pose { __m128i from, to; float q1[4], q2[4]; struct turn turn; int filled, still; };
 enum { POSES = 16384 };
 static struct pose poses[POSES];	// for the main thread, which draws
 
-static void fill_pose(struct pose *pose, const float *from, const float *to)
+static void fill_pose(struct pose *pose, __m128i from, __m128i to)
 {
-	memcpy(pose->from, from, sizeof pose->from), memcpy(pose->to, to, sizeof pose->to);
-	angle_quaternion_math(from, pose->q1);
-	angle_quaternion_math(to, pose->q2);
-	pose->turn = turn_between(pose->q1, pose->q2);
+	float angles[4];
+	pose->from = from, pose->to = to;
+	_mm_storeu_si128((__m128i *)angles, from);
+	angle_quaternion_math(angles, pose->q1);
+	pose->still = (_mm_movemask_ps(_mm_cmpeq_ps(_mm_castsi128_ps(from), _mm_castsi128_ps(to))) & 7) == 7;
+	if (!pose->still) {
+		_mm_storeu_si128((__m128i *)angles, to);
+		angle_quaternion_math(angles, pose->q2);
+		pose->turn = turn_between(pose->q1, pose->q2);
+	}
 	pose->filled = 1;
 }
 
-// StudioCalcBoneQuaterion(this, frame, s, pbone, panim, adj, q)
-static void calc_bone_quaternion(uint32_t *args)
+struct angles { __m128i from, to; };	// of a bone, in the frame and in the next
+
+// StudioCalcBoneQuaterion(this, frame, s, pbone, panim, adj, q) for one bone after the
+// other. In stages, so that no guess about one bone holds up the work on the next.
+BONE_INLINE struct angles bone_angles(const struct bone *bone, const uint8_t *anim, int frame, g32 adjust)
 {
-	int frame = (int)args[1];
-	float s = fl(args[2]);
-	const struct bone *bone = G2H(args[3]);
-	const uint8_t *anim = G2H(args[4]);
-	const float *adj = G2H(args[5]);
-	float *q = G2H(args[6]), angle1[3], angle2[3];
 	const uint16_t *offset = (const uint16_t *)anim;
+	double from[4], to[4];
+	from[3] = to[3] = 0;
 	for (int j = 0; j < 3; j++) {
 		if (offset[j + 3] == 0) {
-			angle1[j] = angle2[j] = bone->value[j + 3];
+			from[j] = to[j] = -0.0;		// adds nothing
+			continue;
+		}
+		int k = frame;
+		const union animvalue *v = span_for((const union animvalue *)(anim + offset[j + 3]), &k);
+		int now, next;
+		if (v->num.valid > k) {
+			now = v[k + 1].value;
+			if (v->num.valid > k + 1) next = v[k + 2].value;
+			else if (v->num.total > k + 1) next = now;
+			else next = v[v->num.valid + 2].value;
 		} else {
-			int k = frame;
-			const union animvalue *v = span_for((const union animvalue *)(anim + offset[j + 3]), &k);
-			float a1, a2;
-			if (v->num.valid > k) {
-				a1 = v[k + 1].value;
-				if (v->num.valid > k + 1) a2 = v[k + 2].value;
-				else if (v->num.total > k + 1) a2 = a1;
-				else a2 = v[v->num.valid + 2].value;
-			} else {
-				a1 = v[v->num.valid].value;
-				if (v->num.total > k + 1) a2 = a1;
-				else a2 = v[v->num.valid + 2].value;
-			}
-			angle1[j] = (float)(bone->value[j + 3] + (double)a1 * bone->scale[j + 3]);
-			angle2[j] = (float)(bone->value[j + 3] + (double)a2 * bone->scale[j + 3]);
+			now = v[v->num.valid].value;
+			if (v->num.total > k + 1) next = now;
+			else next = v[v->num.valid + 2].value;
 		}
-		if (bone->controller[j + 3] != -1) {
-			angle1[j] += adj[bone->controller[j + 3]];
-			angle2[j] += adj[bone->controller[j + 3]];
-		}
+		from[j] = now, to[j] = next;
 	}
-	if (angle1[0] != angle2[0] || angle1[1] != angle2[1] || angle1[2] != angle2[2]) {
+	const __m128 last = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
+	const __m128 value = _mm_and_ps(_mm_loadu_ps(bone->value + 3), last);
+	const __m128 scale = _mm_castsi128_ps(_mm_srli_si128(_mm_loadu_si128((const __m128i *)(bone->scale + 2)), 4));
+	const __m128d low = low_doubles(value), high = high_doubles(value), by_low = low_doubles(scale), by_high = high_doubles(scale);
+	__m128 angle1 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(from), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(from + 2), by_high)));
+	__m128 angle2 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(to), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(to + 2), by_high)));
+	if ((bone->controller[3] & bone->controller[4] & bone->controller[5]) != -1) {
+		const float *adj = G2H(adjust);
+		float a[4] = { -0.0f, -0.0f, -0.0f, -0.0f };	// adds nothing
+		for (int j = 0; j < 3; j++) if (bone->controller[j + 3] != -1) a[j] = adj[bone->controller[j + 3]];
+		angle1 = _mm_add_ps(angle1, _mm_loadu_ps(a)), angle2 = _mm_add_ps(angle2, _mm_loadu_ps(a));
+	}
+	return (struct angles){ _mm_castps_si128(angle1), _mm_castps_si128(angle2) };
+}
+BONE_INLINE const struct pose *pose_of(const struct angles *angles, struct pose *pose)
+{
+	if (!pose->filled || _mm_movemask_epi8(_mm_and_si128(_mm_cmpeq_epi32(pose->from, angles->from), _mm_cmpeq_epi32(pose->to, angles->to))) != 0xffff)
+		fill_pose(pose, angles->from, angles->to);
+	return pose;
+}
+static void bone_quaternions(const struct bone *bones, g32 anim, int frame, float s, g32 adjust, float (*q)[4], unsigned count)
+{
+	struct angles angles[MAX_BONES];
+	const struct pose *moving[MAX_BONES + 1];
+	uint8_t which[MAX_BONES + 1];
+	struct pose own[MAX_BONES];
+	const int keep = pthread_main_np();
+	unsigned n = 0;
+	for (unsigned i = 0; i < count; i++) angles[i] = bone_angles(bones + i, G2H(anim + 12 * i), frame, adjust);
+	for (unsigned i = 0; i < count; i++) {
 		// neighbouring bones are 12 bytes apart
-		struct pose other, *pose = pthread_main_np() ? &poses[(args[4] / 12 + (uint32_t)frame * 1237) % POSES] : &other;
-		if (pose == &other || !pose->filled || memcmp(pose->from, angle1, sizeof angle1) || memcmp(pose->to, angle2, sizeof angle2))
-			fill_pose(pose, angle1, angle2);
-		turn_by(&pose->turn, pose->q1, pose->q2, s, q);
-	} else {
-		angle_quaternion_math(angle1, q);
+		struct pose *at = keep ? &poses[(anim / 12 + i + (uint32_t)frame * 1237) % POSES] : &own[i];
+		if (!keep) at->filled = 0;
+		const struct pose *pose = pose_of(&angles[i], at);
+		_mm_storeu_ps(q[i], _mm_loadu_ps(pose->q1));
+		moving[n] = pose, which[n] = (uint8_t)i, n += !pose->still;
 	}
+	for (unsigned i = 0; i < n; i++) turn_by(&moving[i]->turn, moving[i]->q1, moving[i]->q2, s, q[which[i]]);
+}
+static void calc_bone_quaternion(uint32_t *args)
+{
+	bone_quaternions(G2H(args[3]), args[4], (int)args[1], fl(args[2]), args[5], G2H(args[6]), 1);
 }
 static void bone_quaternion_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
 {
@@ -156,7 +189,7 @@ static void bone_quaternion_outputs(uint32_t *args, float **a, unsigned *na, flo
 }
 
 // StudioCalcBonePosition(this, frame, s, pbone, panim, adj, pos)
-static void calc_bone_position(uint32_t *args)
+static inline void calc_bone_position(uint32_t *args)
 {
 	int frame = (int)args[1];
 	double s = fl(args[2]);
@@ -245,19 +278,12 @@ _Static_assert(sizeof(struct bone) == 112, "client bone stride");
 static void rotation_bones(uint32_t *args, struct hres *r)
 {
 	(void)r;
-	uint32_t bone_args[7];
-	memcpy(bone_args, args, sizeof bone_args);
-	g32 position = args[7];
-	unsigned count = args[8];
+	const g32 bones = args[3], anim = args[4], position = args[7];
+	const unsigned count = args[8];		// up to MAX_BONES
+	bone_quaternions(G2H(bones), anim, (int)args[1], fl(args[2]), args[5], G2H(args[6]), count);
 	for (unsigned i = 0; i < count; ++i) {
-		g32 quaternion = bone_args[6];
-		calc_bone_quaternion(bone_args);
-		bone_args[6] = position;
+		uint32_t bone_args[] = { args[0], args[1], args[2], bones + i * sizeof(struct bone), anim + 12 * i, args[5], position + 12 * i };
 		calc_bone_position(bone_args);
-		bone_args[3] += sizeof(struct bone);
-		bone_args[4] += 12;
-		bone_args[6] = quaternion + 16;
-		position += 12;
 	}
 }
 
@@ -380,10 +406,9 @@ static void child_matrices(uint32_t *args, struct hres *r)
 		int parent;
 		memcpy(&parent, G2H(parent_slot), sizeof parent);
 		if (parent < 0 || (unsigned)parent >= index) break;
-		uint32_t q_args[] = {quaternion, matrix};
 		uint32_t bone_args[] = {bones + 48 * parent, matrix, bones + 48 * index};
 		uint32_t light_args[] = {lights + 48 * parent, matrix, lights + 48 * index};
-		quaternion_matrix(q_args);
+		quaternion_matrix_math(G2H(quaternion), G2H(matrix));
 		matrix_translation(position, matrix);
 		const struct wide_matrix own = widen(G2H(matrix));
 		concat_math(G2H(bone_args[0]), &own, G2H(bone_args[2]));
@@ -395,7 +420,7 @@ static void child_matrices(uint32_t *args, struct hres *r)
 			memcpy(result[0], G2H(matrix), 48);
 			memcpy(result[1], G2H(bone_args[2]), 48);
 			memcpy(result[2], G2H(light_args[2]), 48);
-			gcallv(child_quaternion_leaf, 2, q_args, NULL);
+			gcallv(child_quaternion_leaf, 2, (uint32_t[]){quaternion, matrix}, NULL);
 			matrix_translation(position, matrix);
 			gcallv(child_concat_leaf, 3, bone_args, NULL);
 			gcallv(child_concat_leaf, 3, light_args, NULL);
