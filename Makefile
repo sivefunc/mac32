@@ -107,6 +107,15 @@ test-goldsrc-weapons:
 	arch -x86_64 $(WEAPONS_TEST) "$(HALF_LIFE)" $(WEAPONS_ARGS)
 .PHONY: test-goldsrc-weapons
 
+# The translator's exact mode (src/x87exact.h) on random x87 programs: not one bit may differ.
+X87_EXACT_TEST = /private/tmp/mac32-test-x87-exact
+test-x87-exact:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-x87-exact.c src/x87sse.c src/tramp.s -o $(X87_EXACT_TEST)
+	codesign --force --sign - $(X87_EXACT_TEST)
+	arch -x86_64 $(X87_EXACT_TEST) $(X87_EXACT_ARGS)
+.PHONY: test-x87-exact
+
 # patches/goldsrc_copies.c against the code as shipped: not one bit may differ.
 COPIES_TEST = /private/tmp/mac32-test-goldsrc-copies
 test-goldsrc-copies:

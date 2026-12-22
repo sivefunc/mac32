@@ -78,6 +78,8 @@ struct tr {
 	const char *fail; uint32_t fail_at;
 	int extended;		// also accept 64-bit precision
 	int xmmret;		// emit the variant that returns in xmm0
+	int exact;		// x87exact.h: only 64-bit precision will do
+	const uint32_t *roots; int nroots;	// more places where control enters, with an empty x87 stack
 	// emission
 	uint8_t *base, *p, *end;
 	struct map cur, *maps;	// maps: register assignment on entry to an instruction
@@ -86,6 +88,7 @@ struct tr {
 	struct edge *edge; int nedge;
 	struct edge sw[MAXTARGETS]; int nsw;	// jump tables to emit
 	g32 inner, inner_xmm;	// the bodies, past the guard
+	g32 inner_lazy;		// x87exact.h: the one that leaves its float in memory, for other copies
 };
 
 static int bad(struct tr *t, const char *why, uint32_t at)
@@ -121,7 +124,7 @@ static g32 arena_reserve(uint32_t n)
 
 // Functions translated so far, so that calls between them skip the guard and
 // float results need not travel through st0.
-struct done { g32 fn, entry, inner, inner_xmm; int extended; uint8_t head[8]; };
+struct done { g32 fn, entry, inner, inner_xmm, inner_lazy; int extended;	/* 1: also at 64 bits, 2: exact */ uint8_t head[8]; };
 static struct done *done;
 static int ndone;
 
@@ -411,6 +414,7 @@ static int decode_all(struct tr *t)
 	uint32_t n = 0;
 	if (!work) return bad(t, "out of memory", 0);
 	work[n++] = 0;
+	for (int i = 0; i < t->nroots && i < MAXTARGETS; i++) work[n++] = t->roots[i];
 	while (n) {
 		for (uint32_t o = work[--n]; !t->in[o].reached;) {
 			struct insn *in = &t->in[o];
@@ -449,6 +453,7 @@ static int check_layout(struct tr *t)
 {
 	uint32_t end = 0;
 	t->in[0].target = 1;
+	for (int i = 0; i < t->nroots; i++) t->in[t->roots[i]].target = 1;
 	for (int i = 0; i < t->ntargets; i++) {
 		if (!t->in[t->targets[i].at].reached) continue;
 		t->in[t->targets[i].to].target = 1;
@@ -549,6 +554,7 @@ static int propagate(struct tr *t, struct walk *w)
 	w->work[n++] = 0;
 	w->depth[0] = 0;
 	w->origin[0] = -1;
+	for (int i = 0; i < t->nroots; i++) w->work[n++] = t->roots[i], w->depth[t->roots[i]] = 0, w->origin[t->roots[i]] = -1;
 	while (n) {
 		uint32_t o = w->work[--n];
 		const struct insn *in = &t->in[o];
@@ -734,7 +740,7 @@ static int track_cw(struct tr *t)
 		if (w.trunc) switch (in->kind) {
 		case K_INT: case K_NOP: case K_FLDCW: case K_STI: case K_XCH: case K_LDST: case K_LDC:
 		case K_LD: case K_LDI: case K_CHS: case K_ABS: case K_STST: case K_COMI: case K_CMOV: break;
-		case K_ST: if (in->type == F64) break; // fall through
+		case K_ST: if (in->type == F64) { in->trunc = 1; break; }	// x87exact.h must know; falls through
 		case K_AM: case K_AST0: case K_ASTI: case K_SQRT:
 			in->round = w.trunc == V_TRUNC24 ? 2 : 1;
 			w.load->mxcsr = 1;
@@ -1232,8 +1238,8 @@ static void emit_guard_slow(struct tr *t, g32 entry)
 	B(0x6a, 0);
 	B(0xd9, 0x3c, 0x24);				// fnstcw (%esp)
 	B(0x58);					// pop %eax
-	B(0x25, 0x3f, t->extended ? 0x0e : 0x0f, 0, 0);	// and $0xf3f,%eax; without the bit that tells 64 from 53
-	B(0x3d, 0x3f, 0x02, 0, 0);			// cmp $0x23f,%eax
+	B(0x25, 0x3f, t->extended && !t->exact ? 0x0e : 0x0f, 0, 0);	// and $0xf3f,%eax; without the bit that tells 64 from 53
+	B(0x3d, 0x3f, t->exact ? 0x03 : 0x02, 0, 0);			// cmp $0x23f,%eax
 	B(0x58);
 	B(0x0f, 0x84); rel(t, t->inner);		// je body
 	uint32_t o = 0;					// the original's first instructions, moved
@@ -1253,6 +1259,16 @@ static void emit_guard_slow(struct tr *t, g32 entry)
 		o += in->len;
 	}
 	if (falls) { b1(t, 0xe9); rel(t, t->fn + o); }
+}
+
+static int add_done(struct tr *t, g32 entry, int extended)
+{
+	struct done *grown = realloc(done, (size_t)(ndone + 1) * sizeof *done);
+	if (!grown) return bad(t, "out of memory", 0);
+	done = grown;
+	done[ndone] = (struct done){ .fn = t->fn, .entry = entry, .inner = t->inner, .inner_xmm = t->inner_xmm, .inner_lazy = t->inner_lazy, .extended = extended };
+	memcpy(done[ndone++].head, t->code, sizeof done->head);
+	return 1;
 }
 
 static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *r)
@@ -1304,11 +1320,7 @@ static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *
 		emit_body(&t);
 	}
 	if (t.fail || t.p > t.end) { bad(&t, "translation too large", 0); goto out; }
-	struct done *grown = realloc(done, (size_t)(ndone + 1) * sizeof *done);
-	if (!grown) { bad(&t, "out of memory", 0); goto out; }
-	done = grown;
-	done[ndone] = (struct done){ .fn = fn, .entry = entry, .inner = t.inner, .inner_xmm = t.inner_xmm, .extended = extended };
-	memcpy(done[ndone++].head, t.code, sizeof done->head);
+	if (!add_done(&t, entry, extended)) goto out;
 	r->entry = entry;
 	r->bytes = (uint32_t)(t.p - t.base);
 	arena = (H2G(t.p) + 15) & ~15u;
@@ -1328,6 +1340,8 @@ int x87sse_translate_extended(g32 fn, uint32_t size, struct x87sse_result *r)
 {
 	return translate(fn, size, 1, r);
 }
+
+#include "x87exact.h"
 
 g32 x87sse_copy(g32 fn)
 {

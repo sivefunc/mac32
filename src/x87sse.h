@@ -12,6 +12,7 @@ struct x87sse_result {
 	uint32_t bytes;		// emitted code
 	const char *fail;	// why not, if refused
 	g32 fail_at;		// the guest instruction at fault
+	uint32_t checks;	// exact copies: places where x87 may have to step in
 };
 
 // Emit a translated copy of the size-byte function at fn; installs nothing.
@@ -23,6 +24,12 @@ int x87sse_translate(g32 fn, uint32_t size, struct x87sse_result *r);
 // Calls to functions translated earlier this way go straight to their copies,
 // installed or not; for that, a function without x87 code is accepted too.
 int x87sse_translate_extended(g32 fn, uint32_t size, struct x87sse_result *r);
+// A copy whose every result is the original's to the last bit, at 64-bit precision.
+// It computes in double and checks; what is not certain x87 does as before (see
+// x87exact.h). entries: offsets where other code may enter the function, with an
+// empty x87 stack; at gets their places in the copy.
+// Such a copy keeps values at fixed addresses: only for code that one thread runs.
+int x87sse_translate_exact(g32 fn, uint32_t size, const uint32_t *entries, int nentries, g32 *at, struct x87sse_result *r);
 // Overwrite fn's first 5 bytes with a jump to entry. fn must be writable and
 // must still hold the bytes that were translated.
 int x87sse_install(g32 fn, g32 entry);
