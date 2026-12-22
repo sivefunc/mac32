@@ -16,6 +16,7 @@
 #import <Carbon/Carbon.h>
 #include <sys/mount.h>
 #include <dlfcn.h>
+#include <math.h>
 #include <pthread.h>
 #include "thunks.h"
 
@@ -413,6 +414,29 @@ static CTLineRef new_line(struct layout *l)
 	CGColorRelease(c);
 	return line;
 }
+// GoldSrc draws one character into a cleared bitmap, makes a texture of it and
+// draws that with GL_SRC_ALPHA. CoreGraphics has already multiplied the color by
+// the coverage, so soft edges came out dark and strokes thin. Give each pixel the
+// text's full color, as on Windows, and leave the coverage to alpha alone. Light
+// strokes on a dark window still look thinner than GDI's: raise partial coverage a little.
+static void full_color(struct layout *l)
+{
+	static uint8_t cover[256];
+	CGContextRef c = l->ctx;
+	uint8_t *row = CGBitmapContextGetData(c);
+	if (l->len > 2 || !l->style || !row || !main_thread() || CGBitmapContextGetBitsPerPixel(c) != 32 ||
+	    CGBitmapContextGetAlphaInfo(c) != kCGImageAlphaPremultipliedLast) return;
+	if (!cover[255])
+		for (int i = 0; i < 256; i++) cover[i] = (uint8_t)lround(255 * pow(i / 255.0, 0.8));
+	uint8_t rgb[3];
+	for (int k = 0; k < 3; k++) rgb[k] = (uint8_t)lround(255 * fmin(fmax(l->style->rgb[k], 0), 1));
+	size_t w = CGBitmapContextGetWidth(c), h = CGBitmapContextGetHeight(c), stride = CGBitmapContextGetBytesPerRow(c);
+	for (; h--; row += stride)
+		for (size_t x = 0; x < w; x++) {
+			uint8_t *p = row + x * 4;
+			if (p[3]) memcpy(p, rgb, 3), p[3] = cover[p[3]];
+		}
+}
 static void t_ATSUDrawText(uint32_t *args, struct hres *r)
 {
 	struct layout *l = L(A(0));
@@ -420,6 +444,7 @@ static void t_ATSUDrawText(uint32_t *args, struct hres *r)
 	CGContextSetTextMatrix(l->ctx, CGAffineTransformIdentity);
 	CGContextSetTextPosition(l->ctx, FIX2D(A(3)), FIX2D(A(4)));
 	CTLineDraw(layout_line(l), l->ctx);
+	full_color(l);
 	RET(0);
 }
 
