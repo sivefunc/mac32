@@ -52,6 +52,15 @@ static const struct function engine[] = {
 	F("_CL_PureOrigin", 0x8ad20, 0x250),		// where the others are between two updates
 	F("_CL_ComputePlayerOrigin", 0x8af70, 0xb0),
 	F("_CL_LinkPlayers", 0x841b0, 0x510),
+	F("_CL_InterpolateModel", 0x81d00, 0x390),	// everything that is not a player
+	F("_CL_ParametricMove", 0x815c0, 0x180),
+	F("_CL_UpdatePositions", 0x8abd0, 0x80),
+	F("_R_UpdateLatchedVars", 0x3eae0, 0xe0),
+	F("_CL_ProcessEntityUpdate", 0x81740, 0x1e0),
+	F("_CL_AddModelEffects", 0x83680, 0x1d0),
+	F("_CL_AddVisibleEntity", 0xa1540, 0x100),
+	F("_CL_LinkPacketEntities", 0x83940, 0x870),
+	F("_CL_SetSolidEntities", 0x849a0, 0x3d0),
 };
 static const struct function client[] = {
 	F("__Z6LengthPKf", 0x62d90, 0x20),

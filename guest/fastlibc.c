@@ -265,56 +265,14 @@ void mac32_fast_concat_transforms(const float a[3][4], const float b[3][4], floa
 	for (int i = 0; i < 3; i++) _mm_storeu_ps(out[i], rows[i]);
 }
 
-// CL_InterpolateModel's arithmetic, for patches/goldsrc_exact.c: from is the older
-// update and to the newer one, passed is the time since from. The original works in
-// extended precision and rounds to float. This works in double and answers only if
-// everything within its worst error rounds to the same float; otherwise it returns 2
-// and the original runs. 0 and 1 are the original's own results.
-struct update { float time, origin[3], angles[3]; };
+// Hull checks for patches/goldsrc_exact.c, certain or not at all: where a rounding could
+// make extended precision come to another answer, the original goes on.
 static inline int same_float(double x, double error, float *out)
 {
 	float low = (float)(x - error), high = (float)(x + error);
 	*out = low;
 	return low == high && low != 0;		// 0 has two signs
 }
-int mac32_fast_interpolate(const struct update *to, const struct update *from, float to_time, float from_time, float passed, float *out)
-{
-	float r[6], frac;
-	if (to_time == from_time) {
-		for (int i = 0; i < 3; i++) out[i] = to->origin[i], out[3 + i] = to->angles[i];
-		return 1;
-	}
-	double part = (double)passed / ((double)to_time - from_time);
-	if (part < 0) return 0;
-	if (part >= 1 + 0x1p-40) frac = 1;
-	else if (passed == 0) frac = (float)part;	// -0 when the newer update has the lower time
-	else if (!same_float(part, part * 0x1p-50, &frac)) return 2;
-	for (int i = 0; i < 3; i++) {
-		double a = from->origin[i], b = to->origin[i];
-		float delta;
-		if (a == b) { r[i] = (float)(a + frac * (b - a)); continue; }	// exact, and gives a zero the right sign
-		if (!same_float(b - a, (__builtin_fabs(a) + __builtin_fabs(b)) * 0x1p-52, &delta)) return 2;
-		double step = (double)frac * delta;
-		if (!same_float(a + step, (__builtin_fabs(a) + __builtin_fabs(step)) * 0x1p-50, &r[i])) return 2;
-	}
-	for (int i = 0; i < 3; i++) {
-		double a = from->angles[i], b = to->angles[i], turn = b - a, error = (__builtin_fabs(a) + __builtin_fabs(b) + 720) * 0x1p-50;
-		if (a == b) {
-			if (!(__builtin_fabs(a) <= 180)) return 2;
-			r[3 + i] = (float)(a + frac * (b - a));
-			continue;
-		}
-		if (__builtin_fabs(__builtin_fabs(turn) - 180) <= error) return 2;
-		if (turn > 180) turn -= 360;
-		else if (turn < -180) turn += 360;
-		if (!same_float(a + turn * frac, error, &r[3 + i]) || !(__builtin_fabsf(r[3 + i]) <= 180)) return 2;
-	}
-	for (int i = 0; i < 6; i++) out[i] = r[i];
-	return 1;
-}
-
-// Hull checks for patches/goldsrc_exact.c, certain or not at all: where a rounding could
-// make extended precision come to another answer, the original goes on.
 struct clipnode { int plane; short child[2]; };
 struct clipplane { float normal[3], dist; unsigned char type, pad[3]; };
 struct hull { const struct clipnode *nodes; const struct clipplane *planes; int first, last; };

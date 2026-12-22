@@ -667,6 +667,7 @@ NOTED(h_signed_bits, 1, r->rax = (uint32_t)((int)(chance_next() << 1) >> (32 - (
 NOTED(h_angle, 1, r->st0 = chance_next() % 65536 * (360. / 65536), r->flags = F_ST0)
 NOTED(h_colours, 0, for (int i = 0; i < 4; i++) note(U(a[i])[0]); if (chance_next() % 4 == 0) U(a[1])[0] = chance_next() % 256)
 NOTED(h_note3, 3)
+NOTED(h_trail, 0, for (int i = 0; i < 6; i++) note(U(a[i / 3])[i % 3]); note(a[2]))
 NOTED(h_volume, 1, note(U(a[0])[1]), note(U(a[0])[2]))
 static void h_tolower(uint32_t *a, struct hres *r) { r->rax = (uint32_t)tolower((int)a[0]); }
 static const struct { uint8_t library; const char *name; rawfn fn; } replaced[] = {
@@ -684,7 +685,7 @@ static g32 them;
 static void h_entity(uint32_t *a, struct hres *r) { (void)a, r->rax = them; }
 enum { LIGHT = ROOM_FOR + 0x210000 };
 NOTED(h_light, 1, r->rax = LIGHT)
-static g32 h_methods, h_methods_first, host_light, host_gl[5], host_colours, host_entity, host_yes_or_no, host_number;		// h_methods: a table of them
+static g32 h_methods, h_methods_first, host_light, host_gl[5], host_colours, host_entity, host_yes_or_no, host_number, host_trail;		// h_methods: a table of them
 static void replace_callees(void)
 {
 	for (size_t i = 0; i < sizeof replaced / sizeof *replaced; i++) {
@@ -697,6 +698,7 @@ static void replace_callees(void)
 	g32 method = h_methods_first = host("method", h_method);
 	host_gl[0] = host("gl0", h_note0), host_gl[1] = host("gl1", h_note1), host_gl[2] = host("gl2", h_note2), host_gl[3] = host("gl3", h_note3), host_gl[4] = host("gl4", h_note4), host_colours = host("colours", h_colours);
 	for (uint32_t i = 0; i < 0x60; i++) U(h_methods)[i] = method;
+	host_trail = host("trail", h_trail);
 }
 
 static uint32_t a_timer(int any)		// weapon timers and the like
@@ -1090,6 +1092,127 @@ static void m_link_players(int any)
 	GIVE(0), ngiven = 0;
 	watch(ENTITIES, 33 * ENTITY), watch(LIGHT, 0x28);
 }
+// Everything else: entities, their models, and what the server last said of them
+enum { ENTITIES = ROOM_FOR + 0x40000, ENTITIES_COUNT = 24, MODELS = ROOM_FOR + 0x20000, MODELS_COUNT = 12, STATES = ROOM_FOR + 0x30000, STATE_BYTES = 0x154 };
+static g32 the_client(void) { return *U(sym(&hw, "_CL_InterpolateModel") + 0xe + 0x1042fe); }
+static void some_models(int any)
+{
+	for (uint32_t i = 0; i < MODELS_COUNT; i++) {
+		g32 m = MODELS + i * 0x200;
+		fill_with(m, 0x200, movement_field, any);
+		strcpy(G2H(m), i % 3 ? "models/w_ak47.mdl" : "*12");
+		U(m)[0x40 / 4] = 0, U(m)[0x44 / 4] = i < 4 ? 1 : i % 3 ? 3 : 0, U(m)[0x50 / 4] = below(3) ? 0 : 1u << below(9), U(m)[0x100 / 4] = below(3) == 0;
+		U(the_client() + 0x19ccac)[i + 1] = m;
+	}
+	U(the_client() + 0x19ccac)[0] = U(the_client() + 0x19ccac)[MODELS_COUNT + 1] = 0;
+}
+static void a_state(g32 at, uint32_t number, uint32_t model, int any)		// entity_state_t
+{
+	fill_with(at, STATE_BYTES, movement_field, any);
+	U(at)[0] = 1, U(at)[1] = number, U(at)[0x28 / 4] = model, U(at)[0x3c / 4] = below(3) ? 0 : 1u << below(8);
+	for (int k = 3; k < 9; k++) if (below(4)) U(at)[4 + k - 3] = bits(k < 6 ? uniform(-4096, 4096) : uniform(-540, 540));
+	U(at)[0x38 / 4] = below(3) ? below(3) : below(2) ? 0xfff0 : below(6) << 16, U(at)[0x44 / 4] = below(3) ? 0 : 1;
+	if (below(3)) for (int k = 0; k < 6; k++) F(at)[0x7c / 4 + k] = below(2) ? (float)((int)below(33) - 16) : k < 3 ? F(at)[0x7c / 4 + k] : F(at)[0x7c / 4 + k - 3];
+	if (!below(9)) U(at)[0x90 / 4] = bits(1), U(at)[0x84 / 4] = 0;
+	U(at)[0x58 / 4] = below(3) ? below(6) : below(14);			// movetype
+}
+static void an_entity(g32 e, uint32_t number, double at, int any)
+{
+	fill_with(e, ENTITY, movement_field, any), places_of(e, at, any);
+	a_state(e + 0x2b0, number, below(MODELS_COUNT) + 1, any);
+	U(e)[0] = number, U(e)[1] = below(2), U(e)[0xb94 / 4] = below(12) ? MODELS + below(MODELS_COUNT) * 0x200 : 0;
+	if (below(3)) memcpy(G2H(e + 0x15c), G2H(e + 0x2b0), STATE_BYTES);		// the last but one
+	if (below(3)) F(e)[0x30c / 4] = (float)at - uniform(-0.05f, 0.2f);
+	if (below(2)) U(e)[0x1b8 / 4] = U(e)[0x30c / 4];
+	if (!below(3)) for (uint32_t k = 0; k < 3; k++) F(e + 0x2c0)[k] = F(e + 0x16c)[k] + uniform(-70, 70);
+	if (below(4)) U(e)[0x3ac / 4] = 0;						// moves by itself from start to impact
+	else F(e)[0x3ac / 4] = (float)at - uniform(-0.2f, 2);
+	F(e)[0x3b0 / 4] = below(3) ? (float)at + uniform(-0.5f, 2) : 0;
+	F(e)[0xb44 / 4] = below(4) ? (float)at + uniform(-0.3f, 0.3f) : F(e)[0xb44 / 4];
+}
+static double some_time(int any)
+{
+	const g32 p = sym(&hw, "_CL_InterpolateModel") + 0xe, now = the_client();
+	double at = clock_now(any);
+	D(now + 0x2af94)[0] = D(now + 0x2af84)[0] = at;
+	U(*U(p + 0x10494a))[3] = below(3) ? bits(0.1f) : number(0, 0.2f, any), U(*U(p + 0x104956))[3] = below(3) ? bits(1) : 0;
+	U(*U(p + 0x104302) + 0x4064)[0] = !below(20), U(now + 0x1a34e0)[0] = 1 + below(3), U(now + 0x2af68)[0] = !below(5), U(now + 0x2af64)[0] = 9 + below(3);
+	return at;
+}
+static void one_entity(int any)
+{
+	double at = some_time(any);
+	some_models(any), an_entity(ENTITIES, below(4) ? 9 + below(3) : 1, at, any);
+	GIVE(ENTITIES), watch(ENTITIES, ENTITY);
+}
+static void effects(void)
+{
+	g32 table = *U(sym(&hw, "_CL_LinkPacketEntities") + 0xe + 0x102d06);
+	U(table + 0x24)[0] = U(table + 0x74)[0] = host_gl[1], U(table + 0x78)[0] = host_trail, U(table + 0x100)[0] = host_light;
+	watch(LIGHT, 0x28);
+}
+static void m_model_effects(int any)		// (number, entity, model)
+{
+	one_entity(any), effects();
+	if (!U(ENTITIES)[0xb94 / 4]) U(ENTITIES)[0xb94 / 4] = MODELS;
+	GIVE(U(ENTITIES)[0], ENTITIES, below(20) ? U(ENTITIES)[0xb94 / 4] : 0);
+}
+static void seen_from(int any)		// a tree of the leaves that can be seen, under the world
+{
+	const g32 world = ROOM_FOR, frame = *U(sym(&hw, "_PVSNode") + 0xe + 0x1589ee);
+	vectors(3, 0), tree(any, 0x3c);
+	U(frame)[0] = 7, U(world)[0xa4 / 4] = ROOM_FOR + 0x1000, U(the_client() + 0x1a34ec)[0] = world, strcpy(G2H(world), "maps/fy.bsp");
+	for (uint32_t i = 0; i < 127; i++) {
+		U(ROOM_FOR + 0x1000 + i * 0x3c)[1] = below(12) ? 7 : 6;
+		if (i < 63) B(ROOM_FOR + 0x8000 + i * 0x14)[16] = F(ROOM_FOR + 0x8000 + i * 0x14)[0] == 1 ? 0 : F(ROOM_FOR + 0x8000 + i * 0x14)[1] == 1 ? 1 : F(ROOM_FOR + 0x8000 + i * 0x14)[2] == 1 ? 2 : 3, B(ROOM_FOR + 0x8000 + i * 0x14)[17] = (uint8_t)below(8);
+	}
+}
+static void m_add_visible(int any)
+{
+	seen_from(any), one_entity(any);
+	if (below(6)) for (int k = 0; k < 3; k++) F(ENTITIES + 0xb48)[k] = F(INPUT)[k] + uniform(-60, 60);
+	for (uint32_t i = 0; i < MODELS_COUNT; i++) for (int k = 0; k < 3; k++) if (calm || below(9)) F(MODELS + i * 0x200 + 0x54)[k] = uniform(-40, 0), F(MODELS + i * 0x200 + 0x60)[k] = uniform(0, 40);
+}
+static uint32_t the_packet(int any)		// what the server sent; returns how many entities
+{
+	const g32 now = the_client();
+	uint32_t parse = below(64), n = below(20) ? 1 + below(ENTITIES_COUNT - 1) : 0;
+	U(now + 0x2ab28)[0] = parse, U(now + parse * 0x42b8 + 0x2f220)[0] = n, U(now + parse * 0x42b8 + 0x2f244)[0] = STATES;
+	for (uint32_t i = 0; i < n; i++) a_state(STATES + i * STATE_BYTES, i + 1, below(9) ? below(MODELS_COUNT) + 1 : 0, any);
+	return n;
+}
+static void m_link_things(int any)
+{
+	const g32 p = sym(&hw, "_CL_LinkPacketEntities") + 0xe, count = *U(p + 0x102cfa);
+	double at = some_time(any);
+	some_models(any), effects();
+	uint32_t n = the_packet(any);
+	U(*U(p + 0x10297a))[0] = ENTITIES, U(*U(p + 0x1026d2))[0] = !below(4), U(*U(p + 0x1026d6))[0] = !below(4), U(*U(p + 0x1026c2) + 8)[0] = 1 + below(2), U(count)[0] = below(20) ? below(500) : 512;
+	for (uint32_t i = 0; i < n; i++) {
+		g32 e = ENTITIES + (i + 1) * ENTITY, state = STATES + i * STATE_BYTES, model = U(state)[0x28 / 4];
+		an_entity(e, i + 1, at, any);
+		if (model && U(e)[0xb94 / 4]) U(e)[0xb94 / 4] = MODELS + (model - 1) * 0x200;
+		if (model && model < 5 && !below(2)) U(state)[0] = 2;		// a beam or the like, which only a sprite can be
+		if (below(3)) for (int k = 0; k < 3; k++) U(state + 0x10)[k] = U(e + 0x16c)[k];
+		if (below(3)) U(state)[0x5c / 4] = below(2) ? bits((float)at - uniform(-0.05f, 0.2f)) : U(e)[0x1b8 / 4];
+		if (below(4)) U(state)[0xfc / 4] = 0;
+		F(state)[0x100 / 4] = below(3) ? 0 : (float)at + uniform(-0.5f, 2);
+	}
+	GIVE(0), ngiven = 0;
+	watch(ENTITIES, (n + 1) * ENTITY);
+}
+static void m_solid_things(int any)
+{
+	const g32 p = sym(&hw, "_CL_SetSolidEntities") + 0xe, now = the_client(), move = *U(p + 0x101746);
+	some_time(any), seen_from(any), some_models(any);
+	uint32_t n = the_packet(any);
+	for (int k = 0; k < 3; k++) U(*U(p + 0x1017aa))[k] = number(-32, 0, any);
+	U(now + 0x19bca8)[0] = below(8);
+	for (uint32_t i = 0; i < n; i++) if (below(3)) U(STATES + i * STATE_BYTES)[0x98 / 4] = below(12);
+	memset(G2H(move + 0x24c), 0, 0x50000 - 0x2ce00 + 0x100);
+	GIVE(0), ngiven = 0;
+	watch(move + 0x24c, 0x24754 - 0x24c + 4 + 30 * 0xe0), watch(move + 0x20f50, 4 + 30 * 0xe0);
+}
 static void m_transform(int any) { vectors(15, any), GIVE(INPUT, INPUT + 12, INPUT + 80); }
 
 static struct trial { const char *name; int library, returns, stands; void (*setup)(int any); unsigned hits; } trials[] = {
@@ -1120,6 +1243,11 @@ static struct trial { const char *name; int library, returns, stands; void (*set
 	{ "_SND_Spatialize", 0, VOID, ANY, m_spatialize, 0 }, { "_CL_DecayLights", 0, VOID, ANY, m_lights, 0 }, { "_SV_QueryMovevarsChanged", 0, VOID, ANY, m_movevars, 0 },
 	{ "_Length", 0, REAL, ANY, m_length, 0 }, { "_VectorNormalize", 0, REAL, ANY, m_length, 0 }, { "_InterpolateAngles", 0, VOID, ANY, m_interpolate, 0 }, { "_CL_PureOrigin", 0, VOID, ANY, m_pure_origin, 0 },
 	{ "_CL_ComputePlayerOrigin", 0, VOID, ANY, m_player_origin, 0 }, { "_CL_LinkPlayers", 0, VOID, ANY, m_link_players, 0 },
+	{ "_CL_InterpolateModel", 0, NUMBER, ANY, one_entity, 0 },
+	{ "_CL_ParametricMove", 0, NUMBER, ANY, one_entity, 0 }, { "_CL_UpdatePositions", 0, VOID, ANY, one_entity, 0 }, { "_R_UpdateLatchedVars", 0, VOID, ANY, one_entity, 0 },
+	{ "_CL_ProcessEntityUpdate", 0, VOID, ANY, one_entity, 0 }, { "_CL_AddModelEffects", 0, VOID, ANY, m_model_effects, 0 },
+	{ "_CL_AddVisibleEntity", 0, NUMBER, ANY, m_add_visible, 0 }, { "_CL_LinkPacketEntities", 0, VOID, ANY, m_link_things, 0 },
+	 { "_CL_SetSolidEntities", 0, VOID, ANY, m_solid_things, 0 },
 	{ "__Z6LengthPKf", 1, REAL, ANY, m_length, 0 }, { "__Z15VectorTransformPKfPA4_fPf", 1, VOID, ANY, m_transform, 0 },
 	{ "__Z13AddToFullPackP14entity_state_siP7edict_sS2_iiPh", 2, NUMBER, ANY, m_full_pack, 0 }, { "__ZL21SetObjectCollisionBoxP9entvars_s", 2, VOID, ANY, m_collision_box, 0 },
 };
@@ -1254,7 +1382,7 @@ static const struct place *break_one(long n)
 			}
 		}
 	if (!nplaces) return NULL;
-	for (unsigned i = (unsigned)((uint64_t)n * 7919 % nplaces), tried = 0; tried < nplaces; tried++, i = (i + 1) % nplaces) {
+	for (unsigned i = (unsigned)((uint64_t)n * 0x9e3779b9 % nplaces), tried = 0; tried < nplaces; tried++, i = (i + 1) % nplaces) {
 		// An instruction starts there if a hlt cuts the function short; in the middle of one it only changes a number
 		struct place *p = &places[i];
 		uint32_t all = instructions(p, AS_IS);
@@ -1479,18 +1607,24 @@ int main(int argc, char **argv)
 	unsigned noticed = 0;
 	posix_spawn_file_actions_t quiet;
 	posix_spawn_file_actions_init(&quiet), posix_spawn_file_actions_addopen(&quiet, 2, "/dev/null", O_WRONLY, 0);
-	for (int k = -1; k < BROKEN && !failed; k++) {
-		char number[16], self[1024];
-		uint32_t size = sizeof self;
-		if (_NSGetExecutablePath(self, &size)) break;
-		snprintf(number, sizeof number, "%d", k);
-		char *const command[] = { self, argv[1], "10", "--damage", number, NULL };
-		pid_t child;
-		int status = 0;
-		if (posix_spawn(&child, self, &quiet, NULL, command, environ) || waitpid(child, &status, 0) < 0) break;
-		int saw = !(WIFEXITED(status) && (WEXITSTATUS(status) == 1 || WEXITSTATUS(status) == 2));	// a crash is noticed too, but not one of the test itself
-		if (k < 0) blind = !saw, printf("without the checks' margin: %s\n", saw ? "noticed" : "NOT NOTICED");
-		else noticed += (unsigned)saw;
+	enum { AT_ONCE = 6 };
+	for (int from = -1; from < BROKEN && !failed; from += AT_ONCE) {
+		pid_t child[AT_ONCE] = { 0 };
+		int to = from + AT_ONCE < BROKEN ? from + AT_ONCE : BROKEN;
+		for (int k = from; k < to; k++) {
+			char number[16], self[1024];
+			uint32_t size = sizeof self;
+			snprintf(number, sizeof number, "%d", k);
+			char *const command[] = { self, argv[1], "10", "--damage", number, NULL };
+			if (_NSGetExecutablePath(self, &size) || posix_spawn(&child[k - from], self, &quiet, NULL, command, environ)) child[k - from] = 0;
+		}
+		for (int k = from; k < to; k++) {
+			int status = 0;
+			if (!child[k - from] || waitpid(child[k - from], &status, 0) < 0) { failed = 1; continue; }
+			int saw = !(WIFEXITED(status) && (WEXITSTATUS(status) == 1 || WEXITSTATUS(status) == 2));	// a crash is noticed too, but not one of the test itself
+			if (k < 0) blind = !saw, printf("without the checks' margin: %s\n", saw ? "noticed" : "NOT NOTICED");
+			else noticed += (unsigned)saw;
+		}
 	}
 	if (!failed) printf("copies with one wrong operation: %u of %d noticed\n", noticed, BROKEN);
 	failed |= blind || noticed < BROKEN * 3 / 4;
