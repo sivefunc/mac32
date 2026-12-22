@@ -414,6 +414,13 @@ static CTLineRef new_line(struct layout *l)
 	CGColorRelease(c);
 	return line;
 }
+// VGUI's way to draw a character: alone, into its own bitmap
+static int one_character(struct layout *l)
+{
+	return l->len <= 2 && l->style && main_thread() && CGBitmapContextGetData(l->ctx) && CGBitmapContextGetBitsPerPixel(l->ctx) == 32 &&
+	       (uint32_t)CGBitmapContextGetAlphaInfo(l->ctx) == (uint32_t)kCGImageAlphaPremultipliedLast;
+}
+static double left_out(CGRect bb);
 // GoldSrc draws one character into a cleared bitmap, makes a texture of it and
 // draws that with GL_SRC_ALPHA. CoreGraphics has already multiplied the color by
 // the coverage, so soft edges came out dark and strokes thin. Give each pixel the
@@ -424,8 +431,7 @@ static void full_color(struct layout *l)
 	static uint8_t cover[256];
 	CGContextRef c = l->ctx;
 	uint8_t *row = CGBitmapContextGetData(c);
-	if (l->len > 2 || !l->style || !row || !main_thread() || CGBitmapContextGetBitsPerPixel(c) != 32 ||
-	    CGBitmapContextGetAlphaInfo(c) != kCGImageAlphaPremultipliedLast) return;
+	if (!row || !one_character(l)) return;
 	if (!cover[255])
 		for (int i = 0; i < 256; i++) cover[i] = (uint8_t)lround(255 * pow(i / 255.0, 0.8));
 	uint8_t rgb[3];
@@ -442,8 +448,11 @@ static void t_ATSUDrawText(uint32_t *args, struct hres *r)
 	struct layout *l = L(A(0));
 	if (!l || !l->ctx) { RET(-8790); return; }	// kATSUInvalidTextLayoutErr
 	CGContextSetTextMatrix(l->ctx, CGAffineTransformIdentity);
-	CGContextSetTextPosition(l->ctx, FIX2D(A(3)), FIX2D(A(4)));
-	CTLineDraw(layout_line(l), l->ctx);
+	CTLineRef line = layout_line(l);
+	double x = FIX2D(A(3));
+	if (x == 0 && one_character(l)) x = -left_out(CTLineGetBoundsWithOptions(line, kCTLineBoundsUseGlyphPathBounds));
+	CGContextSetTextPosition(l->ctx, x, FIX2D(A(4)));
+	CTLineDraw(line, l->ctx);
 	full_color(l);
 	RET(0);
 }
@@ -524,6 +533,11 @@ static void t_ATSUGlyphGetIdealMetrics(uint32_t *args, struct hres *r)
 	RET(0);
 }
 // ATSGlyphScreenMetrics: deviceAdvance, topLeft, height, width, sideBearing, otherSideBearing
+// VGUI moves by the first bearing, draws a box of deviceAdvance pixels in which the
+// character already has its own bearings, and moves by the second one. So the bearings
+// here hold only what sticks out of the advance, and the three add up to the advance.
+// t_ATSUDrawText moves the character right by what sticks out on the left.
+static double left_out(CGRect bb) { return bb.size.width > 0 ? fmin(floor(bb.origin.x), 0) : 0; }
 static void put_screen(uint32_t i, CTFontRef f, CGGlyph g, CGRect bb, double adv, void *ctx)
 {
 	(void)f; (void)g;
@@ -531,12 +545,13 @@ static void put_screen(uint32_t i, CTFontRef f, CGGlyph g, CGRect bb, double adv
 	float *fl = (float *)m;
 	double l = floor(bb.origin.x), t = ceil(bb.origin.y + bb.size.height);
 	double rgt = ceil(bb.origin.x + bb.size.width), b = floor(bb.origin.y);
-	fl[0] = (float)round(adv); fl[1] = 0;
+	double out = left_out(bb), end = fmax(round(adv), bb.size.width > 0 ? rgt : 0);
+	fl[0] = (float)(end - out); fl[1] = 0;
 	fl[2] = (float)l; fl[3] = (float)t;
 	*(uint32_t *)(m + 16) = (uint32_t)(t - b);
 	*(uint32_t *)(m + 20) = (uint32_t)(rgt - l);
-	fl[6] = (float)l; fl[7] = 0;
-	fl[8] = (float)(round(adv) - rgt); fl[9] = 0;
+	fl[6] = (float)out; fl[7] = 0;
+	fl[8] = (float)(round(adv) - end); fl[9] = 0;
 }
 static void t_ATSUGlyphGetScreenMetrics(uint32_t *args, struct hres *r)
 {
