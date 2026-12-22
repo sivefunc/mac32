@@ -186,3 +186,10 @@ dist: app
 	cd dist && shasum -a 256 mac32-$(VERSION)-macos.zip > mac32-$(VERSION)-macos.zip.sha256
 	@echo "built $(DIST)-macos.zip"
 .PHONY: dist
+
+# patches/bone_math.h against the same formulas written plainly: not one float may differ.
+BONE_MATH_TEST = /private/tmp/mac32-test-bone-math
+test-bone-math:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror tools/test-bone-math.c -o $(BONE_MATH_TEST)
+	arch -x86_64 $(BONE_MATH_TEST)
+.PHONY: test-bone-math

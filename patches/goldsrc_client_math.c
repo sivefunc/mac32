@@ -8,6 +8,7 @@
 // MAC32_CLIENT_MATH=0 disables the patch; MAC32_CLIENT_MATH_VERIFY=1 runs the
 // original guest code too, keeps its results and reports any native mismatch.
 #include "../src/patches.h"
+#include "bone_math.h"
 #include <math.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -30,47 +31,6 @@ struct sdk_fn {
 
 // ---- mathlib ----------------------------------------------------------------
 
-// QuaternionSlerp's work comes in two parts: what the two poses alone decide,
-struct turn { double omega, sinom; enum { SINES, STRAIGHT, OPPOSITE } kind; };
-static struct turn turn_between(const float *p, float *q)	// flips q when needed
-{
-	double a = 0, b = 0;
-	for (int i = 0; i < 4; i++) {
-		double d = (double)p[i] - q[i], s = (double)p[i] + q[i];
-		a += d * d;
-		b += s * s;
-		// The game stores this sum as a float here, which decides the
-		// direction when the poses are half a turn apart.
-		if (i == 2) b = (float)b;
-	}
-	if (a > b) for (int i = 0; i < 4; i++) q[i] = -q[i];
-	double cosom = (double)p[0] * q[0] + (double)p[1] * q[1] + (double)p[2] * q[2] + (double)p[3] * q[3];
-	if (!(1.0 + cosom > 0.00000001)) return (struct turn){ .kind = OPPOSITE };
-	if (!(1.0 - cosom > 0.00000001)) return (struct turn){ .kind = STRAIGHT };
-	double omega = acos(cosom);
-	return (struct turn){ omega, sin(omega), SINES };
-}
-// and how far from one to the other.
-static void turn_by(const struct turn *turn, const float *p, const float *q, float t, float *qt)
-{
-	double sclp, sclq;
-	if (turn->kind != OPPOSITE) {
-		if (turn->kind == SINES) {
-			sclp = sin((1.0 - t) * turn->omega) / turn->sinom;
-			sclq = sin(t * turn->omega) / turn->sinom;
-		} else {
-			sclp = 1.0 - t;
-			sclq = t;
-		}
-		for (int i = 0; i < 4; i++) qt[i] = (float)(sclp * p[i] + sclq * q[i]);
-	} else {
-		float r[4] = { -q[1], q[0], -q[3], q[2] };
-		sclp = sin((1.0 - t) * (0.5 * M_PI));
-		sclq = sin(t * (0.5 * M_PI));
-		qt[0] = r[0]; qt[1] = r[1]; qt[2] = r[2]; qt[3] = r[3];
-		for (int i = 0; i < 3; i++) qt[i] = (float)(sclp * p[i] + sclq * r[i]);
-	}
-}
 // QuaternionSlerp(float *p, float *q, float t, float *qt); flips q in place when needed
 static void slerp_math(const float *p, float *q, float t, float *qt)
 {
@@ -86,72 +46,24 @@ static void slerp_outputs(uint32_t *args, float **a, unsigned *na, float **b, un
 	*a = G2H(args[3]); *na = 4; *b = G2H(args[1]); *nb = 4;
 }
 
-static void angle_quaternion_math(const float *angles, float *quaternion)
-{
-	double angle = angles[2] * 0.5, sy = sin(angle), cy = cos(angle);
-	angle = angles[1] * 0.5; double sp = sin(angle), cp = cos(angle);
-	angle = angles[0] * 0.5; double sr = sin(angle), cr = cos(angle);
-	quaternion[0] = (float)(sr * cp * cy - cr * sp * sy);
-	quaternion[1] = (float)(cr * sp * cy + sr * cp * sy);
-	quaternion[2] = (float)(cr * cp * sy - sr * sp * cy);
-	quaternion[3] = (float)(cr * cp * cy + sr * sp * sy);
-}
 static void angle_quaternion(uint32_t *args) { angle_quaternion_math(G2H(args[0]), G2H(args[1])); }
 static void angle_quaternion_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
 {
 	*a = G2H(args[1]); *na = 4; *b = NULL; *nb = 0;
 }
 
-static void quaternion_matrix(uint32_t *args)
-{
-	const float *q = G2H(args[0]);
-	float (*m)[4] = G2H(args[1]);
-	double x = q[0], y = q[1], z = q[2], w = q[3];
-	m[0][0] = (float)(1.0 - 2.0 * y * y - 2.0 * z * z);
-	m[1][0] = (float)(2.0 * x * y + 2.0 * w * z);
-	m[2][0] = (float)(2.0 * x * z - 2.0 * w * y);
-	m[0][1] = (float)(2.0 * x * y - 2.0 * w * z);
-	m[1][1] = (float)(1.0 - 2.0 * x * x - 2.0 * z * z);
-	m[2][1] = (float)(2.0 * y * z + 2.0 * w * x);
-	m[0][2] = (float)(2.0 * x * z + 2.0 * w * y);
-	m[1][2] = (float)(2.0 * y * z - 2.0 * w * x);
-	m[2][2] = (float)(1.0 - 2.0 * x * x - 2.0 * y * y);
-}
+static void quaternion_matrix(uint32_t *args) { quaternion_matrix_math(G2H(args[0]), G2H(args[1])); }
 static void matrix_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
 {
 	*a = G2H(args[1]); *na = 12; *b = NULL; *nb = 0;
 }
 
-static void angle_matrix(uint32_t *args)
-{
-	const float *angles = G2H(args[0]);
-	float (*m)[4] = G2H(args[1]);
-	const double k = M_PI * 2 / 360;
-	double angle = angles[1] * k, sy = sin(angle), cy = cos(angle);
-	angle = angles[0] * k; double sp = sin(angle), cp = cos(angle);
-	angle = angles[2] * k; double sr = sin(angle), cr = cos(angle);
-	m[0][0] = (float)(cp * cy);
-	m[1][0] = (float)(cp * sy);
-	m[2][0] = (float)-sp;
-	m[0][1] = (float)(sr * sp * cy + cr * -sy);
-	m[1][1] = (float)(sr * sp * sy + cr * cy);
-	m[2][1] = (float)(sr * cp);
-	m[0][2] = (float)(cr * sp * cy + -sr * -sy);
-	m[1][2] = (float)(cr * sp * sy + -sr * cy);
-	m[2][2] = (float)(cr * cp);
-	m[0][3] = 0; m[1][3] = 0; m[2][3] = 0;
-}
+static void angle_matrix(uint32_t *args) { angle_matrix_math(G2H(args[0]), G2H(args[1])); }
 
 static void concat_transforms(uint32_t *args)
 {
-	const float (*a)[4] = G2H(args[0]), (*b)[4] = G2H(args[1]);
-	float (*out)[4] = G2H(args[2]), t[3][4];
-	for (int i = 0; i < 3; i++) {
-		for (int j = 0; j < 3; j++)
-			t[i][j] = (float)((double)a[i][0] * b[0][j] + (double)a[i][1] * b[1][j] + (double)a[i][2] * b[2][j]);
-		t[i][3] = (float)((double)a[i][0] * b[0][3] + (double)a[i][1] * b[1][3] + (double)a[i][2] * b[2][3] + a[i][3]);
-	}
-	memcpy(out, t, sizeof t);
+	const struct wide_matrix b = widen(G2H(args[1]));
+	concat_math(G2H(args[0]), &b, G2H(args[2]));
 }
 static void concat_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
 {
@@ -297,8 +209,8 @@ static void slerp_bones(uint32_t *args)
 		float q[4];
 		slerp_math(q1[i], q2[i], s, q);
 		memcpy(q1[i], q, sizeof q);
-		for (int j = 0; j < 3; j++) pos1[i][j] = (float)((double)s1 * pos1[i][j] + (double)s * pos2[i][j]);
 	}
+	blend(pos1[0], s1, pos2[0], s, 3 * count);
 }
 static void slerp_bones_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
 {
@@ -453,11 +365,7 @@ static g32 child_quaternion_leaf, child_concat_leaf;
 
 static void matrix_translation(g32 position, g32 matrix)
 {
-	__asm__ volatile(
-		"flds 0(%0)\n\tfstps 12(%1)\n\t"
-		"flds 4(%0)\n\tfstps 28(%1)\n\t"
-		"flds 8(%0)\n\tfstps 44(%1)"
-		: : "r"(G2H(position)), "r"(G2H(matrix)) : "st", "memory");
+	for (int i = 0; i < 3; i++) memcpy(G2H(matrix + 16 * i + 12), G2H(position + 4 * i), 4);
 }
 
 static void child_matrices(uint32_t *args, struct hres *r)
@@ -477,8 +385,9 @@ static void child_matrices(uint32_t *args, struct hres *r)
 		uint32_t light_args[] = {lights + 48 * parent, matrix, lights + 48 * index};
 		quaternion_matrix(q_args);
 		matrix_translation(position, matrix);
-		concat_transforms(bone_args);
-		concat_transforms(light_args);
+		const struct wide_matrix own = widen(G2H(matrix));
+		concat_math(G2H(bone_args[0]), &own, G2H(bone_args[2]));
+		concat_math(G2H(light_args[0]), &own, G2H(light_args[2]));
 #if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
 		{
 			static _Thread_local unsigned verified, mismatches;
