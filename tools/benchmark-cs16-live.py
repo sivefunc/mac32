@@ -21,6 +21,7 @@ parser.add_argument('--cvar', action='append', default=[], metavar='NAME=NUMBER'
 parser.add_argument('--fps-max', type=float, default=1000, help='High test cap; does not change the play profile')
 parser.add_argument('--output', type=Path, required=True)
 parser.add_argument('--engine', type=Path)
+parser.add_argument('--windowed', action='store_true', help='Start with -windowed instead of -fullscreen (same width and height); input still needs the game frontmost')
 args = parser.parse_args()
 test_cvars = {}
 for setting in args.cvar:
@@ -51,7 +52,7 @@ for run in range(args.runs):
     process = None
     try:
         process = subprocess.Popen([str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life',
-            '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
+            '-windowed' if args.windowed else '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa', '-insecure',
             '+ip', '127.0.0.1', '+maxplayers', '16', '+map', 'de_dust2',
             '+fps_override', '1', '+fps_max', str(args.fps_max), *args.extra,
             '+fps_max', '+fps_override'], env=env)
@@ -137,7 +138,7 @@ for run in range(args.runs):
         total = sum(intervals)
         over_10ms = sum(dt > 10 for dt in intervals)
         p95 = intervals[int((len(intervals)-1)*.95)]
-        result = dict(run=run+1, fps_max=args.fps_max, cvars=test_cvars, firing=not args.no_fire, frames=len(intervals), fps=len(intervals)*1000/total,
+        result = dict(run=run+1, windowed=args.windowed, fps_max=args.fps_max, cvars=test_cvars, firing=not args.no_fire, frames=len(intervals), fps=len(intervals)*1000/total,
                       median_ms=intervals[len(intervals)//2], p95_ms=p95, p99_ms=intervals[int((len(intervals)-1)*.99)],
                       max_ms=intervals[-1], over_10ms=over_10ms, over_10ms_pct=over_10ms*100/len(intervals),
                       log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)

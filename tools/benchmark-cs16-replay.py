@@ -12,6 +12,7 @@ import time
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recording', type=Path, default=Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/dHb_gg_rec_2.dem')
 parser.add_argument('--engine', type=Path)
+parser.add_argument('--windowed', action='store_true', help='Start with -windowed instead of -fullscreen (same width and height)')
 parser.add_argument('--offset', type=float, default=10, help='Playback seconds to skip before measurement')
 parser.add_argument('--seconds', type=float, default=20)
 parser.add_argument('--width', type=int, default=1024)
@@ -39,7 +40,7 @@ for path in (log, frames, results_path):
 env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
 if args.engine:
     env['MAC32_ENGINE'] = str(args.engine.resolve())
-cmd = [str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life', '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa',
+cmd = [str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life', '-windowed' if args.windowed else '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa',
        '+fps_override', '1', '+fps_max', str(args.fps_max), '+playdemo', recording.stem]
 installed_cstrike = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike'
 if recording.parent != installed_cstrike.resolve():
@@ -96,7 +97,7 @@ try:
     if any(dt <= 0 for dt in intervals):
         raise RuntimeError('Non-positive frame interval; benchmark discarded')
     over = sum(dt > 10 for dt in intervals)
-    result = dict(recording=str(recording), offset=args.offset, seconds=args.seconds, frames=len(intervals), fps=len(intervals)*1000/sum(intervals),
+    result = dict(windowed=args.windowed, recording=str(recording), offset=args.offset, seconds=args.seconds, frames=len(intervals), fps=len(intervals)*1000/sum(intervals),
                   median_ms=intervals[len(intervals)//2], p95_ms=intervals[int((len(intervals)-1)*.95)], p99_ms=intervals[int((len(intervals)-1)*.99)],
                   max_ms=intervals[-1], over_10ms=over, over_10ms_pct=over*100/len(intervals), log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
     results_path.write_text(json.dumps(result, indent=2)+'\n')

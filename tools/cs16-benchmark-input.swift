@@ -23,7 +23,31 @@ let focusDeadline = Date().addingTimeInterval(3)
 while !app.isActive && Date() < focusDeadline { usleep(50000) }
 guard app.isActive else { exit(1) }
 let eventSource = CGEventSource(stateID: .hidSystemState)
+// No event may reach another app: the game must be the active app before
+// every synthetic key or mouse event, and a mouse event (which goes to
+// whatever is under the pointer) also needs the topmost window at its
+// position to be the game's.
+func gameOnTop(at point: CGPoint? = nil) -> Bool {
+    guard app.isActive else { return false }
+    guard let point = point else { return true }
+    guard let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]] else { return false }
+    for window in windows {
+        guard (window[kCGWindowLayer as String] as? Int) == 0,
+              let bounds = window[kCGWindowBounds as String] as? [String: CGFloat],
+              CGRect(x: bounds["X"] ?? 0, y: bounds["Y"] ?? 0, width: bounds["Width"] ?? 0, height: bounds["Height"] ?? 0).contains(point)
+        else { continue }
+        return (window[kCGWindowOwnerPID as String] as? Int32) == pid
+    }
+    return false
+}
+func releaseAll() {
+    // Key-ups go to the game only (postToPid), so they are safe when it lost focus.
+    for code: CGKeyCode in [13, 1, 49, 15] {
+        CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: false)?.postToPid(pid)
+    }
+}
 func key(_ code: CGKeyCode, _ down: Bool) {
+    if down && !gameOnTop() { releaseAll(); exit(1) }
     let event = CGEvent(keyboardEventSource: eventSource, virtualKey: code, keyDown: down)
     event?.flags = []
     event?.postToPid(pid)
@@ -42,10 +66,7 @@ if arguments.count >= 4 && arguments[2] == "--stress", let seconds = Double(argu
     key(held, true)
     defer { key(13, false); key(49, false); key(1, false); key(15, false) }
     while Date().timeIntervalSince(started) < seconds {
-        if !app.isActive {
-            key(held, false); key(13, false); key(49, false); key(1, false); key(15, false)
-            exit(1)
-        }
+        if !gameOnTop() { releaseAll(); exit(1) }
         let next: CGKeyCode = Int(Date().timeIntervalSince(started)) % 8 < 4 ? 13 : 1
         if next != held { key(held, false); held = next; key(held, true) }
         if tick % 8 == 0 { key(49, true); usleep(50000); key(49, false) }
@@ -53,6 +74,7 @@ if arguments.count >= 4 && arguments[2] == "--stress", let seconds = Double(argu
         let position = CGEvent(source: nil)?.location ?? .zero
         for type in [CGEventType.leftMouseDown, .leftMouseUp] {
             if !arguments.contains("--no-fire") {
+                if !gameOnTop(at: position) { releaseAll(); exit(1) }
                 CGEvent(mouseEventSource: source, mouseType: type, mouseCursorPosition: position, mouseButton: .left)?.post(tap: .cghidEventTap)
             }
             usleep(75000)
