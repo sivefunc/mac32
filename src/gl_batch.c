@@ -13,12 +13,14 @@
 #include <stdatomic.h>
 #include <time.h>
 
-enum { CAPACITY = 65536 };
+enum { CAPACITY = 65536, CORNERS = 16384, WALL_CORNERS = 64 };
 struct command { uint32_t op, a[4]; };
 struct recorder {
 	_Atomic uint32_t active;
 	g32 stack_lo, stack_hi, write;
 	struct command commands[CAPACITY];
+	g32 corner;			// where the next wall corner goes
+	float corners[CORNERS][7];	// x y z, texture s t, lightmap s t
 };
 static struct recorder *rec;
 static int have_owner, compiling_list, compiling_executes;
@@ -480,6 +482,98 @@ static GLenum begin_mode(const struct command *p, const struct command *end)
 	return GL_POLYGON;
 }
 
+// A wall: a[0] corners from a[1] on, all it takes from glBegin to glEnd. Drawn from
+// a buffer, a wall costs one call. The arrays have a vertex array object of their
+// own, so that the game's stay as they are.
+enum { OP_WALL = NOPS + 2, WALLS_WORTH_A_BUFFER = 8 };
+static struct {
+	CGLContextObj ctx;
+	uint32_t state;			// gl_batch_draw_state when the two below were asked for
+	GLint their_arrays, their_buffer;
+	GLuint arrays, buffer;
+	int uploaded, open;		// in this flush: 1, or -1 if it cannot be; our arrays are bound
+	const float *last;		// the corner drawn last
+} walls;
+
+static int walls_upload(const struct command *p, const struct command *end)
+{
+	int n = 0;
+	for (; p < end && n < WALLS_WORTH_A_BUFFER; ++p) n += p->op == OP_WALL;
+	const uint32_t state = gl_batch_draw_state();
+	if (n < WALLS_WORTH_A_BUFFER || !state) return -1;
+	if (walls.ctx != context || walls.state != state) {
+		glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE, &walls.their_arrays);
+		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &walls.their_buffer);
+		walls.state = state;
+	}
+	const int first = walls.ctx != context;
+	if (first) {
+		glGenVertexArraysAPPLE(1, &walls.arrays);
+		glGenBuffers(1, &walls.buffer);
+		walls.ctx = context;
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, walls.buffer);
+	glBufferData(GL_ARRAY_BUFFER, rec->corner - H2G(rec->corners), rec->corners, GL_STREAM_DRAW);
+	if (first) {
+		GLint unit;
+		glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE, &unit);
+		glBindVertexArrayAPPLE(walls.arrays);
+		glEnableClientState(GL_VERTEX_ARRAY);
+		glVertexPointer(3, GL_FLOAT, sizeof rec->corners[0], (void *)0);
+		for (int i = 0; i < 2; ++i) {
+			glClientActiveTexture(GL_TEXTURE0 + i);
+			glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+			glTexCoordPointer(2, GL_FLOAT, sizeof rec->corners[0], (void *)(uintptr_t)(12 + 8 * i));
+		}
+		glClientActiveTexture(unit);
+		glBindVertexArrayAPPLE(walls.their_arrays);
+	}
+	glBindBuffer(GL_ARRAY_BUFFER, walls.their_buffer);
+	return 1;
+}
+
+static void wall_draw(const struct command *p, const struct command *end)
+{
+	const float (*corner)[7] = G2H(p->a[1]);
+	const GLenum mode = only_filled ? GL_TRIANGLE_FAN : GL_POLYGON;	// all of one color: see begin_mode
+	use_unit();
+	if (!walls.uploaded) walls.uploaded = walls_upload(p, end);
+	if (walls.uploaded > 0) {
+		if (!walls.open) glBindVertexArrayAPPLE(walls.arrays);
+		walls.open = 1;
+		glDrawArrays(mode, (GLint)(corner - rec->corners), (GLsizei)p->a[0]);
+		walls.last = corner[p->a[0] - 1];
+		return;
+	}
+	glBegin(mode);
+	for (uint32_t i = 0; i < p->a[0]; ++i) {
+		glMultiTexCoord2fv(GL_TEXTURE0, corner[i] + 3);
+		glMultiTexCoord2fv(GL_TEXTURE1, corner[i] + 5);
+		glVertex3fv(corner[i]);
+	}
+	glEnd();
+}
+
+// Leaves the texture coordinates of the last corner behind, as glBegin would have
+static void walls_close(void)
+{
+	if (!walls.open) return;
+	walls.open = 0;
+	glBindVertexArrayAPPLE(walls.their_arrays);
+	glMultiTexCoord2fv(GL_TEXTURE0, walls.last + 3);
+	glMultiTexCoord2fv(GL_TEXTURE1, walls.last + 5);
+}
+
+// What comes between two walls and has nothing to do with arrays or coordinates
+static int between_walls(uint32_t op)
+{
+	switch (op) {
+	case OP_BIND_TEXTURE: case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE: case OP_ENABLE: case OP_DISABLE:
+	case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_DEPTH_MASK: case OP_BLEND_FUNC: case OP_ALPHA_FUNC: case OP_WALL: return 1;
+	}
+	return 0;
+}
+
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
@@ -490,7 +584,19 @@ static void flush(void)
 	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
 	int in_begin=0;
+	walls.uploaded = 0;
 	for(struct command *p=rec->commands;p<end;p++) {
+		if (walls.open && !between_walls(p->op)) walls_close();
+		if (p->op == OP_WALL) {
+			wall_draw(p, end);
+			if (stats) {
+				bstats_cmds[OP_BEGIN]++;
+				bstats_cmds[OP_END]++;
+				bstats_cmds[OP_VERTEX3FV] += p->a[0];
+				bstats_cmds[OP_MULTITEXCOORD2FARB] += 2 * p->a[0];
+			}
+			continue;
+		}
 		if (p->op == OP_VGUI_TEXT) {
 			use_unit();
 			p = (struct command *)vgui_text_draw(p, end, stats) - 1;
@@ -601,9 +707,11 @@ static void flush(void)
 		case OP_TEXCOORD_POINTER: glTexCoordPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
 		}
 	}
+	walls_close();
 	use_unit();
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
 	rec->write=rec_base;
+	rec->corner = H2G(rec->corners);
 }
 
 // Called before every ordinary host call; also drains the queue when full.
@@ -793,6 +901,7 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 		rec=G2H(low_pages(sizeof *rec,PROT_READ|PROT_WRITE));
 		rec_base=H2G(rec->commands);
 		rec->write=rec_base;
+		rec->corner = H2G(rec->corners);
 	}
 	g32 code=low_pages(256,PROT_READ|PROT_WRITE|PROT_EXEC);
 	uint8_t *base=G2H(code),*p=base,*branches[4];
@@ -887,6 +996,18 @@ int gl_batch_particle_queue(struct gl_particle_queue *queue)
 		.base = H2G(rec),
 		.last = H2G(rec->commands + CAPACITY - 3),
 		.opcode = OP_PARTICLE_TRIANGLE,
+	};
+	return 1;
+}
+
+int gl_batch_wall_queue(struct gl_wall_queue *queue)
+{
+	if (!rec) return 0;
+	*queue = (struct gl_wall_queue) {
+		.stack_lo = H2G(&rec->stack_lo), .stack_hi = H2G(&rec->stack_hi), .active = H2G(&rec->active),
+		.write = H2G(&rec->write), .end = H2G(rec->commands + CAPACITY),
+		.corner = H2G(&rec->corner), .last_corner = H2G(rec->corners + CORNERS - WALL_CORNERS),
+		.opcode = OP_WALL,
 	};
 	return 1;
 }
@@ -1127,6 +1248,15 @@ static void test_play(const struct command *p, const struct command *end)
 		switch (p->op) {
 		case OP_BEGIN: glBegin(p->a[0]); break;
 		case OP_END: glEnd(); break;
+		case OP_WALL:
+			glBegin(GL_POLYGON);
+			for (const float (*c)[7] = G2H(p->a[1]), (*last)[7] = c + p->a[0]; c < last; ++c) {
+				glMultiTexCoord2f(GL_TEXTURE0, (*c)[3], (*c)[4]);
+				glMultiTexCoord2f(GL_TEXTURE1, (*c)[5], (*c)[6]);
+				glVertex3f((*c)[0], (*c)[1], (*c)[2]);
+			}
+			glEnd();
+			break;
 		case OP_VERTEX3FV: glVertex3fv(f); break;
 		case OP_COLOR4F: glColor4fv(f); break;
 		case OP_MULTITEXCOORD2FARB: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
@@ -1146,7 +1276,7 @@ static void test_play(const struct command *p, const struct command *end)
 static int test_surfaces(void)
 {
 	if (!rec) return 1;
-	enum { SIDE = 256, SURFACES = 60, STATES = 14 };
+	enum { SIDE = 256, SURFACES = 60, STATES = 28 };
 	static uint8_t pixels[2][SIDE * SIDE * 4];
 	static uint32_t image[64 * 64];
 	GLint old_fb, state[2][STATES];
@@ -1171,10 +1301,11 @@ static int test_surfaces(void)
 		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, image);
 	}
 	int ok = 1;
-	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, LINES, KINDS };	// STRAY: calls GL ignores, inside a surface
+	// FEW, WALLS and LINES have some surfaces that are one command. STRAY: calls GL ignores, inside a surface
+	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, WALLS, WALLS_SMOOTH, LINES, KINDS };
 	for (int kind = 0; kind < KINDS && ok; kind++) {
 		unsigned n = 0;
-		PUT(OP_SHADE_MODEL, { kind == SMOOTH ? GL_SMOOTH : GL_FLAT });
+		PUT(OP_SHADE_MODEL, { kind == SMOOTH || kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
 		if (kind == LINES) PUT(OP_POLYGON_MODE, { GL_FRONT_AND_BACK, GL_LINE });
 		for (int i = 0; i < SURFACES; i++) {
 			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
@@ -1196,16 +1327,26 @@ static int test_surfaces(void)
 			int corners = 3 + RANDOM(7), varied = kind == SMOOTH || kind == FLAT_COLORS;
 			float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .1f + (float)(RANDOM(60)) / 100;
 			PUT(OP_COLOR4F, { F(1), F(.75), F(.5), F(1) });
-			PUT(OP_BEGIN, { GL_POLYGON });
+			int wall = kind == FEW ? i % 20 == 3 : kind >= WALLS && RANDOM(4);
+			float (*corner)[7] = G2H(rec->corner);
+			if (wall) {
+				PUT(OP_WALL, { (uint32_t)corners, rec->corner });
+				rec->corner += (uint32_t)(corners * (int)sizeof *corner);
+			} else PUT(OP_BEGIN, { GL_POLYGON });
 			for (int k = 0; k < corners; k++) {
 				float turn = 6.2831853f * (float)k / (float)corners + (float)i, u = cosf(turn), v = sinf(turn);
+				if (wall) {
+					const float all[7] = { x + size * u, y + size * v, 0, u * 3, v * 3, .5f + u / 2, .5f + v / 2 };
+					memcpy(corner[k], all, sizeof all);
+					continue;
+				}
 				if (varied) PUT(OP_COLOR4F, { F((float)(RANDOM(256)) / 255), F((float)(RANDOM(256)) / 255), F(1), F(1) });
 				if (kind == STRAY && k == 1 && !(i % 5)) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[2] });
 				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE0, F(u * 3), F(v * 3) });
 				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE1, F(.5f + u / 2), F(.5f + v / 2) });
 				PUT(OP_VERTEX3FV, { F(x + size * u), F(y + size * v), 0 });
 			}
-			PUT(OP_END, { 0 });
+			if (!wall) PUT(OP_END, { 0 });
 			if (kind == STRAY) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
 		}
 		PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 });
@@ -1235,7 +1376,16 @@ static int test_surfaces(void)
 				glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, at++);
 				glGetFloatv(GL_TEXTURE_MATRIX, m);
 				memcpy(at, m + 12, 2 * sizeof *at), at += 2;
+				glGetFloatv(GL_CURRENT_TEXTURE_COORDS, m);
+				memcpy(at, m, 4 * sizeof *at), at += 4;
+				glClientActiveTexture(GL_TEXTURE0 + u);
+				*at++ = glIsEnabled(GL_TEXTURE_COORD_ARRAY);
 			}
+			glClientActiveTexture(GL_TEXTURE0);
+			*at++ = glIsEnabled(GL_VERTEX_ARRAY);
+			glGetIntegerv(GL_ARRAY_BUFFER_BINDING, at++);
+			glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE, at++);
+			glGetPointerv(GL_VERTEX_ARRAY_POINTER, (void **)at), at += 2;
 			glGetIntegerv(GL_SHADE_MODEL, at++);
 			glGetIntegerv(GL_MATRIX_MODE, at++);
 			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
@@ -1243,8 +1393,8 @@ static int test_surfaces(void)
 		}
 		int differ = 0, drawn = 0;
 		for (int i = 0; i < SIDE * SIDE; i++) differ += memcmp(pixels[0] + i * 4, pixels[1] + i * 4, 4) != 0, drawn += pixels[0][i * 4 + 2] != 0;
-		if (differ || drawn < 2000 || memcmp(state[0], state[1], (STATES - 1) * sizeof state[0][0])) {
-			fprintf(stderr, "surfaces %d: %d of %d pixels differ, state %s\n", kind, differ, drawn, memcmp(state[0], state[1], (STATES - 1) * sizeof state[0][0]) ? "differs" : "same");
+		if (differ || drawn < 2000 || memcmp(state[0], state[1], sizeof state[0])) {
+			fprintf(stderr, "surfaces %d: %d of %d pixels differ, state %s\n", kind, differ, drawn, memcmp(state[0], state[1], sizeof state[0]) ? "differs" : "same");
 			ok = 0;
 		}
 	}

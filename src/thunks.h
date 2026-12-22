@@ -78,3 +78,10 @@ struct gl_particle_queue {
 	uint32_t opcode;
 };
 int gl_batch_particle_queue(struct gl_particle_queue *queue);
+// Where guest code finds the queue to put walls in: a command of opcode, corner
+// count and address of the corners, which are seven floats each.
+struct gl_wall_queue {
+	g32 stack_lo, stack_hi, active, write, end, corner, last_corner;
+	uint32_t opcode;
+};
+int gl_batch_wall_queue(struct gl_wall_queue *queue);
