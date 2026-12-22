@@ -1604,7 +1604,7 @@ int main(int argc, char **argv)
 	printf("%u series of %d commands (%u still moving at the end), %u inputs for each function; memory at the end %s\n", 2 * nseries, LENGTH, moved, inputs, end[0] == end[2] && end[0] == end[1] ? "the same" : "DIFFERS");
 	int blind = 0;
 	extern char **environ;
-	enum { BROKEN = 24 };
+	enum { BROKEN = 72 };		// fewer say too little: 17 to 22 of 24, depending on which
 	unsigned noticed = 0;
 	posix_spawn_file_actions_t quiet;
 	posix_spawn_file_actions_init(&quiet), posix_spawn_file_actions_addopen(&quiet, 2, "/dev/null", O_WRONLY, 0);

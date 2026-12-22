@@ -180,6 +180,33 @@ int fastlibc_test(void)
 		double expect = k & 1 ? cos(x) : sin(x);
 		if (memcmp(&y, &expect, 8)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
 	}
+	// Names that mostly agree, in both cases and with any other bytes, up to the page's end.
+	g32 no_case = host_lookup("_strcasecmp"), no_case_n = host_lookup("_strncasecmp");
+	for (int i = 0; i < RUNS; i++) {
+		static const char around[] = "@AZ[`az{Mm";
+		uint32_t len = RND(3) ? RND(24) : RND(70), room = RND(3), a = SIZE - 1 - len - (RND(2) ? 0 : RND(200)), b = RND(200);
+		if (room) { uint32_t was = a; a = b, b = was; }
+		for (uint32_t k = 0; k < len; k++) {
+			uint8_t c = RND(3) ? (uint8_t)around[RND(10)] : (uint8_t)(1 + RND(255));
+			g[a + k] = c, g[b + k] = isalpha(c) && c < 128 && RND(2) ? c ^ 32 : c;
+		}
+		g[a + len] = g[b + len] = 0;
+		for (uint32_t k = RND(3); k-- && len;) {
+			uint32_t where = RND(2) ? a : b;
+			where += RND(len);
+			g[where] = RND(6) ? (uint8_t)RND(256) : 0;
+		}
+		uint32_t n = RND(3) ? RND(80) : ~0u - RND(5);
+		int want[2] = { 0, 0 };
+		for (int which = 0; which < 2; which++)
+			for (uint32_t k = 0; which || k < n; k++) {
+				int x = g[a + k], y = g[b + k];
+				x += x >= 'A' && x <= 'Z' ? 32 : 0, y += y >= 'A' && y <= 'Z' ? 32 : 0;
+				if ((want[which] = x - y) || !x) break;
+			}
+		int got_n = (int)gcall(no_case_n, 3, at + a, at + b, n), got = (int)gcall(no_case, 2, at + a, at + b);
+		if (got_n != want[0] || got != want[1]) BAD("strcasecmp %d and strncasecmp %d, not %d and %d", got, got_n, want[1], want[0]);
+	}
 	static const char *const strings[8] = { "_strcpy", "_strcat", "_strncpy", "_strncmp", "_strchr", "_strrchr", "_tolower", "_toupper" };
 	for (int i = 0; i < 8; i++) f[i] = host_lookup(strings[i]);
 	for (int i = 0; i < RUNS; i++) {

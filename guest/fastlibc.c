@@ -5,28 +5,36 @@ typedef __SIZE_TYPE__ size;
 // call. They must call nothing outside this file and touch no data but constants:
 // tools/gen-fastlibc.py extracts their machine code into src/fastlibc.h
 // because Apple's linker can no longer produce i386 images.
-int mac32_fast_strncasecmp(const char *a, const char *b, unsigned long n)
+static inline unsigned lower(unsigned c) { return c - 'A' < 26u ? c + 32 : c; }
+static inline __m128i lower16(__m128i v)
 {
-	while (n--) {
-		unsigned x = (unsigned char)*a++, y = (unsigned char)*b++;
-		if (x - 'A' < 26u) x += 32;
-		if (y - 'A' < 26u) y += 32;
+	__m128i upper = _mm_cmplt_epi8(_mm_add_epi8(v, _mm_set1_epi8(128 - 'A')), _mm_set1_epi8(-128 + 26));
+	return _mm_add_epi8(v, _mm_and_si128(upper, _mm_set1_epi8(32)));
+}
+// Most strings differ in the first character. The next ones are looked at 16 at a
+// time, unless that could read past the page a string ends in.
+static inline int casecmp(const unsigned char *a, const unsigned char *b, size n)
+{
+	while (n) {
+		unsigned x = lower(*a), y = lower(*b);
 		if (x != y) return (int)x - (int)y;
 		if (!x) return 0;
+		if ((((size)a & 4095) > 4080) | (((size)b & 4095) > 4080)) { a++, b++, n--; continue; }
+		__m128i v = _mm_loadu_si128((const void *)a), w = _mm_loadu_si128((const void *)b);
+		unsigned stop = 0xffff ^ (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(lower16(v), lower16(w)));
+		stop |= (unsigned)_mm_movemask_epi8(_mm_cmpeq_epi8(v, _mm_setzero_si128()));
+		if (!stop) {
+			if (n <= 16) return 0;
+			a += 16, b += 16, n -= 16;
+			continue;
+		}
+		unsigned i = (unsigned)__builtin_ctz(stop);
+		return i < n ? (int)lower(a[i]) - (int)lower(b[i]) : 0;
 	}
 	return 0;
 }
-
-int mac32_fast_strcasecmp(const char *a, const char *b)
-{
-	for (;;) {
-		unsigned x = (unsigned char)*a++, y = (unsigned char)*b++;
-		if (x - 'A' < 26u) x += 32;
-		if (y - 'A' < 26u) y += 32;
-		if (x != y) return (int)x - (int)y;
-		if (!x) return 0;
-	}
-}
+int mac32_fast_strncasecmp(const char *a, const char *b, unsigned long n) { return casecmp((const void *)a, (const void *)b, n); }
+int mac32_fast_strcasecmp(const char *a, const char *b) { return casecmp((const void *)a, (const void *)b, ~0ul); }
 
 void *mac32_fast_memset(void *d, int c, size n)
 {
@@ -524,6 +532,36 @@ int mac32_fast_vector_ma(const float *a, float scale, const float *b, float *out
 		if (step == 0) { r[i] = (float)(x + step); continue; }
 		if (!same_float(x + step, (__builtin_fabs(x) + __builtin_fabs(step)) * 0x1p-51, &r[i])) return 0;
 	}
+	for (int i = 0; i < 3; i++) out[i] = r[i];
+	return 1;
+}
+
+// InterpolateAngles: start and end from -180 to 180, out = the short way from one to the other.
+// 0, with nothing written, if a rounding could differ from the original's, which then runs.
+int mac32_fast_interpolate_angles(float *start, float *end, float *out, float part)
+{
+	unsigned from = (unsigned)((const char *)start - (const char *)end), to_start = (unsigned)((const char *)out - (const char *)start),
+	         to_end = (unsigned)((const char *)out - (const char *)end);
+	if ((from && from + 11 < 23) || (to_start && to_start + 11 < 23) || (to_end && to_end + 11 < 23)) return 0;	// partly the same memory
+	if (!(mag(part) < 1e6)) return 0;
+	float s[3], e[3], r[3];
+	for (int i = 0; i < 3; i++) {
+		if (!(mag(start[i]) <= 540) || !(mag(end[i]) <= 540)) return 0;		// exact this far
+		s[i] = start[i] > 180 ? start[i] - 360 : start[i] < -180 ? start[i] + 360 : start[i];
+		e[i] = end[i] > 180 ? end[i] - 360 : end[i] < -180 ? end[i] + 360 : end[i];
+		double a = s[i], b = e[i], way = b - a, back = way - b;
+		if ((b - (way - back)) + (-a - back) != 0) return 0;			// what way lost
+		if (way > 180) way -= 360;
+		else if (way < -180) way += 360;
+		double step = way * part, sum = a + step, error = (mag(a) + mag(step)) * 0x1p-50;
+		if (step == 0) { r[i] = (float)sum; continue; }
+		if (!(mag(mag(sum) - 180) > error)) return 0;
+		if (sum > 180) sum -= 360, error += mag(sum) * 0x1p-50;
+		else if (sum < -180) sum += 360, error += mag(sum) * 0x1p-50;
+		if (!same_float(sum, error, &r[i])) return 0;
+	}
+	for (int i = 0; i < 3; i++) start[i] = s[i];
+	for (int i = 0; i < 3; i++) end[i] = e[i];
 	for (int i = 0; i < 3; i++) out[i] = r[i];
 	return 1;
 }

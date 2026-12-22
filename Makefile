@@ -127,6 +127,15 @@ test-goldsrc-copies:
 	arch -x86_64 $(COPIES_TEST) "$(HALF_LIFE)" $(COPIES_ARGS)
 .PHONY: test-goldsrc-copies
 
+# patches/char_width.h against the engine's own lookup.
+CHAR_WIDTH_TEST = /private/tmp/mac32-test-char-width
+test-char-width:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-char-width.c src/x87sse.c src/tramp.s -o $(CHAR_WIDTH_TEST)
+	codesign --force --sign - $(CHAR_WIDTH_TEST)
+	arch -x86_64 $(CHAR_WIDTH_TEST) "$(HALF_LIFE)"
+.PHONY: test-char-width
+
 # patches/goldsrc_x87_exact.c against the libraries as shipped: not one bit may differ.
 GOLDSRC_X87_EXACT_TEST = /private/tmp/mac32-test-goldsrc-x87-exact
 test-goldsrc-x87-exact:

@@ -156,6 +156,31 @@ static uint32_t scaled(uint64_t seed, g32 fn)
 	return (uint32_t)hash(1, G2H(VECTORS), 36);
 }
 
+// InterpolateAngles: angles as the server sends them, any others, the edges at 180, what is no
+// angle at all, and start, end and result in the same memory or partly so
+static float turned(void)
+{
+	static const float edges[] = { 180, -180, 0, -0.f, 360, -360, 540, -540, 179.99998f, -180.00002f, 90, 1e-40f };
+	switch (below(12)) {
+	case 0: return edges[below(12)];
+	case 1: return uniform(-900, 900);
+	case 2: return below(20) ? uniform(-1e-3f, 1e-3f) : (float[]){ INFINITY, -INFINITY, NAN, 1e30f }[below(4)];
+	case 3: case 4: return (float)((int)below(1441) - 720) * 0.5f;
+	default: return angle();
+	}
+}
+static uint32_t between(uint64_t seed, g32 fn, uint32_t *answer)
+{
+	rng = seed;
+	for (int i = 0; i < 12; i++) F(VECTORS)[i] = turned();
+	if (!below(6)) for (int i = 0; i < 3; i++) F(VECTORS)[3 + i] = F(VECTORS)[i];
+	float part = below(4) ? uniform(0, 1) : below(4) ? (float)below(9) * 0.125f : (float[]){ -0.f, 1.5f, -2, NAN, INFINITY, 1e-30f }[below(6)];
+	g32 start = VECTORS, end = VECTORS + (below(15) ? 12 : 4 * below(4)), out = VECTORS + (below(4) ? 24 : 4 * below(7));
+	uint32_t r = (uint32_t)run(fn, 4, (uint32_t[]){ start, end, out, bits(part) }, NULL);
+	if (answer) *answer = r;
+	return (uint32_t)hash(1, G2H(VECTORS), 48);
+}
+
 // AngleVectors against its host version. Sine and cosine come from the host for both.
 static g32 sines;			// next result, then room for arguments and results
 static unsigned axes_differ(unsigned n, g32 fn, unsigned *left)
@@ -279,6 +304,11 @@ int main(int argc, char **argv)
 	took[0] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - took[0];
 	uint32_t *sums = malloc(4 * (size_t)n), sums_bad = 0;
 	for (unsigned i = 0; i < n; i++) sums[i] = scaled((i + 1) * 0x9e3779b97f4a7c15u, vma);
+	g32 interpolate = sym(&hw, "_InterpolateAngles");
+	uint32_t *betweens = malloc(4 * (size_t)n), between_bad = 0, between_left = 0;
+	uint64_t between_took[2] = { clock_gettime_nsec_np(CLOCK_UPTIME_RAW), 0 };
+	for (unsigned i = 0; i < n; i++) betweens[i] = between((i + 1) * 0x9e3779b97f4a7c15u, interpolate, NULL);
+	between_took[0] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - between_took[0];
 	for (int pass = 0; pass < 2; pass++) {
 		if (pass) assert(patch_goldsrc_exact.apply(&hw) == 1);
 		struct timespec a, b;
@@ -292,6 +322,16 @@ int main(int argc, char **argv)
 		printf("%s: %.0f ns for three angles\n", pass ? "patched" : "original", ((double)(b.tv_sec - a.tv_sec) * 1e9 + (double)(b.tv_nsec - a.tv_nsec)) / n);
 	}
 	for (unsigned i = 0; i < n; i++) sums_bad += scaled((i + 1) * 0x9e3779b97f4a7c15u, vma) != sums[i];
+	between_took[1] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+	for (unsigned i = 0; i < n; i++) between_bad += between((i + 1) * 0x9e3779b97f4a7c15u, interpolate, NULL) != betweens[i];
+	between_took[1] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - between_took[1];
+	for (unsigned i = 0; i < n / 10; i++) {
+		uint32_t done;
+		between((i + 1) * 0x9e3779b97f4a7c15u, fastlibc_code_for("_interpolate_angles", NULL), &done);
+		between_left += !done;
+	}
+	printf("differ: InterpolateAngles %u of %u (%u of %u left to the original); %.0f ns, then %.0f\n", between_bad, n, between_left, n / 10,
+	       (double)between_took[0] / n, (double)between_took[1] / n);
 	hits = inside = 0;
 	took[1] = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
 	for (unsigned i = 0; i < few; i++) traces_bad += player((i + 1) * 0x9e3779b97f4a7c15u, trace, mins, maxs) != traces[i];
@@ -371,7 +411,7 @@ int main(int argc, char **argv)
 	printf("differ: client AngleVectors %u of %u (%u left to the original), VectorNormalize %u of %u (%u to x87), PM_CheckVelocity %u (%u had nothing to do)\n",
 	       cl_axes_bad, n, cl_axes_left, normal_bad, few_moves, normal_left, speed_bad, fine);
 	int failed = cl_axes_bad || cl_axes_left > n / 2 || normal_bad || normal_left > few_moves / 2 || speed_bad || !fine || fine == few_moves ||
-		     traces_bad || !hits || !inside || sums_bad || axes_bad || axes_left > n / 2 || !kinds[1] || !kinds[2] || bad[0] || bad[1] || bad[2];
+		     between_bad || !between_left || between_left > n / 20 || traces_bad || !hits || !inside || sums_bad || axes_bad || axes_left > n / 2 || !kinds[1] || !kinds[2] || bad[0] || bad[1] || bad[2];
 	puts(failed ? "FAILED" : "Every result is identical.");
 	return failed;
 }

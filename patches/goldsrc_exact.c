@@ -13,7 +13,8 @@
 extern const uint8_t exact_start[], exact_angles[], exact_angles_rest[], exact_line[], exact_line_call[], exact_line_rest[],
                      exact_point[], exact_point_call[], exact_point_rest[], exact_ma[], exact_ma_call[],
                      exact_things[], exact_things_globals[], exact_things_call[], exact_things_done[], exact_things_first[], exact_things_next[],
-                     exact_axes[], exact_axes_call[], exact_axes_constant[], exact_axes_rest[], exact_end[];
+                     exact_axes[], exact_axes_call[], exact_axes_constant[], exact_axes_rest[],
+                     exact_between[], exact_between_call[], exact_between_pic[], exact_between_rest[], exact_end[];
 __asm__(
 	".text\n.code32\n"
 	"_exact_start:\n"
@@ -155,6 +156,25 @@ __asm__(
 	"_exact_axes_constant: .long 0\n"
 	".byte 0xe9\n"
 	"_exact_axes_rest: .long 0\n"
+
+	// void InterpolateAngles(float *start, float *end, float *out, float part)
+	".p2align 4\n"
+	"_exact_between:\n"
+	"pushl 16(%esp)\n"
+	"pushl 16(%esp)\n"
+	"pushl 16(%esp)\n"
+	"pushl 16(%esp)\n"
+	".byte 0xe8\n"
+	"_exact_between_call: .long 0\n"
+	"addl $16, %esp\n"
+	"testl %eax, %eax\n"
+	"jz 12f\n"
+	"ret\n"
+	"12: pushl %esi\n"			// the original's push %esi; call .+5; pop %ecx
+	".byte 0xb9\n"
+	"_exact_between_pic: .long 0\n"
+	".byte 0xe9\n"
+	"_exact_between_rest: .long 0\n"
 	"_exact_end:\n.code64\n");
 
 static double per_degree;
@@ -209,6 +229,12 @@ static int install(struct image *img)
 	for (int i = 0; i < 5; i++) memcpy(&pointers[i], G2H(trace + TRACE_PIC + pointers_at[i]), 4);
 	g32 globals = low_pages(4096, PROT_READ | PROT_WRITE);
 	memcpy(G2H(globals), pointers, sizeof pointers);
+	g32 between = macho_local_sym(img, "_InterpolateAngles"), interpolate = fastlibc_code_for("_interpolate_angles", NULL);
+	enum { BETWEEN_PIC = 6, BETWEEN_REST = 7 };
+	static const uint8_t between_begin[] = { 0x56, 0xe8, 0, 0, 0, 0, 0x59, 0xd9, 0x44, 0x24, 0x14 };
+	if (!between || !interpolate || memcmp(G2H(between), between_begin, sizeof between_begin)) return 0;
+	const float *turn = G2H(between + BETWEEN_PIC + 0x145126), *half = G2H(between + BETWEEN_PIC + 0x145142);
+	if (turn[0] != 360 || half[0] != 180 || half[1] != -180 || half[2] != -360) return 0;
 	size_t size = (size_t)(exact_end - exact_start);
 	g32 code = low_pages((uint32_t)size, PROT_READ | PROT_WRITE | PROT_EXEC);
 	memcpy(G2H(code), exact_start, size);
@@ -221,6 +247,11 @@ static int install(struct image *img)
 	branch(code + (uint32_t)(exact_axes_call - exact_start) - 1, 0xe8, hfn_stub(&native_axes));
 	branch(code + (uint32_t)(exact_axes_rest - exact_start) - 1, 0xe9, vectors + AXES_REST);
 	memcpy(G2H(code + (uint32_t)(exact_axes_constant - exact_start)), &constant, 4);
+	uint32_t pic = between + BETWEEN_PIC;
+	memcpy(G2H(code + (uint32_t)(exact_between_pic - exact_start)), &pic, 4);
+	branch(code + (uint32_t)(exact_between_call - exact_start) - 1, 0xe8, interpolate);
+	branch(code + (uint32_t)(exact_between_rest - exact_start) - 1, 0xe9, between + BETWEEN_REST);
+	branch(between, 0xe9, code + (uint32_t)(exact_between - exact_start));
 	branch(ma, 0xe9, code + (uint32_t)(exact_ma - exact_start));
 	branch(vectors + AXES, 0xe9, code + (uint32_t)(exact_axes - exact_start));
 	memcpy(G2H(code + (uint32_t)(exact_things_globals - exact_start)), &globals, 4);

@@ -6,6 +6,7 @@
 #include "../src/thunks.h"
 #include <string.h>
 #include <sys/mman.h>
+#include "char_width.h"
 
 struct font_range { int first, last; g32 font; };
 struct amalgam { g32 ranges; int allocated, grow, count; uint8_t rest[0x3c - 16]; };	// CFontAmalgam
@@ -106,6 +107,8 @@ static int apply(struct image *img)
 	get_width = macho_local_sym(img, "__ZN13BaseUISurface14GetCharABCwideEmiRiS0_S0_");
 	g32 width = fastlibc_code_for("_find_char_width", NULL), glyph = fastlibc_code_for("_find_glyph", NULL);
 	if (!find_width || !find_glyph || !info || !surface || !manager || !get_width || !width || !glyph) return 0;
+	g32 widths = char_width_code(get_width, manager);
+	if (!widths) return 0;
 	enum { LOOP = 0x24, LOOP_BODY = 0x30, DONE = 0x73 };
 	static const uint8_t before[] = { 0x85, 0xf6, 0x74, 0x4f, 0x31, 0xdb };		// test esi,esi; je done; xor ebx,ebx
 	if (memcmp(G2H(info + LOOP - 4), before, sizeof before)) return 0;
@@ -124,7 +127,7 @@ static int apply(struct image *img)
 	memcpy(G2H(code), stub, sizeof stub);
 	jump(code + sizeof stub, info + LOOP_BODY);
 	jump(info + LOOP, code);
-	jump(find_width, width), jump(find_glyph, glyph);
+	jump(find_width, width), jump(find_glyph, glyph), jump(get_width, widths);
 	return 1;
 }
 
