@@ -81,12 +81,14 @@ test-x87sse:
 
 # The drawing functions patches/goldsrc_x87.c replaces, against their originals
 # at the precision the game runs at: how far do the results drift?
+X87_RENDER_INPUTS = 100000
 X87_RENDER_TEST = /private/tmp/mac32-test-x87-render
 test-x87-render:
 	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wl,-pagezero_size,0x1000 \
 	  tools/test-x87-render.c src/x87sse.c src/tramp.s -o $(X87_RENDER_TEST)
 	codesign --force --sign - $(X87_RENDER_TEST)
-	arch -x86_64 $(X87_RENDER_TEST) "$(HALF_LIFE)" $(X87_RENDER_ARGS)
+	@fail=0; pids=; for part in 1 2 3 4 5 6; do arch -x86_64 $(X87_RENDER_TEST) "$(HALF_LIFE)" $(X87_RENDER_INPUTS) $$part/6 & pids="$$pids $$!"; done; \
+	for pid in $$pids; do wait $$pid || fail=1; done; exit $$fail
 .PHONY: test-x87-render
 
 # patches/goldsrc_exact.c against the engine's own code: not one bit may differ.
@@ -133,6 +135,16 @@ test-goldsrc-x87-exact:
 	codesign --force --sign - $(GOLDSRC_X87_EXACT_TEST)
 	arch -x86_64 $(GOLDSRC_X87_EXACT_TEST) "$(HALF_LIFE)" $(GOLDSRC_X87_EXACT_ARGS)
 .PHONY: test-goldsrc-x87-exact
+
+# Every copy in both lists against its original, one function at a time on made-up memory.
+# X87_ANY_ARGS: --seconds per function (1), --only a,b, -v.
+X87_ANY_TEST = /private/tmp/mac32-test-x87-any
+test-x87-any:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-x87-any.c src/tramp.s -o $(X87_ANY_TEST)
+	codesign --force --sign - $(X87_ANY_TEST)
+	arch -x86_64 $(X87_ANY_TEST) "$(HALF_LIFE)" $(X87_ANY_ARGS)
+.PHONY: test-x87-any
 
 # An app bundle around the same binary, so the game window has an app identity
 # (Dock, window tools). Launch through Mac32.app/Contents/MacOS/mac32.

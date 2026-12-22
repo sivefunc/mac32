@@ -159,7 +159,7 @@ For the full story of how each part was built, see the
 | `third_party/` | Steamworks interface descriptions (MIT) |
 | `docs/` | The development journal and a screenshot |
 
-`make test-x87sse` checks the translated arithmetic, and
+`make test-x87-any` compares every translated function with the original, and
 [configs/cs16/README.md](configs/cs16/README.md) explains the benchmarks.
 
 ## Known limitations

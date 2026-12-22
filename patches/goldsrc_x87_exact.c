@@ -12,7 +12,8 @@
 // Functions whose first instruction already leads to faster code stay as they are,
 // but for two that the copies make faster yet (over).
 // Calls in the copies go through the patched entries, so those are still used.
-// tools/test-goldsrc-x87-exact.c runs all of it against the shipped libraries.
+// tools/test-goldsrc-x87-exact.c runs movement, prediction and the server against the
+// shipped libraries, tools/test-x87-any.c every single function.
 //
 // MAC32_NO_EXACT=1 or MAC32_NO_X87_EXACT=1 turns this off. MAC32_X87_EXACT_ONLY=a,b,...
 // limits it to the named functions, to find one that misbehaves.
@@ -61,6 +62,53 @@ static const struct function engine[] = {
 	F("_CL_AddVisibleEntity", 0xa1540, 0x100),
 	F("_CL_LinkPacketEntities", 0x83940, 0x870),
 	F("_CL_SetSolidEntities", 0x849a0, 0x3d0),
+	// the frame, the network, time, sound and the view
+	F("_MSG_ReadBitAngle", 0x5730, 0x50),
+	F("_Host_FilterTime", 0x18250, 0x250),
+	F("_Host_Speeds", 0x18600, 0x170),
+	F("_Host_UpdateStats", 0x1a0d0, 0x1c0),
+	F("_CL_EmitEntities", 0x855d0, 0x220),
+	F("_CL_AdjustClock", 0x86530, 0x140),
+	F("_CL_UpdateSoundFade", 0x91da0, 0x120),
+	F("_CL_ParseServerMessage", 0xa6a60, 0x530),
+	F("_CL_ReadPackets", 0x95a60, 0x410),
+	F("_CL_ComputeClientInterpolationAmount", 0x97a80, 0x260),
+	F("_CL_Move", 0x97d00, 0x990),
+	F("_V_CheckGamma", 0xc2890, 0xd0),
+	F("_V_UpdatePalette", 0xc2990, 0x150),
+	F("_Con_DrawNotify", 0xe8c70, 0x2b0),
+	F("_SCR_UpdateScreen", 0xc4660, 0x530),
+	F("_S_UpdateAmbientSounds", 0xeba00, 0x200),
+	F("_S_Update", 0xebc00, 0x1a0),
+	F("_Voice_Idle", 0xf2d20, 0x470),
+	F("__Host_Frame", 0x189f0, 0x310, .kept = { { 0x40, 0x45 } }),	// the call that goldsrc_pending.c leads elsewhere
+	F("_Host_Frame", 0x18d00, 0x1a0),
+	F("_RandomFloat", 0x31060, 0x170),
+	F("_R_StudioClientEvents", 0x3b950, 0x330),
+	F("_studioapi_GetTimes", 0x3f610, 0x40),
+	F("__ZN7CEngine5FrameEv", 0x469d0, 0x100),
+	F("_CL_CheckPredictionError", 0x89130, 0x1c0),
+	F("_CL_ProcessPacket", 0x821e0, 0x280),
+	F("_CL_ParseClientdata", 0x824e0, 0x540),
+	F("_CL_Parse_Time", 0x86670, 0xb0),
+	F("_hudGetViewAngles", 0xb0e70, 0x60),
+	F("_hudSetViewAngles", 0xb0ed0, 0x50),
+	F("_ClientDLL_DemoUpdateClientData", 0xb3280, 0x80),
+	F("_V_SetRefParams", 0xc2ae0, 0x2a0),
+	F("_R_PreDrawViewModel", 0xc6fb0, 0x2b0),
+	F("_S_ExtraUpdate", 0xebf20, 0x50, .kept = { { 0x14, 0x19 } }),	// and goldsrc_events.c
+	F("_R_RenderView", 0xc91b0, 0x1a0),
+	F("_V_RenderView", 0xc2f00, 0x580),
+	F("_V_CalcShake", 0xc3480, 0x1e0),
+	F("_V_ApplyShake", 0xc3660, 0x90),
+	F("_SCR_CalcRefdef", 0xc3e90, 0x150),
+	F("_R_ForceCVars", 0xc79e0, 0x2e0),
+	F("_R_DecalNode", 0xda300, 0x640),
+	F("_S_Update_", 0xebf70, 0x120),
+	F("_S_LoadSound", 0xf0a00, 0x5d0),
+	F("_S_MixChannelsToPaintbuffer", 0xecbb0, 0x800),
+	F("_R_CheckVariables", 0xf9e10, 0xf0),
+	F("__ZN8CCDAudio5FrameEv", 0xfe360, 0x190),
 };
 static const struct function client[] = {
 	F("__Z6LengthPKf", 0x62d90, 0x20),
@@ -106,6 +154,21 @@ static const struct function client[] = {
 	F("_PM_CheckParamters", 0x8ea30, 0x2c0),
 	F("_PM_ReduceTimers", 0x8ecf0, 0x130),
 	F("_PM_PlayerMove", 0x8ee30, 0x7d0),
+	// input and the view
+	F("__Z19EV_HLDM_FireBulletsiPfS_S_iS_S_S_fiiPii", 0x97d0, 0xc90),
+	F("__Z13IN_ScaleMousePfS_", 0x2c2d0, 0x170),
+	F("__Z12IN_MouseMovefP9usercmd_s", 0x2c440, 0x250),
+	F("_HUD_AddEntity", 0x3da80, 0xf0),
+	F("_HUD_TxferPredictionData", 0x3dd80, 0x1b0),
+	F("__ZN4CHud5ThinkEv", 0x4b210, 0x2d0),
+	F("__ZN4CHud16UpdateClientDataEP13client_data_sf", 0x51b90, 0xa0),
+	F("_anglemod", 0x88220, 0x60),
+	F("__Z15CL_AdjustAnglesfPf", 0x56c30, 0x350),
+	F("_CL_CreateMove", 0x56f80, 0x570),
+	F("__Z9V_CalcBobP12ref_params_s", 0x62ff0, 0x150),
+	F("__Z14V_CalcGunAngleP12ref_params_s", 0x63480, 0xf0),
+	F("__Z14V_CalcViewRollP12ref_params_s", 0x63600, 0x110),
+	F("__Z18V_CalcNormalRefdefP12ref_params_s", 0x638a0, 0xbf0),
 };
 static const struct function server[] = {
 	F("_Length", 0xb3ef0, 0x20),
