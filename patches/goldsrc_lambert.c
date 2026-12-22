@@ -6,7 +6,7 @@
 #include <time.h>
 #include <float.h>
 #include <math.h>
-#include <xmmintrin.h>
+#include <emmintrin.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
@@ -211,7 +211,7 @@ struct mesh_vertex {
 // waits for the driver's thread to finish all earlier work, and a draw per
 // strip or fan adds up. A full buffer is replaced by a fresh one, which leaves
 // what the GPU still reads alone.
-static GLushort indices[3*MESH_ARRAY_CAPACITY];	// absolute, so the pointers stay put
+static GLushort indices[3*MESH_ARRAY_CAPACITY+8];	// absolute, so the pointers stay put
 enum { BUFFER_VERTICES=65536 };
 static GLuint array_buffer;
 static int buffer_used;
@@ -323,15 +323,44 @@ static struct mesh_vertex *begin_mesh_arrays(int total)
  return map+buffer_used;
 }
 
-// A strip or fan of length vertices from first on, as the triangles GL makes of it
+// A strip or fan of length vertices from first on, as the triangles GL makes of it.
+// Two triangles are written at a time, and with them the start of the next two.
 static int mesh_triangles(int n,int first,int length,int fan)
 {
- for(int i=2;i<length;i++) {
-  indices[n++]=(GLushort)(fan?first:first+i-2+(i&1));
-  indices[n++]=(GLushort)(fan?first+i-1:first+i-1-(i&1));
-  indices[n++]=(GLushort)(first+i);
+ if(length<3)return n;
+ const __m128i step=fan?_mm_setr_epi16(0,2,2,0,2,2,0,2):_mm_set1_epi16(2);
+ __m128i next=_mm_add_epi16(_mm_set1_epi16((short)first),fan?_mm_setr_epi16(0,1,2,0,2,3,0,3):_mm_setr_epi16(0,1,2,2,1,3,2,3));
+ GLushort *out=indices+n;
+ for(int i=2;i<length;i+=2,out+=6) {
+  _mm_storeu_si128((__m128i *)out,next);
+  next=_mm_add_epi16(next,step);
  }
- return n;
+ return n+3*(length-2);
+}
+
+static inline void copy_three(float *to,const float *from) { memcpy(to,from,8);memcpy(to+2,from+2,4); }
+
+// The vertices of one strip or fan of a part without dynamic lights: its texture
+// coordinates, the colour of its normal and its place. chrome: see draw_mesh.
+static void unlit_vertices(struct mesh_vertex *out,const int16_t *commands,int n,float scale_s,float scale_t,
+                           const float *colors,float alpha,const float *positions,const int *chrome)
+{
+ const __m128d scale=_mm_setr_pd(scale_s,scale_t);
+ for(int i=0;i<n;i++,commands+=4,out++) {
+  const int normal=commands[1];
+  __m128i at;
+  if(chrome)at=_mm_loadl_epi64((const __m128i *)(chrome+2*normal));
+  else {
+   int both;
+   memcpy(&both,commands+2,4);
+   at=_mm_cvtsi32_si128(both);
+   at=_mm_srai_epi32(_mm_unpacklo_epi16(at,at),16);
+  }
+  _mm_storel_pi((__m64 *)out->texcoord,_mm_cvtpd_ps(_mm_mul_pd(scale,_mm_cvtepi32_pd(at))));
+  copy_three(out->color,colors+3*normal);
+  out->color[3]=alpha;
+  copy_three(out->position,positions+3*commands[0]);
+ }
 }
 
 static void end_mesh_arrays(int used,int nindices,const struct mesh_vertex *last,int glow)
@@ -381,7 +410,26 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
   int total=mesh_array_total(commands,count,limit);
   if(total)out=begin_mesh_arrays(total);
  }
- do {
+ if(out && !nlights && kind!=MESH_GLOW) {
+  const float *base=G2H(*(g32 *)G2H(pic+0x1aca97));
+  int normal=0;
+  do {
+   const int length=count<0?-count:count;
+   nindices=mesh_triangles(nindices,buffer_used+used,length,count<0);
+   unlit_vertices(out+used,commands,length,scale_s,scale_t,base,alpha,G2H(positions),
+                  kind==MESH_SHINY?G2H(pic+0x1c4a9f):NULL);
+   commands+=4*length;used+=length;mesh_vertices+=length;
+   normal=commands[-3];
+   count=*commands++;
+  }while(count);
+  // What the game's own loop leaves behind
+  last=out[used-1];
+  copy_three(G2H(frame-0x1c),base+3*normal);
+  if(flip && kind==MESH_PLAIN) {
+   const float *source=G2H(normals+12*normal);
+   copy_three(G2H(frame-0x28),(float[]){source[0],-source[1],source[2]});
+  }
+ } else do {
   remaining=count<0?-count:count;
   if(out)nindices=mesh_triangles(nindices,buffer_used+used,remaining,count<0);
   else glBegin(count<0?GL_TRIANGLE_FAN:GL_TRIANGLE_STRIP);
@@ -792,6 +840,45 @@ static int studio_light_index_fast(const float *normal,const float *light,int fl
  return fraction>index_margin && fraction<1-index_margin ? index : -1;
 }
 
+// The same for every normal of a part, four at a time where it can: less exact, so
+// with a wider margin, and what falls inside goes the way above. -1: not even that is sure.
+static int normal_index[STUDIO_NORMAL_CAPACITY];
+static void studio_light_indices(const float *normals,const uint8_t *bones,const float *light_vectors,int n,
+                                 int flags,int ambient,float shade,float lambert)
+{
+ int i=0;
+ if(!(flags&1) && lambert>=1) {
+  const float all=ambient+shade;	// where no light arrives from; shades are whole numbers
+  const __m128 unlit=_mm_set1_ps(4*all),slope=_mm_set1_ps(4*shade/lambert),offset=_mm_set1_ps(lambert-1);
+  const __m128i behind=_mm_set1_epi32((double)shade*4==(int)(shade*4) ? (all>=255 ? 1020 : (int)(4*all)) : -1);
+  const __m128 margin=_mm_set1_ps(.005f),top=_mm_set1_ps(1020),one=_mm_set1_ps(1),sign=_mm_set1_ps(-0.f);
+  for(;i+4<n;i+=4) {	// reads one float past the fourth
+   __m128 a=_mm_loadu_ps(normals+3*i),b=_mm_loadu_ps(normals+3*i+3),c=_mm_loadu_ps(normals+3*i+6),d=_mm_loadu_ps(normals+3*i+9);
+   _MM_TRANSPOSE4_PS(a,b,c,d);
+   __m128 x=_mm_loadu_ps(light_vectors+3*bones[i]),y=_mm_loadu_ps(light_vectors+3*bones[i+1]);
+   __m128 z=_mm_loadu_ps(light_vectors+3*bones[i+2]),w=_mm_loadu_ps(light_vectors+3*bones[i+3]);
+   _MM_TRANSPOSE4_PS(x,y,z,w);
+   x=_mm_mul_ps(x,a);y=_mm_mul_ps(y,b);z=_mm_mul_ps(z,c);
+   const __m128 size=_mm_add_ps(_mm_add_ps(_mm_andnot_ps(sign,x),_mm_andnot_ps(sign,y)),_mm_andnot_ps(sign,z));
+   const __m128 lit=_mm_add_ps(_mm_min_ps(_mm_add_ps(_mm_add_ps(x,y),z),one),offset);
+   const __m128 scaled=_mm_sub_ps(unlit,_mm_mul_ps(_mm_max_ps(lit,_mm_setzero_ps()),slope));
+   const __m128i whole=_mm_cvttps_epi32(scaled);
+   const __m128 fraction=_mm_sub_ps(scaled,_mm_cvtepi32_ps(whole));
+   const __m128 inside=_mm_and_ps(_mm_and_ps(_mm_cmpgt_ps(fraction,margin),_mm_cmplt_ps(fraction,_mm_sub_ps(one,margin))),_mm_cmplt_ps(scaled,top));
+   const __m128 above=_mm_cmpgt_ps(scaled,_mm_add_ps(top,margin));
+   const __m128 away=_mm_cmplt_ps(lit,_mm_set1_ps(-.01f));
+   __m128i index=_mm_or_si128(_mm_and_si128(_mm_castps_si128(inside),whole),_mm_andnot_si128(_mm_castps_si128(inside),_mm_set1_epi32(-1)));
+   index=_mm_or_si128(_mm_and_si128(_mm_castps_si128(above),_mm_set1_epi32(1020)),_mm_andnot_si128(_mm_castps_si128(above),index));
+   index=_mm_or_si128(_mm_and_si128(_mm_castps_si128(away),behind),_mm_andnot_si128(_mm_castps_si128(away),index));
+   index=_mm_or_si128(index,_mm_castps_si128(_mm_cmpnle_ps(size,_mm_set1_ps(4))));
+   _mm_storeu_si128((__m128i *)(normal_index+i),index);
+   for(int k=i;_mm_movemask_ps(_mm_castsi128_ps(index)) && k<i+4;k++)
+    if(normal_index[k]<0)normal_index[k]=studio_light_index_fast(normals+3*k,light_vectors+3*bones[k],flags,ambient,shade,lambert);
+  }
+ }
+ for(;i<n;i++)normal_index[i]=studio_light_index_fast(normals+3*i,light_vectors+3*bones[i],flags,ambient,shade,lambert);
+}
+
 static void studio_normal_loop(uint32_t *args,struct hres *r)
 {
  uint32_t *regs=G2H(args[0]);
@@ -876,11 +963,13 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   end->locals[NORMAL_CHROME]=chrome;
   unsigned bone=0;
   float value=0;
+  for(int i=0;i<n;i++)bone|=((const uint8_t *)G2H(bones))[i];
+  if(bone>=STUDIO_LIGHT_BONES)goto fallback;
+  if(bounded)studio_light_indices(G2H(normals),G2H(bones),light_vectors,n,flags,ambient,shade,lambert);
   for(int i=0;i<n;i++,written++,bones++,normals+=12) {
    bone=*(const uint8_t *)G2H(bones);
-   if(bone>=STUDIO_LIGHT_BONES)goto fallback;
    const float *normal=G2H(normals),*light=light_vectors+3*bone;
-   int index=bounded ? studio_light_index_fast(normal,light,flags,ambient,shade,lambert) : -1;
+   int index=bounded ? normal_index[i] : -1;
    if(index>=0 && (unsigned)gamma[index]<=1023) {
     // The 10-bit gamma values round to the same float using either intermediate precision.
     value=(float)(gamma[index]*studio_gamma_scale);

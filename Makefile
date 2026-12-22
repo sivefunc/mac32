@@ -193,3 +193,12 @@ test-bone-math:
 	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror tools/test-bone-math.c -o $(BONE_MATH_TEST)
 	arch -x86_64 $(BONE_MATH_TEST)
 .PHONY: test-bone-math
+
+# patches/goldsrc_lambert.c: model parts drawn natively against plain OpenGL.
+STUDIO_MESH_TEST = /private/tmp/mac32-test-studio-mesh
+test-studio-mesh:
+	xcrun clang -arch x86_64 -O1 -Wall -Wextra -DGL_SILENCE_DEPRECATION -Wno-unused-parameter -Wno-unused-function -Wno-missing-field-initializers \
+	  -Wl,-dead_strip,-pagezero_size,0x1000 -framework OpenGL tools/test-studio-mesh.c -o $(STUDIO_MESH_TEST)
+	codesign --force --sign - $(STUDIO_MESH_TEST)
+	arch -x86_64 $(STUDIO_MESH_TEST)
+.PHONY: test-studio-mesh
