@@ -145,6 +145,7 @@ enum {
 	EITHER = 2,	// may be refused, must be right if not
 	REFUSE = 4,	// must be refused
 	RESUMES = 8,	// may go back into the original body (jump tables)
+	WAY_BACK = 1 << 30,	// code after it jumps back into its middle, which must lead to the copy
 	GLOBALS = 16,	// compare the image's data segment as well
 	FULL = 32,	// extreme doubles too: no arithmetic on them
 	WIDE = 64,	// 64-bit mantissas do not fit a double: may be refused
@@ -382,6 +383,14 @@ enum {
 	X(return_value_on_one_path, EITHER, "A", 'v', ARG "flds (%eax); testb $1,0x80(%eax); je 1f; ret; 1: fstps 0x200(%eax); ret", "") \
 	X(refuse_return_two_values, REFUSE, "A", 'v', ARG "flds (%eax); flds 4(%eax); ret", "") \
 	X(refuse_underflow, REFUSE, "A", 'v', ARG "flds (%eax); fstps 0x200(%eax); fstps 0x204(%eax); ret", "") \
+	X(way_back, WAY_BACK, "A", 'v', ARG "flds (%eax); fmuls 4(%eax); fstps 0x200(%eax); jmp 9f; int3;" \
+		"7: jne 6f; fld1; fstps 0x20c(%eax); 6: flds 8(%eax); fadds 4(%eax); fstps 0x204(%eax); ret; .p2align 4; 8: cmpl $5,0x84(%eax); flds 12(%eax); fmuls 8(%eax); fstps 0x208(%eax); jmp 7b", \
+		"9: pusha; testb $1,0x80(%eax); popa; .byte 0x0f,0x85; .long 8b-1f; 1: .byte 0xe9; .long 7b-2f; 2:") \
+	X(way_back_twice, WAY_BACK, "A", 'v', ARG "flds (%eax); fmuls 4(%eax); fstps 0x200(%eax); jmp 9f; int3;" \
+		"7: cmpl $5,0x84(%eax); flds 8(%eax); fadds 4(%eax); fstps 0x204(%eax); jmp 5f; int3; 6: flds 12(%eax); fmuls 8(%eax); fstps 0x208(%eax); ret", \
+		"9: cvtsd2ss 0x100(%eax),%xmm0; .byte 0xe9; .long 7b-2f; 2: 5: pusha; popa; .byte 0xe9; .long 6b-2f; 2:") \
+	X(way_back_with_value, WAY_BACK | RESUMES, "A", 'v', ARG "flds (%eax); fmuls 4(%eax); fstps 0x200(%eax); jmp 9f; int3;" \
+		"7: fadds 4(%eax); fstps 0x204(%eax); ret", "9: flds 8(%eax); .byte 0xe9; .long 7b-2f; 2:") \
 	X(refuse_operand_below_stack, REFUSE, "A", 'v', ARG "flds (%eax); fadd %st(1),%st; fstps 0x200(%eax); ret", "") \
 	X(refuse_overflow, REFUSE, "A", 'v', ARG "fldz;fldz;fldz;fldz;fldz;fldz;fldz;fldz;fldz; fstps 0x200(%eax);" \
 		"fstp %st(0);fstp %st(0);fstp %st(0);fstp %st(0);fstp %st(0);fstp %st(0);fstp %st(0);fstp %st(0); ret", "") \
@@ -1579,7 +1588,16 @@ static int test_translation(const struct tcase *c, unsigned *refused)
 	uint32_t keep = c->size < 5 ? 5 : c->size;
 	memcpy(saved, fn, keep);
 	struct x87sse_result r = {0};
-	int translated = x87sse_translate(c->fn, c->size, &r), right = 1;
+	uint8_t tail[64];
+	if (c->flags & WAY_BACK) {		// the translation changes the code after it
+		memcpy(tail, fn + c->size, sizeof tail);
+		if (!record(c, runs, NCW)) return 0;
+	}
+	int translated = (c->flags & WAY_BACK ? x87sse_translate_extended : x87sse_translate)(c->fn, c->size, &r), right = 1;
+	if (c->flags & WAY_BACK && !memcmp(tail, fn + c->size, sizeof tail) != !!(c->flags & RESUMES)) {
+		printf("FAIL %s: the way back was %s\n", c->name, c->flags & RESUMES ? "changed" : "not changed");
+		right = 0;
+	}
 	if (memcmp(saved, fn, keep)) {
 		printf("FAIL %s: x87sse_translate changed the original\n", c->name);
 		memcpy(fn, saved, keep);
@@ -1599,7 +1617,7 @@ static int test_translation(const struct tcase *c, unsigned *refused)
 		return 0;
 	}
 	note_coverage(c);
-	if (!record(c, runs, NCW)) { free(saved); return 0; }
+	if (!(c->flags & WAY_BACK) && !record(c, runs, NCW)) { free(saved); return 0; }
 	if (c->b0) check_model(c);
 	right &= check(c, r.entry, "translation", 0, NCW, 0);
 	if (right) {

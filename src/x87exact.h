@@ -1294,13 +1294,15 @@ static void return_lazily(struct tr *t, struct ex *x, int i)
 static void exact_switch(struct tr *t, struct ex *x, uint32_t o)
 {
 	if (!t->in[o].known) { bn(t, t->code + o, t->in[o].len); return; }
-	if (x->s.n) { bad(t, "x87 stack not empty at a switch", o); return; }
 	g32 table = slot(t, 4 * t->size);
 	if (!table) return;
 	B(0xff, 0x24, 0x85 | (t->code[o + 1] & 7) << 3);	// jmp *disp(,r,4)
 	b4(t, table - 4 * t->fn);
+	const g32 trap = H2G(t->p);
+	if (x->s.n) b1(t, 0xcc);
 	for (uint32_t k = 0; k < t->size; k++) {
-		*(uint32_t *)G2H(table + 4 * k) = t->fn + k;	// anywhere else: the original, whose stack is empty too
+		// anywhere else: the original, if its stack is empty too. The check in front rules it out
+		*(uint32_t *)G2H(table + 4 * k) = x->s.n ? trap : t->fn + k;
 		for (int i = 0; i < t->ntargets; i++) if (t->targets[i].at == o && t->targets[i].to == k) {
 			if (x->npend == MAXPEND) { bad(t, "too many branches", o); return; }
 			x->pend[x->npend++] = (struct pend){ table + 4 * k, k, 1, x->s };

@@ -368,7 +368,7 @@ static uint32_t before(struct tr *t, uint32_t o)	// the decoded instruction in f
 	return ~0u;
 }
 
-// The targets of a compiler's switch: cmp $n,idx; ja; ... mov table(pic,idx,4),r;
+// The targets of a compiler's switch: cmp $n,idx; (x87); ja; ... mov table(pic,idx,4),r;
 // add pic,r; jmp *r, with offsets from the PIC base in the table.
 static void jump_table(struct tr *t, uint32_t o)
 {
@@ -395,6 +395,7 @@ static void jump_table(struct tr *t, uint32_t o)
 		const uint8_t *q = t->code + k;
 		if (q[0] != 0x83 || q[1] != (0xf8 | idx)) continue;
 		const struct insn *check = &t->in[k + 3];
+		while (check->reached && check->kind >= K_X87 && check->kind != K_COMI) check += check->len;	// these leave the flags alone
 		if (!check->reached || check->kind != K_JCC || check->op < 6 || check->op > 7) return;	// ja, jbe
 		count = q[2] + 1;
 	}
@@ -1261,6 +1262,31 @@ static void emit_guard_slow(struct tr *t, g32 entry)
 	if (falls) { b1(t, 0xe9); rel(t, t->fn + o); }
 }
 
+// Where code that jumps back into the middle enters: the same check, and otherwise the original.
+static g32 emit_way_back(struct tr *t, uint32_t to, g32 place)
+{
+	const uint8_t *s = t->code + to;
+	int sets_flags = *s == 0x83 && (s[1] & 0x38) == 0x38;		// cmp $imm8,r/m: the flags are not used
+	g32 entry = H2G(t->p);
+	if (!sets_flags) b1(t, 0x9c);			// pushf
+	B(0x6a, 0);					// push $0
+	B(0xd9, 0x3c, 0x24);				// fnstcw (%esp)
+	B(0x66, 0x81, 0x24, 0x24, 0x3f, 0x0e);		// andw $0xe3f,(%esp)
+	B(0x66, 0x81, 0x3c, 0x24, 0x3f, 0x02);		// cmpw $0x23f,(%esp)
+	B(0x8d, 0x64, 0x24, 0x04);			// lea 4(%esp),%esp
+	if (sets_flags) { B(0x0f, 0x85); rel(t, t->fn + to); }
+	else {
+		B(0x75, 0x06);				// jne to the last two
+		b1(t, 0x9d);				// popf
+		b1(t, 0xe9); rel(t, place);
+		b1(t, 0x9d);
+		b1(t, 0xe9); rel(t, t->fn + to);
+		return entry;
+	}
+	b1(t, 0xe9); rel(t, place);
+	return entry;
+}
+
 static int add_done(struct tr *t, g32 entry, int extended)
 {
 	struct done *grown = realloc(done, (size_t)(ndone + 1) * sizeof *done);
@@ -1271,9 +1297,60 @@ static int add_done(struct tr *t, g32 entry, int extended)
 	return 1;
 }
 
-static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *r)
+// Other patches replace a loop inside a function by a jump to code of their own, which
+// ends with a jump back. That should come back to the copy: finds such jumps (rel32).
+// The x87 stack is empty there if it was at the jump out and that code has no x87 of its own.
+enum { MAXBACK = 32 };
+struct back { g32 at; uint32_t to; };		// the rel32's address, where in the function it leads
+
+// The length of an SSE instruction without an immediate, which decode() does not know.
+static uint8_t sse_len(const uint8_t *s)
+{
+	const uint8_t *p = s;
+	if (*p == 0x66 || *p == 0xf2 || *p == 0xf3) p++;
+	if (*p++ != 0x0f) return 0;
+	uint8_t b = *p++;
+	if (!((b >= 0x10 && b <= 0x17) || (b >= 0x28 && b <= 0x2f) || (b >= 0x51 && b <= 0x6f) || b == 0x7e || b == 0x7f || b == 0xd6)) return 0;
+	return (uint8_t)(p - s + modrm_len(p));
+}
+
+static int find_back(g32 fn, uint32_t size, const struct tr *t, struct back *back)
+{
+	int n = 0;
+	for (uint32_t o = 0; o < size; o++) {
+		if (!t->in[o].reached || t->in[o].kind != K_JMP || t->in[o].to < size) continue;
+		g32 work[32], seen[256];
+		int nwork = 0, nseen = 0, before = n;
+		work[nwork++] = fn + t->in[o].to;
+		while (nwork) for (g32 at = work[--nwork];;) {
+			int known = nseen == 256;
+			for (int i = 0; i < nseen && !known; i++) known = seen[i] == at;
+			if (known) break;
+			seen[nseen++] = at;
+			struct insn in[1] = { { 0 } };
+			struct tr one = { .fn = at, .in = in, .size = 1, .code = G2H(at) };
+			uint8_t sse = sse_len(one.code);
+			if (sse) { at += sse; continue; }
+			if (decode(&one, 0) || !in->len) break;
+			if (in->kind >= K_X87 && in->kind != K_FNSTCW) { n = before; nwork = 0; break; }
+			g32 to = at + in->to;
+			if (in->kind == K_JCC || in->kind == K_JMP) {
+				if (to - fn < size) {
+					int wide = one.code[0] == 0xe9 || one.code[0] == 0x0f;
+					if (wide && to != fn && n < MAXBACK) back[n++] = (struct back){ at + in->len - 4, to - fn };
+				} else if (nwork < 32) work[nwork++] = to;
+			}
+			if (in->kind == K_JMP || in->kind == K_RET || in->kind == K_IJMP || in->kind == K_TRAP) break;
+			at += in->len;
+		}
+	}
+	return n;
+}
+
+static int translate_with(g32 fn, uint32_t size, int extended, struct back *back, int *nback, struct x87sse_result *r)
 {
 	*r = (struct x87sse_result){ 0 };
+	uint32_t roots[MAXBACK];
 	struct tr t = { .fn = fn, .size = size, .code = G2H(fn), .extended = extended };
 	int ok = 0;
 	if (size < 5) { bad(&t, "too small for a jump", 0); goto out; }
@@ -1287,7 +1364,14 @@ static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *
 	t.fix = calloc(2 * (size_t)size + 2, sizeof *t.fix);
 	t.edge = calloc(size + 1, sizeof *t.edge);
 	if (!t.in || !t.why || !t.maps || !t.where || !t.fix || !t.edge) { bad(&t, "out of memory", 0); goto out; }
-	if (!decode_all(&t) || !solve_depth(&t) || !check_layout(&t) || !check_reloads(&t) || !track_cw(&t)) goto out;
+	for (int i = 0; i < *nback; i++) roots[t.nroots++] = back[i].to;
+	t.roots = roots;
+	if (!decode_all(&t)) goto out;
+	if (extended && *nback >= 0) {
+		int n = find_back(fn, size, &t, back);
+		if (n > *nback) { *nback = n; goto out; }	// once more: there may be further jumps after these
+	}
+	if (!solve_depth(&t) || !check_layout(&t) || !check_reloads(&t) || !track_cw(&t)) goto out;
 
 	int rets = 0, floats = 0, linked = 0;
 	for (uint32_t o = 0; o < size; o++) {
@@ -1315,12 +1399,19 @@ static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *
 	emit_body(&t);
 	if (t.fail) goto out;
 	emit_guard_slow(&t, entry);
+	g32 places[MAXBACK];
+	if (t.p + 64 * t.nroots > t.end) { bad(&t, "translation too large", 0); goto out; }
+	for (int i = 0; i < t.nroots; i++) places[i] = emit_way_back(&t, roots[i], t.where[roots[i]]);
 	if (floats && floats == rets) {
 		t.xmmret = 1;
 		emit_body(&t);
 	}
 	if (t.fail || t.p > t.end) { bad(&t, "translation too large", 0); goto out; }
 	if (!add_done(&t, entry, extended)) goto out;
+	for (int i = 0; i < t.nroots; i++) {
+		uint32_t d = places[i] - (back[i].at + 4);
+		memcpy(G2H(back[i].at), &d, 4);
+	}
 	r->entry = entry;
 	r->bytes = (uint32_t)(t.p - t.base);
 	arena = (H2G(t.p) + 15) & ~15u;
@@ -1329,6 +1420,16 @@ out:
 	if (!ok) { r->fail = t.fail; r->fail_at = fn + t.fail_at; }
 	free(t.in); free(t.why); free(t.maps); free(t.where); free(t.fix); free(t.edge);
 	return ok;
+}
+
+static int translate(g32 fn, uint32_t size, int extended, struct x87sse_result *r)
+{
+	struct back back[MAXBACK];
+	int n = 0;
+	do if (translate_with(fn, size, extended, back, &n, r)) return 1; while (!r->fail);
+	if (!n) return 0;
+	n = -1;			// not possible: they lead to the original, as before
+	return translate_with(fn, size, extended, back, &n, r);
 }
 
 int x87sse_translate(g32 fn, uint32_t size, struct x87sse_result *r)

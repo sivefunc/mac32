@@ -962,6 +962,7 @@ static struct result test(const struct tested *f, double seconds)
 		if ((p[0] == 0x83 || p[0] == 0x80) && (p[1] & 0x38) == 0x38) imm = (uint32_t)(int8_t)p[in->len - 1];
 		if (imm && ndictionary + 2 < 256) dictionary[ndictionary++] = imm, dictionary[ndictionary++] = imm + 1;
 	}
+	if (detailed) for (uint32_t o = 0; o < f->size; o++) if (t.in[o].reached && t.in[o].kind == K_IJMP && !t.in[o].known) printf("    %s +%#x: a switch leads out of the copy\n", f->name, o);
 	nargs = top < 6 ? 6 : top;
 	float_result = rets && floats == rets;
 
