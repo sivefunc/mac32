@@ -290,7 +290,7 @@ static int filt_enable(GLenum cap,int on)
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
-static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws;
+static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws, bstats_quads_joined;
 static double bstats_epoch;
 static const char *bstats_trig_name[32];
 static uint64_t bstats_trig_count[32];
@@ -313,8 +313,9 @@ static void bstats_report(double now)
 	for(int i=0;i<NOPS;i++)if(bstats_cmds[i])fprintf(stderr," %s=%llu",ops[i].name+1,(unsigned long long)bstats_cmds[i]);
 	if (bstats_text_glyphs) fprintf(stderr, " text_glyphs=%llu text_draws=%llu", bstats_text_glyphs, bstats_text_draws);
 	if (bstats_walls) fprintf(stderr, " walls=%llu wall_draws=%llu", bstats_walls, bstats_wall_draws);
+	if (bstats_quads_joined) fprintf(stderr, " quads_joined=%llu", bstats_quads_joined);
 	fprintf(stderr,"\n");
-	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = 0;
+	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = bstats_quads_joined = 0;
 	for(int i=0;i<NOPS;i++)bstats_cmds[i]=0;
 	bstats_flushes=bstats_total_cmds=bstats_ns=0;bstats_epoch=now;
 }
@@ -608,6 +609,59 @@ static int between_walls(uint32_t op)
 	return 0;
 }
 
+// The game draws a letter as a quad of its own, and turns texture and blending off
+// after it and on again before the next: 200 to 400 times a frame where a server
+// shows messages. When all between two glBegin(GL_QUADS) comes to nothing but a new
+// color, which may change inside, the quads go on: this finds that next glBegin.
+static int is_color(uint32_t op)
+{
+	return (op >= OP_COLOR4F && op <= OP_COLOR3FV) || (op >= OP_COLOR4UB && op <= OP_COLOR3UBV);
+}
+static const struct command *quads_go_on(const struct command *p, const struct command *end)
+{
+	struct { GLenum cap; int is, was; } caps[4];
+	int ncaps = 0, mask = filt.depthmask;
+	const int u = filt_unit();
+	for (; p < end; ++p) {
+		const uint32_t *a = p->a;
+		switch (p->op) {
+		case OP_COLOR4F: case OP_COLOR4FV: case OP_COLOR3F: case OP_COLOR3FV:
+		case OP_COLOR4UB: case OP_COLOR4UBV: case OP_COLOR3UBV: break;
+		case OP_BEGIN:
+			if (a[0] != GL_QUADS || mask != filt.depthmask) return NULL;
+			for (int i = 0; i < ncaps; ++i) if (caps[i].is != caps[i].was) return NULL;
+			return p;
+		case OP_ENABLE: case OP_DISABLE: {
+			int was = -1, i = 0;
+			if (a[0] == GL_TEXTURE_2D) was = u < 0 ? -1 : filt.tex2d[u];
+			else if (a[0] == GL_BLEND || a[0] == GL_ALPHA_TEST || a[0] == GL_DEPTH_TEST)
+				for (int k = 0; k < filt.ncaps; ++k) if (filt.cap_id[k] == a[0]) was = filt.cap_val[k];
+			if (was < 0) return NULL;
+			while (i < ncaps && caps[i].cap != a[0]) ++i;
+			if (i == ncaps) caps[ncaps++].cap = a[0], caps[i].was = was;	// 4 kinds, 4 places
+			caps[i].is = p->op == OP_ENABLE;
+			break;
+		}
+		case OP_DEPTH_MASK:
+			if (mask < 0) return NULL;
+			mask = (a[0] & 0xff) != 0;
+			break;
+		case OP_TEX_ENVF:
+			if (a[0] != GL_TEXTURE_ENV || a[1] != GL_TEXTURE_ENV_MODE || u < 0 || !filt.env_ok[u] ||
+			    filt.env_mode[u] != (GLint)fbits(a[2])) return NULL;
+			break;
+		case OP_BLEND_FUNC:
+			if (!filt.blend_ok || filt.blend_s != a[0] || filt.blend_d != a[1]) return NULL;
+			break;
+		case OP_BIND_TEXTURE:
+			if (a[0] != GL_TEXTURE_2D || u < 0 || !filt.bound_ok[u] || filt.bound[u] != a[1]) return NULL;
+			break;
+		default: return NULL;
+		}
+	}
+	return NULL;
+}
+
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
@@ -618,8 +672,12 @@ static void flush(void)
 	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
 	int in_begin=0;
+	int quads = 0;			// in glBegin(GL_QUADS), and since then
+	unsigned corners = 0;
+	const struct command *skip_to = NULL;	// up to here only colors count
 	walls.uploaded = 0;
 	for(struct command *p=rec->commands;p<end;p++) {
+		if (p < skip_to && !is_color(p->op)) continue;
 		if (walls.open && !between_walls(p->op)) walls_close();
 		if (p->op == OP_WALL) {
 			wall(p, end);
@@ -662,19 +720,25 @@ static void flush(void)
 		if(stats)bstats_cmds[p->op]++;
 		float f[4]; memcpy(f,p->a,sizeof f);
 		switch(p->op) {
-		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); break;
+		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); corners++; break;
 		case OP_TEXCOORD2F: case OP_TEXCOORD2FV: glTexCoord2fv(f); break;
 		case OP_MULTITEXCOORD2FARB: case OP_MULTITEXCOORD2F: glMultiTexCoord2f(p->a[0],f[1],f[2]); break;
 		case OP_COLOR4F: case OP_COLOR4FV: glColor4fv(f); break;
 		case OP_COLOR3F: case OP_COLOR3FV: glColor3fv(f); break;
 		case OP_NORMAL3F: case OP_NORMAL3FV: glNormal3fv(f); break;
-		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); break;
+		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); corners++; break;
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN: use_unit(); glBegin(begin_mode(p,end)); in_begin=1; filt_issued_at_begin=filt_issued; break;
+		case OP_BEGIN: use_unit(); glBegin(begin_mode(p,end)); in_begin=1; filt_issued_at_begin=filt_issued; quads=p->a[0]==GL_QUADS; corners=0; break;
 		// GL ignores state changes between glBegin and glEnd, so what they left in the filter is wrong.
-		case OP_END: glEnd(); in_begin=0; if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
+		case OP_END:
+			if (quads && !(corners % 4) && filt_issued == filt_issued_at_begin) {
+				const struct command *next = quads_go_on(p + 1, end);
+				if (next) { skip_to = next + 1; bstats_quads_joined++; break; }
+			}
+			quads = 0;
+			glEnd(); in_begin=0; if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
 		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { use_unit(); glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { use_unit(); glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
@@ -799,7 +863,7 @@ static int pure_gl_call(const char *n)
 		"_glFlush","_glReadPixels","_glClear","_glClearColor","_glViewport","_glScissor","_glLoadMatrixf",
 		"_glLoadMatrixd","_glMultMatrixf","_glMultMatrixd","_glTexImage2D","_glTexSubImage2D","_glGetString",
 		"_glColorTableEXT","_glLockArraysEXT","_glUnlockArraysEXT","_glPixelStorei","_glLightfv","_glLightModelfv",
-		"_glFogfv","_glFogiv","_glColor4fv_unused"};
+		"_glFogfv","_glFogiv","_glOrtho","_glFrustum","_glDepthRange","_glGenTextures","_glPixelStoref"};
 	for(unsigned i=0;i<sizeof pure/sizeof pure[0];i++) if(!strcmp(n,pure[i])) return 1;
 	return 0;
 }
@@ -1293,6 +1357,11 @@ static void test_play(const struct command *p, const struct command *end)
 			glEnd();
 			break;
 		case OP_VERTEX3FV: glVertex3fv(f); break;
+		case OP_VERTEX2F: glVertex2fv(f); break;
+		case OP_TEXCOORD2F: glTexCoord2fv(f); break;
+		case OP_COLOR4UB: glColor4ub(p->a[0], p->a[1], p->a[2], p->a[3]); break;
+		case OP_BLEND_FUNC: glBlendFunc(p->a[0], p->a[1]); break;
+		case OP_DEPTH_MASK: glDepthMask(p->a[0] != 0); break;
 		case OP_COLOR4F: glColor4fv(f); break;
 		case OP_MULTITEXCOORD2FARB: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
 		case OP_ACTIVE_TEXTURE_ARB: glActiveTexture(p->a[0]); break;
@@ -1311,7 +1380,7 @@ static void test_play(const struct command *p, const struct command *end)
 static int test_surfaces(void)
 {
 	if (!rec) return 1;
-	enum { SIDE = 256, SURFACES = 60, STATES = 28 };
+	enum { SIDE = 256, SURFACES = 60, STATES = 34 };
 	static uint8_t pixels[2][SIDE * SIDE * 4];
 	static uint32_t image[64 * 64];
 	GLint old_fb, state[2][STATES];
@@ -1337,13 +1406,38 @@ static int test_surfaces(void)
 	}
 	int ok = 1;
 	// FEW, WALLS and LINES have some surfaces that are one command. STRAY: calls GL ignores, inside a surface
-	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, WALLS, WALLS_SMOOTH, LINES, KINDS };
+	// LETTERS: quads that change little or nothing between them
+	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, LETTERS, WALLS, WALLS_SMOOTH, LINES, KINDS };
 	unsigned joinable = 0;		// walls in the kinds that use the buffer
 	for (int kind = 0; kind < KINDS && ok; kind++) {
 		unsigned n = 0;
 		PUT(OP_SHADE_MODEL, { kind == SMOOTH || kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
 		if (kind == LINES) PUT(OP_POLYGON_MODE, { GL_FRONT_AND_BACK, GL_LINE });
+		if (kind == LETTERS) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_ENABLE, { GL_TEXTURE_2D }), PUT(OP_DISABLE, { GL_TEXTURE_2D });
 		for (int i = 0; i < SURFACES; i++) {
+			if (kind == LETTERS) {
+				const float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .2f;
+				const float at[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+				const int odd = RANDOM(5) ? 0 : 1 + RANDOM(8);	// one thing that is not as before
+				if (odd == 1) PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[RANDOM(4)] });
+				if (odd == 2) PUT(OP_DEPTH_MASK, { RANDOM(2) });
+				PUT(OP_TEX_ENVF, { GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, F(odd == 3 ? GL_REPLACE : GL_MODULATE) });
+				PUT(OP_BLEND_FUNC, { GL_SRC_ALPHA, odd == 4 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA });
+				PUT(OP_ENABLE, { GL_BLEND });
+				if (odd != 5) PUT(OP_ENABLE, { GL_TEXTURE_2D });
+				if (odd == 6) PUT(OP_DISABLE, { GL_BLEND });
+				const uint32_t tint = RANDOM(256);
+				if (RANDOM(3)) PUT(OP_COLOR4UB, { tint, 255 - tint, 255, 128 + tint / 2 });
+				PUT(OP_BEGIN, { odd == 7 ? GL_TRIANGLE_FAN : GL_QUADS });
+				for (int k = 0; k < (odd == 8 ? 3 : 4); k++) {	// 8: a quad that lacks a corner
+					PUT(OP_TEXCOORD2F, { F(at[k][0]), F(at[k][1]) });
+					PUT(OP_VERTEX2F, { F(x + size * at[k][0]), F(y + size * at[k][1]) });
+				}
+				PUT(OP_END, { 0 });
+				if (RANDOM(8)) PUT(OP_DISABLE, { GL_TEXTURE_2D });
+				PUT(OP_DISABLE, { GL_BLEND });
+				continue;
+			}
 			const int same = kind >= WALLS && i % 20 && RANDOM(3);	// as the one before
 			if (same) goto draw;
 			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
@@ -1402,6 +1496,7 @@ static int test_surfaces(void)
 			glClear(GL_COLOR_BUFFER_BIT);
 			filt_reset();
 			if (way) {
+				if (kind == LETTERS) bstats_quads_joined = 0;
 				if (kind == WALLS) bstats_wall_draws = 0;
 				rec->write = rec_base + n * (uint32_t)sizeof(struct command);
 				flush();
@@ -1429,11 +1524,18 @@ static int test_surfaces(void)
 			glGetPointerv(GL_VERTEX_ARRAY_POINTER, (void **)at), at += 2;
 			glGetIntegerv(GL_SHADE_MODEL, at++);
 			glGetIntegerv(GL_MATRIX_MODE, at++);
+			*at++ = glIsEnabled(GL_BLEND);
+			glGetIntegerv(GL_BLEND_DST, at++);
+			glGetIntegerv(GL_CURRENT_COLOR, at), at += 4;
 			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
 			glPopAttrib();
 		}
 		int differ = 0, drawn = 0;
 		for (int i = 0; i < SIDE * SIDE; i++) differ += memcmp(pixels[0] + i * 4, pixels[1] + i * 4, 4) != 0, drawn += pixels[0][i * 4 + 2] != 0;
+		if (kind == LETTERS) {
+			fprintf(stderr, "surfaces: %llu of %u quads joined\n", bstats_quads_joined, SURFACES);
+			ok &= bstats_quads_joined > 5;
+		}
 		if (kind == WALLS_SMOOTH) fprintf(stderr, "surfaces: %u walls in %llu draws\n", joinable, bstats_wall_draws);
 		if (differ || drawn < 2000 || memcmp(state[0], state[1], sizeof state[0])) {
 			fprintf(stderr, "surfaces %d: %d of %d pixels differ, state %s\n", kind, differ, drawn, memcmp(state[0], state[1], sizeof state[0]) ? "differs" : "same");
