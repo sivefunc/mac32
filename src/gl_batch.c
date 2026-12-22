@@ -244,7 +244,8 @@ static struct {
 	GLenum cap_id[FILT_CAPS]; int8_t cap_val[FILT_CAPS]; int ncaps;
 	int8_t tex2d[FILT_UNITS]; GLuint bound[FILT_UNITS]; int8_t bound_ok[FILT_UNITS];
 	int8_t env_ok[FILT_UNITS]; GLint env_mode[FILT_UNITS];
-	GLenum unit; int8_t unit_ok;
+	GLenum unit; int8_t unit_ok;		// the unit the game chose
+	GLenum real_unit; int8_t real_unit_ok;	// and the one GL has; see use_unit
 	int8_t depthmask; GLenum depthfunc, cullface, shade; GLenum blend_s, blend_d, alpha_f; uint32_t alpha_ref;
 	int8_t depthfunc_ok, cullface_ok, shade_ok, blend_ok, alpha_ok;
 	CGLContextObj ctx;
@@ -252,6 +253,14 @@ static struct {
 static uint64_t filt_skipped, filt_issued, filt_issued_at_begin;
 static atomic_int filt_foreign; // another thread made a GL call
 static void filt_dump(void){fprintf(stderr,"[gl-batch] state calls issued=%llu skipped=%llu\n",(unsigned long long)filt_issued,(unsigned long long)filt_skipped);}
+// The engine goes to the other texture unit and back for every surface, mostly to
+// find nothing to change there. So GL is told only once something needs the unit:
+// before a call that acts on it, and at the end of each replay.
+static void use_unit(void)
+{
+	if(!filt.unit_ok || (filt.real_unit_ok && filt.real_unit==filt.unit)) return;
+	glActiveTexture(filt.unit); filt.real_unit=filt.unit; filt.real_unit_ok=1;
+}
 static void filt_reset(void) { CGLContextObj c=filt.ctx; memset(&filt,0,sizeof filt); filt.ctx=c; for(int i=0;i<FILT_UNITS;i++){filt.tex2d[i]=-1;filt.depthmask=-1;} }
 static int filt_unit(void) { return filt.unit_ok && filt.unit>=GL_TEXTURE0 && filt.unit<GL_TEXTURE0+FILT_UNITS ? (int)(filt.unit-GL_TEXTURE0) : -1; }
 // Returns 1 when the call must be issued. Per-unit state is tracked only once the active unit is known.
@@ -327,8 +336,12 @@ static int batch_on(void);
 // the render mode, GL_COLOR_MATERIAL and GL_VERTEX_PROGRAM_ARB.
 static uint32_t draw_epoch = 1;
 static void draw_state_changed(void) { if (!++draw_epoch) draw_epoch = 1; }
+// A polygon drawn as lines or points, or with smoothed edges, is not the same as a fan
+static int only_filled = 1;
+static void draw_state_polygon_mode(GLenum mode) { if (mode != GL_FILL) only_filled = 0; }
 static void draw_state_enable(GLenum cap)
 {
+	if (cap == GL_POLYGON_SMOOTH) only_filled = 0;
 	if (cap == GL_COLOR_MATERIAL || cap == GL_VERTEX_PROGRAM_ARB) draw_state_changed();
 }
 static void unknown_gl_call(void) { text_arrays_reset(); draw_state_changed(); }
@@ -449,6 +462,24 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 	return next;
 }
 
+// Metal has no polygons, so for each GL_POLYGON the driver runs a compute job that
+// makes triangles of it, over 300 times a frame. For GL_TRIANGLE_FAN it has the
+// indices at hand, and they make the same triangles: not one pixel differs. With
+// flat shading the two take the color of different corners, so then all must have one.
+static GLenum begin_mode(const struct command *p, const struct command *end)
+{
+	if (p->a[0] != GL_POLYGON || !only_filled) return p->a[0];
+	if (filt.shade_ok && filt.shade == GL_SMOOTH) return GL_TRIANGLE_FAN;
+	while (++p < end)
+		switch (p->op) {
+		case OP_END: return GL_TRIANGLE_FAN;
+		case OP_VERTEX3F: case OP_VERTEX3FV: case OP_VERTEX2F: case OP_VERTEX2FV:
+		case OP_TEXCOORD2F: case OP_TEXCOORD2FV: case OP_MULTITEXCOORD2FARB: case OP_MULTITEXCOORD2F: break;
+		default: return GL_POLYGON;
+		}
+	return GL_POLYGON;
+}
+
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); }
@@ -458,8 +489,10 @@ static void flush(void)
 	double t0=0;
 	if(stats){double now=bstats_now();if(!bstats_epoch)bstats_epoch=now;t0=now;}
 	struct command *end=G2H(rec->write);
+	int in_begin=0;
 	for(struct command *p=rec->commands;p<end;p++) {
 		if (p->op == OP_VGUI_TEXT) {
+			use_unit();
 			p = (struct command *)vgui_text_draw(p, end, stats) - 1;
 			continue;
 		}
@@ -498,11 +531,11 @@ static void flush(void)
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN: glBegin(p->a[0]); filt_issued_at_begin=filt_issued; break;
+		case OP_BEGIN: use_unit(); glBegin(begin_mode(p,end)); in_begin=1; filt_issued_at_begin=filt_issued; break;
 		// GL ignores state changes between glBegin and glEnd, so what they left in the filter is wrong.
-		case OP_END: glEnd(); if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
-		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
-		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_END: glEnd(); in_begin=0; if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
+		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { use_unit(); glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { use_unit(); glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_BIND_TEXTURE: {
@@ -511,10 +544,13 @@ static void flush(void)
 				if(filt.bound_ok[u] && filt.bound[u]==p->a[1]) { filt_skipped++; break; }
 				filt.bound_ok[u]=1; filt.bound[u]=p->a[1];
 			}
-			glBindTexture(p->a[0],p->a[1]); filt_issued++; break;
+			use_unit(); glBindTexture(p->a[0],p->a[1]); filt_issued++; break;
 		}
-		case OP_ACTIVE_TEXTURE_ARB: if(filt.unit_ok && filt.unit==p->a[0]) { filt_skipped++; break; } filt.unit=p->a[0]; filt.unit_ok=1; glActiveTextureARB(p->a[0]); filt_issued++; break;
-		case OP_ACTIVE_TEXTURE: if(filt.unit_ok && filt.unit==p->a[0]) { filt_skipped++; break; } filt.unit=p->a[0]; filt.unit_ok=1; glActiveTexture(p->a[0]); filt_issued++; break;
+		case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE:
+			if(filt.unit_ok && filt.unit==p->a[0]) { filt_skipped++; break; }
+			filt.unit=p->a[0]; filt.unit_ok=1;
+			if(in_begin || p->a[0]<GL_TEXTURE0 || p->a[0]>=GL_TEXTURE0+FILT_UNITS) { use_unit(); filt_issued++; }	// let GL refuse it
+			break;
 		case OP_TEX_ENVF: case OP_TEX_ENVI: {
 			GLint v=p->op==OP_TEX_ENVF?(GLint)fbits(p->a[2]):(GLint)p->a[2];
 			int u=filt_unit();
@@ -522,24 +558,25 @@ static void flush(void)
 				if(filt.env_ok[u] && filt.env_mode[u]==v) { filt_skipped++; break; }
 				filt.env_ok[u]=1; filt.env_mode[u]=v;
 			}
+			use_unit();
 			if(p->op==OP_TEX_ENVF) glTexEnvf(p->a[0],p->a[1],fbits(p->a[2])); else glTexEnvi(p->a[0],p->a[1],(GLint)p->a[2]);
 			filt_issued++; break;
 		}
 		case OP_MATRIX_MODE: glMatrixMode(p->a[0]); matrix_mode=p->a[0]; break;
-		case OP_LOAD_IDENTITY: glLoadIdentity(); mat_identity(); break;
-		case OP_PUSH_MATRIX: glPushMatrix(); mat_push(); break;
-		case OP_POP_MATRIX: glPopMatrix(); mat_pop(); break;
+		case OP_LOAD_IDENTITY: use_unit(); glLoadIdentity(); mat_identity(); break;
+		case OP_PUSH_MATRIX: use_unit(); glPushMatrix(); mat_push(); break;
+		case OP_POP_MATRIX: use_unit(); glPopMatrix(); mat_pop(); break;
 		case OP_TRANSLATEF: {
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
-			glTranslatef(x,y,z); mat_translate(x,y,z); break;
+			use_unit(); glTranslatef(x,y,z); mat_translate(x,y,z); break;
 		}
 		case OP_ROTATEF: {
 			float a=fbits(p->a[0]),x=fbits(p->a[1]),y=fbits(p->a[2]),z=fbits(p->a[3]);
-			glRotatef(a,x,y,z); mat_rotate(a,x,y,z); break;
+			use_unit(); glRotatef(a,x,y,z); mat_rotate(a,x,y,z); break;
 		}
 		case OP_SCALEF: {
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
-			glScalef(x,y,z); mat_scale(x,y,z); break;
+			use_unit(); glScalef(x,y,z); mat_scale(x,y,z); break;
 		}
 		case OP_DEPTH_MASK: { int8_t v=(p->a[0]&0xff)!=0; if(filt.depthmask==v) { filt_skipped++; break; } filt.depthmask=v; glDepthMask((GLboolean)(p->a[0]&0xff)); filt_issued++; break; }
 		case OP_COLOR_MASK: glColorMask(p->a[0]&0xff,p->a[1]&0xff,p->a[2]&0xff,p->a[3]&0xff); break;
@@ -548,14 +585,14 @@ static void flush(void)
 		case OP_DEPTH_FUNC: if(filt.depthfunc_ok && filt.depthfunc==p->a[0]) { filt_skipped++; break; } filt.depthfunc_ok=1; filt.depthfunc=p->a[0]; glDepthFunc(p->a[0]); filt_issued++; break;
 		case OP_CULL_FACE: if(filt.cullface_ok && filt.cullface==p->a[0]) { filt_skipped++; break; } filt.cullface_ok=1; filt.cullface=p->a[0]; glCullFace(p->a[0]); filt_issued++; break;
 		case OP_FRONT_FACE: glFrontFace(p->a[0]); break;
-		case OP_POLYGON_MODE: glPolygonMode(p->a[0],p->a[1]); break;
+		case OP_POLYGON_MODE: draw_state_polygon_mode(p->a[1]); glPolygonMode(p->a[0],p->a[1]); break;
 		case OP_SHADE_MODEL: if(filt.shade_ok && filt.shade==p->a[0]) { filt_skipped++; break; } filt.shade_ok=1; filt.shade=p->a[0]; glShadeModel(p->a[0]); filt_issued++; break;
 		case OP_HINT: glHint(p->a[0],p->a[1]); break;
 		case OP_LINE_WIDTH: glLineWidth(fbits(p->a[0])); break;
 		case OP_POINT_SIZE: glPointSize(fbits(p->a[0])); break;
 		case OP_POLYGON_OFFSET: glPolygonOffset(fbits(p->a[0]),fbits(p->a[1])); break;
-		case OP_TEX_PARAMETERI: glTexParameteri(p->a[0],p->a[1],(GLint)p->a[2]); break;
-		case OP_TEX_PARAMETERF: glTexParameterf(p->a[0],p->a[1],fbits(p->a[2])); break;
+		case OP_TEX_PARAMETERI: use_unit(); glTexParameteri(p->a[0],p->a[1],(GLint)p->a[2]); break;
+		case OP_TEX_PARAMETERF: use_unit(); glTexParameterf(p->a[0],p->a[1],fbits(p->a[2])); break;
 		case OP_FOGF: glFogf(p->a[0],fbits(p->a[1])); break;
 		case OP_FOGI: glFogi(p->a[0],(GLint)p->a[1]); break;
 		// The last word can be an array-buffer offset or a guest address. The
@@ -564,6 +601,7 @@ static void flush(void)
 		case OP_TEXCOORD_POINTER: glTexCoordPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
 		}
 	}
+	use_unit();
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}
 	rec->write=rec_base;
 }
@@ -635,7 +673,7 @@ uint8_t gl_batch_class(const char *name)
 		"_glCopyTexImage2D","_glCopyTexSubImage2D","_glPixelStoref","_glBindFramebufferEXT","_glBindFramebuffer",
 		"_glBlitFramebufferEXT","_glBlitFramebuffer"};
 	static const char *const tracked[]={"_glNewList","_glEndList","_glIsEnabled","_glGetFloatv","_glEnable","_glDisable",
-		"_glMatrixMode","_glPushMatrix","_glPopAttrib","_glCallList","_glCallLists"};
+		"_glMatrixMode","_glPushMatrix","_glPopAttrib","_glCallList","_glCallLists","_glPolygonMode"};
 	uint8_t c=pure_gl_call(name)?GL_KEEPS_FILTER:0;
 	if(c && strncmp(name,"_glClientActiveTexture",22)) c|=GL_KEEPS_ARRAYS;
 	for(unsigned i=0;i<sizeof keeps/sizeof keeps[0];i++) if(!strcmp(name,keeps[i])) c|=GL_KEEPS_ARRAYS;
@@ -674,6 +712,8 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 		} else if(!strcmp(name,"_glEnable") || !strcmp(name,"_glDisable")) {
 			if(args[0]==GL_FOG && executes) note_fog_enable(!strcmp(name,"_glEnable"));
 			draw_state_enable(args[0]);
+		} else if(!strcmp(name,"_glPolygonMode")) {
+			draw_state_polygon_mode(args[1]);
 		} else if(!strcmp(name,"_glMatrixMode")) {
 			if(executes) matrix_mode=args[0];
 		} else if(!strcmp(name,"_glLoadIdentity")) {
@@ -1078,6 +1118,148 @@ static int test_uploads(void)
 	return ok;
 }
 
+// The same surfaces drawn through the replay and by plain GL calls, with the engine's
+// steps to the other texture unit and back: same pixels, and GL left in the same state.
+static void test_play(const struct command *p, const struct command *end)
+{
+	for (; p < end; p++) {
+		float f[4]; memcpy(f, p->a, sizeof f);
+		switch (p->op) {
+		case OP_BEGIN: glBegin(p->a[0]); break;
+		case OP_END: glEnd(); break;
+		case OP_VERTEX3FV: glVertex3fv(f); break;
+		case OP_COLOR4F: glColor4fv(f); break;
+		case OP_MULTITEXCOORD2FARB: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
+		case OP_ACTIVE_TEXTURE_ARB: glActiveTexture(p->a[0]); break;
+		case OP_BIND_TEXTURE: glBindTexture(p->a[0], p->a[1]); break;
+		case OP_ENABLE: glEnable(p->a[0]); break;
+		case OP_DISABLE: glDisable(p->a[0]); break;
+		case OP_TEX_ENVF: glTexEnvf(p->a[0], p->a[1], f[2]); break;
+		case OP_SHADE_MODEL: glShadeModel(p->a[0]); break;
+		case OP_POLYGON_MODE: glPolygonMode(p->a[0], p->a[1]); break;
+		case OP_MATRIX_MODE: glMatrixMode(p->a[0]); break;
+		case OP_TRANSLATEF: glTranslatef(f[0], f[1], f[2]); break;
+		case OP_LOAD_IDENTITY: glLoadIdentity(); break;
+		}
+	}
+}
+static int test_surfaces(void)
+{
+	if (!rec) return 1;
+	enum { SIDE = 256, SURFACES = 60, STATES = 14 };
+	static uint8_t pixels[2][SIDE * SIDE * 4];
+	static uint32_t image[64 * 64];
+	GLint old_fb, state[2][STATES];
+	GLuint fb, target, textures[4];
+	uint32_t seed = 12345;
+#define RANDOM(n) ((seed = seed * 1103515245 + 12345) >> 8 & 0xffff) % (n)
+#define PUT(...) (rec->commands[n++] = (struct command) { __VA_ARGS__ })
+#define F(x) ({ float f_ = (float)(x); uint32_t u_; memcpy(&u_, &f_, 4); u_; })
+	glPushAttrib(GL_ALL_ATTRIB_BITS);
+	glGetIntegerv(GL_FRAMEBUFFER_BINDING_EXT, &old_fb);
+	glActiveTexture(GL_TEXTURE0);
+	glGenTextures(1, &target), glBindTexture(GL_TEXTURE_2D, target);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, SIDE, SIDE, 0, GL_RGBA, GL_UNSIGNED_BYTE, NULL);
+	glGenFramebuffersEXT(1, &fb), glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, fb);
+	glFramebufferTexture2DEXT(GL_FRAMEBUFFER_EXT, GL_COLOR_ATTACHMENT0_EXT, GL_TEXTURE_2D, target, 0);
+	glViewport(0, 0, SIDE, SIDE);
+	glGenTextures(4, textures);
+	for (int t = 0; t < 4; t++) {
+		for (int i = 0; i < 64 * 64; i++) image[i] = seed = seed * 1103515245 + 12345;
+		glBindTexture(GL_TEXTURE_2D, textures[t]);
+		glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR);
+		glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, 64, 64, 0, GL_RGBA, GL_UNSIGNED_BYTE, image);
+	}
+	int ok = 1;
+	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, LINES, KINDS };	// STRAY: calls GL ignores, inside a surface
+	for (int kind = 0; kind < KINDS && ok; kind++) {
+		unsigned n = 0;
+		PUT(OP_SHADE_MODEL, { kind == SMOOTH ? GL_SMOOTH : GL_FLAT });
+		if (kind == LINES) PUT(OP_POLYGON_MODE, { GL_FRONT_AND_BACK, GL_LINE });
+		for (int i = 0; i < SURFACES; i++) {
+			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
+			if (!(RANDOM(4))) PUT(OP_DISABLE, { GL_TEXTURE_2D });
+			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 });
+			if (RANDOM(2)) PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[RANDOM(2)] });
+			PUT(OP_ENABLE, { GL_TEXTURE_2D });
+			PUT(OP_TEX_ENVF, { GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, F(GL_MODULATE) });
+			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
+			if (RANDOM(3)) PUT(OP_ENABLE, { GL_TEXTURE_2D });
+			if (RANDOM(2)) PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[2 + RANDOM(2)] });
+			PUT(OP_TEX_ENVF, { GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, F(RANDOM(3) ? GL_MODULATE : GL_BLEND) });
+			if (!(RANDOM(8))) {	// moves the texture of whichever unit is chosen
+				PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 + RANDOM(2) });
+				PUT(OP_MATRIX_MODE, { GL_TEXTURE });
+				PUT(OP_TRANSLATEF, { F(.25), F(.125), 0 });
+				PUT(OP_MATRIX_MODE, { GL_MODELVIEW });
+			}
+			int corners = 3 + RANDOM(7), varied = kind == SMOOTH || kind == FLAT_COLORS;
+			float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .1f + (float)(RANDOM(60)) / 100;
+			PUT(OP_COLOR4F, { F(1), F(.75), F(.5), F(1) });
+			PUT(OP_BEGIN, { GL_POLYGON });
+			for (int k = 0; k < corners; k++) {
+				float turn = 6.2831853f * (float)k / (float)corners + (float)i, u = cosf(turn), v = sinf(turn);
+				if (varied) PUT(OP_COLOR4F, { F((float)(RANDOM(256)) / 255), F((float)(RANDOM(256)) / 255), F(1), F(1) });
+				if (kind == STRAY && k == 1 && !(i % 5)) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[2] });
+				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE0, F(u * 3), F(v * 3) });
+				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE1, F(.5f + u / 2), F(.5f + v / 2) });
+				PUT(OP_VERTEX3FV, { F(x + size * u), F(y + size * v), 0 });
+			}
+			PUT(OP_END, { 0 });
+			if (kind == STRAY) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
+		}
+		PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 });
+		for (int way = 0; way < 2; way++) {
+			glPushAttrib(GL_ALL_ATTRIB_BITS);
+			for (int u = 0; u < 2; u++) {
+				glActiveTexture(GL_TEXTURE0 + u);
+				glDisable(GL_TEXTURE_2D);
+				glBindTexture(GL_TEXTURE_2D, textures[u * 2]);
+				glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+				glMatrixMode(GL_TEXTURE), glLoadIdentity(), glMatrixMode(GL_MODELVIEW);
+			}
+			glClear(GL_COLOR_BUFFER_BIT);
+			filt_reset();
+			if (way) {
+				rec->write = rec_base + n * (uint32_t)sizeof(struct command);
+				flush();
+			} else test_play(rec->commands, rec->commands + n);
+			while (glGetError()) ;		// STRAY makes some
+			GLint *at = state[way];
+			glGetIntegerv(GL_ACTIVE_TEXTURE, at++);
+			for (int u = 0; u < 2; u++) {
+				GLfloat m[16];
+				glActiveTexture(GL_TEXTURE0 + u);
+				*at++ = glIsEnabled(GL_TEXTURE_2D);
+				glGetIntegerv(GL_TEXTURE_BINDING_2D, at++);
+				glGetTexEnviv(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, at++);
+				glGetFloatv(GL_TEXTURE_MATRIX, m);
+				memcpy(at, m + 12, 2 * sizeof *at), at += 2;
+			}
+			glGetIntegerv(GL_SHADE_MODEL, at++);
+			glGetIntegerv(GL_MATRIX_MODE, at++);
+			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
+			glPopAttrib();
+		}
+		int differ = 0, drawn = 0;
+		for (int i = 0; i < SIDE * SIDE; i++) differ += memcmp(pixels[0] + i * 4, pixels[1] + i * 4, 4) != 0, drawn += pixels[0][i * 4 + 2] != 0;
+		if (differ || drawn < 2000 || memcmp(state[0], state[1], (STATES - 1) * sizeof state[0][0])) {
+			fprintf(stderr, "surfaces %d: %d of %d pixels differ, state %s\n", kind, differ, drawn, memcmp(state[0], state[1], (STATES - 1) * sizeof state[0][0]) ? "differs" : "same");
+			ok = 0;
+		}
+	}
+	ok &= !only_filled;		// LINES must have turned the fans off
+	only_filled = 1;
+	filt_reset();
+	glBindFramebufferEXT(GL_FRAMEBUFFER_EXT, (GLuint)old_fb);
+	glDeleteFramebuffersEXT(1, &fb), glDeleteTextures(1, &target), glDeleteTextures(4, textures);
+	glPopAttrib();
+	return ok && glGetError() == GL_NO_ERROR;
+#undef RANDOM
+#undef PUT
+#undef F
+}
+
 int gl_batch_test(struct image *img)
 {
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
@@ -1177,6 +1359,7 @@ int gl_batch_test(struct image *img)
 	gfree(rgb);
 	if (!test_particle_triangle()) { fprintf(stderr, "packed particle replay differs\n"); ok = 0; }
 	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
+	if (!test_surfaces()) { fprintf(stderr, "surfaces differ\n"); ok = 0; }
 	if (!test_uploads()) { fprintf(stderr, "texture uploads differ\n"); ok = 0; }
 	glDeleteFramebuffersEXT(1,&fb);glDeleteTextures(1,&texture);
 	CGLSetCurrentContext(previous);CGLDestroyContext(gl);
