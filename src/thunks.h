@@ -80,11 +80,6 @@ int gl_batch_test(struct image *img);
 uint8_t gl_batch_class(const char *name);
 uint8_t gl_batch_tracked(const char *name);
 g32 gl_batch_vgui_text_stub(void);
-struct gl_particle_queue {
-	g32 base, last;
-	uint32_t opcode;
-};
-int gl_batch_particle_queue(struct gl_particle_queue *queue);
 // Where guest code finds the queue to put walls in: a command of opcode, corner
 // count and address of the corners, which are seven floats each.
 struct gl_wall_queue {

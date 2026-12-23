@@ -98,7 +98,9 @@ for run in range(args.runs):
         # first model drawn (the player's own weapon) shows the player is in.
         def drawn():
             text = log.read_text(errors='replace')
-            return 'studio-normals] native draws' in text[text.index('joining the Terrorist force'):]
+            text = text[text.index('joining the Terrorist force'):]
+            # the second line is what builds before 2026-12-24 say
+            return 'studio-mesh] first model drawn' in text or 'studio-normals] native draws' in text
         spawned = False
         for attempt in range(4):
             deadline = time.monotonic()+3

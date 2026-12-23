@@ -34,7 +34,7 @@ _Static_assert(offsetof(struct recorder, active) == 0 &&
                offsetof(struct recorder, stack_hi) == 8 &&
                offsetof(struct recorder, write) == 12 &&
                sizeof(struct command) == 20,
-               "particle queue guest layout");
+               "queue guest layout");
 
 enum {
 	OP_VERTEX3F, OP_VERTEX3FV, OP_TEXCOORD2F, OP_TEXCOORD2FV,
@@ -52,7 +52,7 @@ enum {
 	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI,
 	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER,
 	OP_VIEWPORT, OP_DEPTH_RANGE, OP_ORTHO,
-	NOPS, OP_PARTICLE_TRIANGLE = NOPS
+	NOPS
 };
 struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
@@ -892,15 +892,6 @@ static struct command *draw_run(struct command *p, const struct command *end, co
 			memcpy(now.at, p->a, sizeof now.at);
 			if (op > OP_VERTEX3FV) now.at[2] = 0;
 			corners[n++] = now;
-		} else if (op == OP_PARTICLE_TRIANGLE) {
-			if (n && !have_color) return NULL;
-			const struct command as_color = { OP_COLOR3UBV, { p[0].a[0] } };
-			color_of(&as_color, now.color);
-			have_color = colors = have_uv = 1;
-			now.uv[0] = now.uv[1] = 0, memcpy(now.at, p[0].a + 1, sizeof now.at), corners[n++] = now;
-			now.uv[0] = 1, memcpy(now.at, p[1].a, sizeof now.at), corners[n++] = now;
-			now.uv[0] = 0, now.uv[1] = 1, memcpy(now.at, p[2].a, sizeof now.at), corners[n++] = now;
-			p += 2;
 		} else if (op == OP_END) {
 			struct command *next = mode == GL_QUADS && !(n % 4) ? quads_go_on(p + 1, end) : NULL;
 			if (!next) { *alone = p; break; }
@@ -1012,28 +1003,6 @@ static void flush(void)
 				use_unit();
 				color_known = 0;
 				p = (struct command *)vgui_text_draw(p, end, stats) - 1;
-				continue;
-			}
-			if (p->op == OP_PARTICLE_TRIANGLE) {
-				float origin[3], first[3], second[3];
-				const uint32_t color = p[0].a[0];
-				memcpy(origin, p[0].a + 1, sizeof origin);
-				memcpy(first, p[1].a, sizeof first);
-				memcpy(second, p[2].a, sizeof second);
-				glColor3ub((GLubyte)color, (GLubyte)(color >> 8), (GLubyte)(color >> 16));
-				glTexCoord2f(0, 0);
-				glVertex3fv(origin);
-				glTexCoord2f(1, 0);
-				glVertex3fv(first);
-				glTexCoord2f(0, 1);
-				glVertex3fv(second);
-				if (stats) {
-					bstats_cmds[OP_COLOR3UBV]++;
-					bstats_cmds[OP_TEXCOORD2F] += 3;
-					bstats_cmds[OP_VERTEX3FV]++;
-					bstats_cmds[OP_VERTEX3F] += 2;
-				}
-				p += 2;
 				continue;
 			}
 		}
@@ -1322,7 +1291,6 @@ uint8_t gl_batch_class(const char *name)
 			"sin (first time)","cos (first time)",
 			"maskrune (not ASCII)","mbstowcs (not ASCII)",
 			"tolower (not ASCII)","toupper (not ASCII)",
-			"mac32_native_studio_transform","mac32_native_studio_normals",
 			"mac32_client_rotation_bones","mac32_client_child_matrices",
 			"mac32_goldsrc_angle_vectors",
 			"__Z11AngleMatrixPKfPA4_f","__Z15AngleQuaternionPfS_",
@@ -1596,17 +1564,6 @@ g32 gl_batch_vgui_text_stub(void)
 	return code;
 }
 
-int gl_batch_particle_queue(struct gl_particle_queue *queue)
-{
-	if (!rec) return 0;
-	*queue = (struct gl_particle_queue) {
-		.base = H2G(rec),
-		.last = H2G(rec->commands + CAPACITY - 3),
-		.opcode = OP_PARTICLE_TRIANGLE,
-	};
-	return 1;
-}
-
 int gl_batch_wall_queue(struct gl_wall_queue *queue)
 {
 	if (!rec) return 0;
@@ -1617,47 +1574,6 @@ int gl_batch_wall_queue(struct gl_wall_queue *queue)
 		.opcode = OP_WALL,
 	};
 	return 1;
-}
-
-static int test_particle_triangle(void)
-{
-	if (!rec) return 1;
-	struct command baseline[] = {
-		{OP_BEGIN, {GL_TRIANGLES}},
-		{OP_COLOR3UBV, {0xe517729e}},
-		{OP_TEXCOORD2F, {0, 0}},
-		{OP_VERTEX3FV, {0xbf400000, 0xbf400000, 0}},
-		{OP_TEXCOORD2F, {0x3f800000, 0}},
-		{OP_VERTEX3F, {0x3f400000, 0xbf400000, 0}},
-		{OP_TEXCOORD2F, {0, 0x3f800000}},
-		{OP_VERTEX3F, {0, 0x3f400000, 0}},
-		{OP_END, {0}},
-	};
-	struct command packed[] = {
-		baseline[0],
-		{OP_PARTICLE_TRIANGLE, {0xe517729e, 0xbf400000, 0xbf400000, 0}},
-		{0, {0x3f400000, 0xbf400000, 0}},
-		{0, {0, 0x3f400000, 0}},
-		baseline[8],
-	};
-	unsigned char pixels[2][16 * 16 * 4];
-	GLfloat color[2][4], uv[2][4];
-	const struct command *commands[] = {baseline, packed};
-	const size_t sizes[] = {sizeof baseline, sizeof packed};
-	for (unsigned i = 0; i < 2; ++i) {
-		glClear(GL_COLOR_BUFFER_BIT);
-		memcpy(rec->commands, commands[i], sizes[i]);
-		rec->write = rec_base + sizes[i];
-		flush();
-		glReadPixels(0, 0, 16, 16, GL_RGBA, GL_UNSIGNED_BYTE, pixels[i]);
-		glGetFloatv(GL_CURRENT_COLOR, color[i]);
-		glGetFloatv(GL_CURRENT_TEXTURE_COORDS, uv[i]);
-		if (glGetError() != GL_NO_ERROR) return 0;
-	}
-	return pixels[0][4 * (8 * 16 + 8)] == 0x9e &&
-	       !memcmp(pixels[0], pixels[1], sizeof pixels[0]) &&
-	       !memcmp(color[0], color[1], sizeof color[0]) &&
-	       !memcmp(uv[0], uv[1], sizeof uv[0]);
 }
 
 static int test_array_pointers(GLuint buffer)
@@ -1866,13 +1782,6 @@ static void test_play(const struct command *p, const struct command *end)
 			}
 			glEnd();
 			break;
-		case OP_PARTICLE_TRIANGLE:
-			glColor3ubv((const GLubyte *)p->a);
-			glTexCoord2f(0, 0), glVertex3fv(f + 1);
-			glTexCoord2f(1, 0), glVertex3fv((const GLfloat *)p[1].a);
-			glTexCoord2f(0, 1), glVertex3fv((const GLfloat *)p[2].a);
-			p += 2;
-			break;
 		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); break;
 		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); break;
 		case OP_TEXCOORD2F: case OP_TEXCOORD2FV: glTexCoord2fv(f); break;
@@ -1963,7 +1872,7 @@ static int test_surfaces(void)
 			if (kind == RUNS || kind == RUNS_FLAT) {
 				// what a run can hold, and what it must not: 1 to 3 end it or keep it out of the buffer
 				const int last = i == SURFACES - 1;	// long, to compare what it leaves behind
-				const int odd = i % 2 || last ? 0 : 1 + RANDOM(3), triangles = !(RANDOM(3)), packed = triangles && RANDOM(2);
+				const int odd = i % 2 || last ? 0 : 1 + RANDOM(3), triangles = !(RANDOM(3));
 				const int first_color = RANDOM(3), quads = last ? 40 : 1 + RANDOM(40);
 				PUT(OP_ENABLE, { GL_TEXTURE_2D });
 				PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[RANDOM(4)] });
@@ -1973,12 +1882,6 @@ static int test_surfaces(void)
 				for (int q = 0; q < quads; q++) {
 					const float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .15f;
 					const float at[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
-					if (packed) {
-						PUT(OP_PARTICLE_TRIANGLE, { (uint32_t)(RANDOM(65536)) << 8 | 0x7f, F(x), F(y), 0 });
-						PUT(0, { F(x + size), F(y), 0 });
-						PUT(0, { F(x), F(y + size), 0 });
-						continue;
-					}
 					if (q && !triangles && RANDOM(4)) {	// joined
 						PUT(OP_END, { 0 });
 						PUT(OP_DISABLE, { GL_BLEND }), PUT(OP_ENABLE, { GL_BLEND });
@@ -2376,7 +2279,6 @@ int gl_batch_test(struct image *img)
 		fprintf(stderr,"color3ubv %f %f %f %f\n",current_color[0],current_color[1],current_color[2],current_color[3]);ok=0;
 	}
 	gfree(rgb);
-	if (!test_particle_triangle()) { fprintf(stderr, "packed particle replay differs\n"); ok = 0; }
 	if (!test_vgui_text()) { fprintf(stderr, "packed VGUI text replay differs\n"); ok = 0; }
 	if (!test_surfaces()) { fprintf(stderr, "surfaces differ\n"); ok = 0; }
 	if (!test_uploads()) { fprintf(stderr, "texture uploads differ\n"); ok = 0; }

@@ -6,7 +6,6 @@
 #include "thunks.h"
 #include <string.h>
 #include <pthread.h>
-#include <pthread/qos.h>
 #include <sched.h>
 #include <errno.h>
 #include <signal.h>
@@ -228,7 +227,6 @@ static void create_thread(uint32_t *args, struct hres *r, int suspended_start)
 	pthread_attr_t ha;
 	pthread_attr_init(&ha);
 	pthread_attr_setdetachstate(&ha, detach);
-	pthread_attr_set_qos_class_np(&ha, QOS_CLASS_USER_INTERACTIVE, 0);
 	pthread_t t;
 	g32 rec = s->rec;
 	dispatch_semaphore_t go = s->go;	// the new thread frees s as soon as it starts

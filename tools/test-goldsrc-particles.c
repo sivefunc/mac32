@@ -16,10 +16,8 @@ enum {
 	base = 0x60000000, map_size = 0x800000, pic = base + 0xdfca1,
 	trampoline = base + 0x400000, geometry = base + 0x404000,
 	runner = base + 0x405000, guest_stack = base + 0x500000,
-	original_submit = base + 0x413000,
 	origin_end = base + 0x610000, direction_end = base + 0x612000, particle_end = base + 0x614000,
 	frame = base + 0x605000, output = base + 0x606000,
-	queue = base + 0x608000, qgl = base + 0x609000,
 };
 static const uint32_t starts[] = {0xdff60, 0xe0160, 0xe01a9};
 static const uint32_t ends[] = {0xdffb2, 0xe0190, 0xe01d3};
@@ -36,21 +34,7 @@ g32 macho_local_sym(struct image *img, const char *name)
 	return strcmp(name, "_R_DrawParticles") ? 0 : base + 0xdfc90;
 }
 
-g32 host_lookup(const char *name)
-{
-	static const char *names[] = {"_glColor3ubv", "_glTexCoord2f", "_glVertex3fv", "_glVertex3f"};
-	for (unsigned i = 0; i < sizeof names / sizeof names[0]; i++)
-		if (!strcmp(name, names[i])) return qgl + 32 + 4 * i;
-	return 0;
-}
-
-int gl_batch_particle_queue(struct gl_particle_queue *descriptor)
-{
-	*descriptor = (struct gl_particle_queue){queue, queue + 16, 99};
-	return 1;
-}
-
-extern const uint8_t test_start[], test_end[], test_project[], test_corner[], test_submit_return[];
+extern const uint8_t test_start[], test_end[], test_project[], test_corner[];
 __asm__(
 	".text\n\t.code32\n\t"
 	"_test_start:\n\t"
@@ -64,11 +48,7 @@ __asm__(
 	"mov 32(%esp), %edi\n\t"
 	"mov 36(%esp), %ebx\n\t"
 	"sub $12, %esp\n\t"
-	"cmpl $0, 52(%esp)\n\t"
-	"je 2f\n\t"
-	"fnclex\n\t"
-	"fld1\n\t"
-	"2: jmp *%eax\n\t"
+	"jmp *%eax\n\t"
 	"_test_project:\n\t"
 	"mov -0xcc(%ebp), %eax\n\t"
 	"mov %eax, (%ebx)\n\t"
@@ -81,18 +61,6 @@ __asm__(
 	"mov 8(%esp), %eax\n\t"
 	"mov %eax, 8(%ebx)\n\t"
 	"jmp 1f\n\t"
-	"_test_submit_return:\n\t"
-	"mov 48(%esp), %eax\n\t"
-	"mov %ebx, (%eax)\n\t"
-	"mov %esi, 4(%eax)\n\t"
-	"mov %edi, 8(%eax)\n\t"
-	"mov %ebp, 12(%eax)\n\t"
-	"fnstcw 16(%eax)\n\t"
-	"fnstsw 18(%eax)\n\t"
-	"stmxcsr 20(%eax)\n\t"
-	"cmpl $0, 52(%esp)\n\t"
-	"je 1f\n\t"
-	"fstpl 24(%eax)\n\t"
 	"1: add $12, %esp\n\t"
 	"pop %ebx\n\t"
 	"pop %edi\n\t"
@@ -134,16 +102,11 @@ static void init_runner(void)
 	memcpy(G2H(runner), test_start, offset(test_start, test_end));
 }
 
-static void execute_case(g32 fn, g32 particle, g32 result, uint32_t seed_fp)
-{
-	const uint32_t args[] = {fn, frame, particle, pic, result, seed_fp};
-	memcpy(G2H(guest_stack), args, sizeof args);
-	call32(runner, guest_stack, NULL);
-}
-
 static void execute(g32 fn, g32 particle, g32 result)
 {
-	execute_case(fn, particle, result, 0);
+	const uint32_t args[] = {fn, frame, particle, pic, result};
+	memcpy(G2H(guest_stack), args, sizeof args);
+	call32(runner, guest_stack, NULL);
 }
 
 static uint32_t random_state = 99;
@@ -195,8 +158,6 @@ int main(int argc, char **argv)
 	load_image(argv[1]);
 	init_runner();
 	g32 original_blocks[] = {base + 0x410000, base + 0x411000, base + 0x412000};
-	const size_t submit_length = 0xe01d5 - 0xe0113;
-	memcpy(G2H(original_submit), G2H(base + 0xe0113), submit_length);
 	for (unsigned i = 0; i < 3; i++) {
 		size_t length = ends[i] - starts[i];
 		memcpy(G2H(original_blocks[i]), G2H(base + starts[i]), length);
@@ -208,35 +169,10 @@ int main(int argc, char **argv)
 	assert(!memcmp(G2H(base + starts[0]), G2H(original_blocks[0]), ends[0] - starts[0]));
 	assert(!memcmp(G2H(base + starts[1]), G2H(original_blocks[1]), ends[1] - starts[1]));
 	*bad_site ^= 1;
-	assert(!setenv("MAC32_GL_PARTICLE_RECORD", "1", 1));
 	assert(install_geometry(base + 0xdfc90));
-	g32 submit_return = runner + offset(test_start, test_submit_return);
-	particle_jump(original_submit + submit_length, submit_return);
-	particle_jump(base + 0xe0119, submit_return);
-	particle_jump(base + 0xe01d5, submit_return);
-	static const struct { uint32_t slot; const char *name; } qgl_slots[] = {
-		{0xa727b, "_glColor3ubv"}, {0xa66f7, "_glTexCoord2f"},
-		{0xa6707, "_glVertex3fv"}, {0xa6703, "_glVertex3f"},
-	};
-	for (unsigned i = 0; i < sizeof qgl_slots / sizeof qgl_slots[0]; i++) {
-		g32 slot = qgl + 4 * i;
-		*(g32 *)G2H(pic + qgl_slots[i].slot) = slot;
-		*(g32 *)G2H(slot) = host_lookup(qgl_slots[i].name);
-		*(uint8_t *)G2H(host_lookup(qgl_slots[i].name)) = 0xc3;
-	}
-	uint32_t *recording = G2H(queue);
-	recording[0] = 1;
-	recording[1] = guest_stack - 4096;
-	recording[2] = guest_stack + 4096;
-	*(uint32_t *)G2H(frame - 0x5c) = 0xe517729e;
 	for (unsigned i = 0; i < 3; i++) {
 		const uint8_t *continuation = i == 0 ? test_project : test_corner;
 		g32 site = base + ends[i];
-		if (i == 2) {
-			// The packed path resumes two bytes after the second corner.
-			memcpy(G2H(site), (const uint8_t[]){0xeb, 5}, 2);
-			site += 7;
-		}
 		particle_jump(site, runner + offset(test_start, continuation));
 	}
 
@@ -284,7 +220,7 @@ int main(int argc, char **argv)
 		}
 		assert((*temporary_scale == 0) == (mode < 2));
 	}
-	unsigned comparisons = 0, submissions = 0;
+	unsigned comparisons = 0;
 	for (unsigned mode = 0; mode < sizeof modes / sizeof modes[0]; mode++) {
 		if (!supported[mode]) continue;
 		for (unsigned i = 0; i < 600000; i++) {
@@ -310,7 +246,6 @@ int main(int argc, char **argv)
 				direction[1] = direction[2] = 0;
 				first[0] = second[0] = 0x1p-23f;
 			}
-			float corners[2][3];
 			for (unsigned block = 0; block < 3; block++) {
 				float old[3], current[3];
 				size_t length = block == 0 ? sizeof(float) : sizeof old;
@@ -329,39 +264,9 @@ int main(int argc, char **argv)
 					return 2;
 				}
 				if (block == 0) *scale = current[0];
-				else memcpy(corners[block - 1], current, sizeof current);
 				comparisons++;
-			}
-			if (i % 64 == 0) {
-				uint32_t expected[8], packed[8];
-				__asm__ volatile("fnclex; fldcw %0" : : "m"(modes[mode].x87));
-				_mm_setcsr(modes[mode].mxcsr);
-				execute_case(original_submit, particle_address, output, 1);
-				memcpy(expected, G2H(output), sizeof expected);
-				recording[3] = queue + 16;
-				__asm__ volatile("fnclex; fldcw %0" : : "m"(modes[mode].x87));
-				_mm_setcsr(modes[mode].mxcsr);
-				execute_case(base + 0xe0113, particle_address, output, 1);
-				memcpy(packed, G2H(output), sizeof packed);
-				assert(!memcmp(expected, packed, 4 * sizeof *packed));
-				// x87 TOP and control word must agree even when geometry uses SSE.
-				assert((expected[4] & 0x3800ffff) == (packed[4] & 0x3800ffff));
-				if (mode >= 2) assert(expected[4] == packed[4]);
-				assert(expected[5] == packed[5]);
-				assert(packed[6] == 0 && packed[7] == 0x3ff00000);
-				assert(expected[6] == packed[6] && expected[7] == packed[7]);
-				assert(_mm_getcsr() == modes[mode].mxcsr);
-				_mm_setcsr(0x1f80);
-				assert(recording[3] == queue + 76);
-				assert(recording[4] == 99 && recording[5] == 0xe517729e);
-				assert(!memcmp(recording + 6, particle, sizeof corners[0]));
-				assert(!memcmp(recording + 10, corners[0], sizeof corners[0]));
-				assert(!memcmp(recording + 15, corners[1], sizeof corners[1]));
-				execute(base + 0xe0113, particle_address, output);
-				assert(recording[3] == queue + 76);
-				submissions++;
 			}
 		}
 	}
-	printf("%u bit-identical projection and vertex comparisons, %u packed submissions with overflow fallback\n", comparisons, submissions);
+	printf("%u bit-identical projection and vertex comparisons\n", comparisons);
 }

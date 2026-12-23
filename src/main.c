@@ -3,7 +3,6 @@
 //   mac32 [-v] [--trace name,name] [--as path] [-L dir]... program [args...]
 //   mac32 [-v] -L dir --tier0-test dylib
 #include "mac32.h"
-#include <pthread/qos.h>
 #include "thunks.h"
 #include <string.h>
 #include <stdarg.h>
@@ -181,8 +180,6 @@ extern int mac32_fast_present __attribute__((weak_import));	// present.c, a libr
 
 int main(int argc, char **argv)
 {
-	// Game threads need the performance cores; the default class lets them drift to efficiency cores.
-	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	int i = 1;
 	const char *t0 = NULL, *deps = NULL, *selftest = NULL;
 	int selftest_gl = 0;

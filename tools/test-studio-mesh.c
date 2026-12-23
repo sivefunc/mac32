@@ -111,47 +111,9 @@ static void check_fast_loops(void)
  }
 }
 
-// The entry of the light table for a normal, four at a time, against the engine's long way
-static void check_light_indices(void)
-{
- enum { NORMALS=203 };
- static float normals[3*NORMALS+1],lights[3*STUDIO_LIGHT_BONES+1];
- static uint8_t bones[NORMALS];
- static int table[1021];
- for(int i=0;i<=1020;i++)table[i]=i;
- long checked=0,unsure=0;
- for(int round=0;round<20000;round++) {
-  for(int i=0;i<NORMALS+STUDIO_LIGHT_BONES;i++) {
-   float *v=i<NORMALS?normals+3*i:lights+3*(i-NORMALS);
-   float length=0;
-   for(int k=0;k<3;k++)v[k]=rand()/(float)RAND_MAX-.5f,length+=v[k]*v[k];
-   for(int k=0;k<3;k++)v[k]/=sqrtf(length);
-   if(!(rand()%50))v[rand()%3]=0;
-   if(!(rand()%200))v[rand()%3]=rand()%2?NAN:9;
-   if(i<NORMALS) {
-    bones[i]=rand()%STUDIO_LIGHT_BONES;
-    if(!(rand()%30))for(int k=0;k<3;k++)v[k]=lights[3*bones[i]+k]*(rand()%2?1:-1);	// right at the light, or away
-   }
-  }
-  const int ambient=rand()%256,flags=!(rand()%8);
-  const float shade=rand()%8?rand()%256:rand()%256*.37f,lambert=(float[]){1.4953241f,1.5f,1,.7f,4,1.1f}[rand()%6];
-  studio_light_indices(normals,bones,lights,NORMALS,flags,ambient,shade,lambert);
-  for(int i=0;i<NORMALS;i++) {
-   checked++;
-   if(normal_index[i]<0){unsure++;continue;}
-   float exact;
-   assert(studio_light_value(normals+3*i,lights+3*bones[i],flags,ambient,shade,lambert,table,&exact));
-   assert(exact==(float)(normal_index[i]*studio_gamma_scale));
-  }
- }
- printf("%ld normals lit as the engine does it, %ld left to the long way\n",checked,unsure);
- assert(unsure<checked/20);
-}
-
 int main(void)
 {
  check_fast_loops();
- check_light_indices();
  CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
  CGLPixelFormatObj format=NULL; GLint count=0;
  CGLContextObj gl=NULL;
