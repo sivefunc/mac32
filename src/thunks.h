@@ -15,6 +15,7 @@ struct hfn {
 	uint32_t idx;
 	uint8_t gl;		// an OpenGL/GLU call: needs a current context
 	uint8_t gl_class;	// what the GL queue must do after the call (gl_batch.c)
+	uint8_t gl_tracked;	// tracked GL call kind for gl_batch_after / state cache
 };
 
 #define G(n, f, s) { .name = n, .kind = 'G', .fn = (void *)(f), .sig = s }
@@ -66,16 +67,17 @@ g32 gfile_new(FILE *h);
 // Optional guest-side immediate-mode command buffer.
 g32 gl_batch_stub(const char *name, g32 fallback);
 void gl_batch_before(const char *name);
-enum { GL_LEAVES_QUEUE = 16 };				// in gl_class: the queue need not be drawn before the call
+enum { GL_LEAVES_QUEUE = 16, GL_NO_CTX_CHANGE = 64 };		// in gl_class
 int gl_batch_queue_upload(const uint32_t *args);		// glTexSubImage2D goes into the queue, or 0
 void gl_batch_texture_changed(void);			// the texture now bound, by such a call outside the queue
 void gl_upload_buffer(const void *data, uint32_t size);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
-int gl_state_cache_query(const char *name, const uint32_t *args, uint32_t *out);
+int gl_state_cache_query(const struct hfn *h, const uint32_t *args, uint32_t *out);
 uint32_t gl_batch_draw_state(void);
 int gl_batch_test(struct image *img);
 uint8_t gl_batch_class(const char *name);
+uint8_t gl_batch_tracked(const char *name);
 g32 gl_batch_vgui_text_stub(void);
 struct gl_particle_queue {
 	g32 base, last;

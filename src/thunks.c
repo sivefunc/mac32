@@ -55,6 +55,7 @@ void thunk_register(struct hfn *list, size_t n)
 		if (hfind(list[i].name)) die("duplicate host symbol %s", list[i].name);
 		list[i].gl = !strncmp(list[i].name, "_gl", 3);
 		list[i].gl_class = gl_batch_class(list[i].name);
+		list[i].gl_tracked = list[i].gl ? gl_batch_tracked(list[i].name) : 0;
 		hadd(&list[i]);
 	}
 }
@@ -69,6 +70,11 @@ static g32 bind_entry(struct hfn *f)
 		return f->addr;
 	}
 	if (!f->addr) {
+		if (f->name && !f->gl_class && !f->gl) {
+			f->gl = !strncmp(f->name, "_gl", 3);
+			f->gl_class = gl_batch_class(f->name);
+			f->gl_tracked = f->gl ? gl_batch_tracked(f->name) : 0;
+		}
 		f->idx = nhfn;
 		table[nhfn++] = f;
 		f->addr = gl_batch_stub(f->name, make_stub(f->idx));
@@ -349,7 +355,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	c->ring[c->n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	uint32_t qres = 0;
-	int cached = h->gl && gl_state_cache_query(h->name, args, &qres);
+	int cached = h->gl_tracked && gl_state_cache_query(h, args, &qres);
 	if (cached) r->rax = qres;
 	if (!cached) switch (h->kind) {
 	case 'G': call_generic(h, args, r); break;
@@ -358,8 +364,10 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	case 'C': ((void (*)(struct hfn *, uint32_t *, struct hres *))h->fn)(h, args, r); break;
 	default: die("bad host entry %s", h->name);
 	}
-	guestprof_enter("(gl after)");
-	gl_batch_after(h, args, r->rax);
+	if (h->gl || !(h->gl_class & GL_NO_CTX_CHANGE)) {
+		guestprof_enter("(gl after)");
+		gl_batch_after(h, args, r->rax);
+	}
 	guestprof_enter(outer);
 	if (profile_calls) {
 		uint64_t after = profile_now();

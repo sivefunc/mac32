@@ -1132,21 +1132,72 @@ void gl_batch_texture_changed(void)
 	if (batch_on() && on_main_thread()) lightmaps_forget(texture_bound());
 }
 
+enum {
+	GL_TR_NONE = 0,
+	GL_TR_IS_ENABLED, GL_TR_GET_FLOATV,
+	GL_TR_NEW_LIST, GL_TR_END_LIST,
+	GL_TR_ENABLE, GL_TR_DISABLE, GL_TR_POLYGON_MODE,
+	GL_TR_MATRIX_MODE, GL_TR_PUSH_MATRIX,
+	// Matrix mutators (all call coordinates_move()):
+	GL_TR_LOAD_IDENTITY, GL_TR_LOAD_MATRIXF, GL_TR_LOAD_MATRIXD,
+	GL_TR_MULT_MATRIXF, GL_TR_MULT_MATRIXD,
+	GL_TR_TRANSLATEF, GL_TR_TRANSLATED,
+	GL_TR_SCALEF, GL_TR_SCALED,
+	GL_TR_ROTATEF, GL_TR_ROTATED,
+	GL_TR_FRUSTUM, GL_TR_ORTHO,
+	GL_TR_POP_MATRIX, GL_TR_OTHER_MAT,
+	// End matrix mutators
+	GL_TR_POP_ATTRIB, GL_TR_CALL_LIST,
+};
+
+uint8_t gl_batch_tracked(const char *name)
+{
+	if (!strcmp(name, "_glIsEnabled")) return GL_TR_IS_ENABLED;
+	if (!strcmp(name, "_glGetFloatv")) return GL_TR_GET_FLOATV;
+	if (!strcmp(name, "_glNewList")) return GL_TR_NEW_LIST;
+	if (!strcmp(name, "_glEndList")) return GL_TR_END_LIST;
+	if (!strcmp(name, "_glEnable")) return GL_TR_ENABLE;
+	if (!strcmp(name, "_glDisable")) return GL_TR_DISABLE;
+	if (!strcmp(name, "_glPolygonMode")) return GL_TR_POLYGON_MODE;
+	if (!strcmp(name, "_glMatrixMode")) return GL_TR_MATRIX_MODE;
+	if (!strcmp(name, "_glPushMatrix")) return GL_TR_PUSH_MATRIX;
+	if (!strcmp(name, "_glLoadIdentity")) return GL_TR_LOAD_IDENTITY;
+	if (!strcmp(name, "_glLoadMatrixf")) return GL_TR_LOAD_MATRIXF;
+	if (!strcmp(name, "_glLoadMatrixd")) return GL_TR_LOAD_MATRIXD;
+	if (!strcmp(name, "_glMultMatrixf")) return GL_TR_MULT_MATRIXF;
+	if (!strcmp(name, "_glMultMatrixd")) return GL_TR_MULT_MATRIXD;
+	if (!strcmp(name, "_glTranslatef")) return GL_TR_TRANSLATEF;
+	if (!strcmp(name, "_glTranslated")) return GL_TR_TRANSLATED;
+	if (!strcmp(name, "_glScalef")) return GL_TR_SCALEF;
+	if (!strcmp(name, "_glScaled")) return GL_TR_SCALED;
+	if (!strcmp(name, "_glRotatef")) return GL_TR_ROTATEF;
+	if (!strcmp(name, "_glRotated")) return GL_TR_ROTATED;
+	if (!strcmp(name, "_glFrustum")) return GL_TR_FRUSTUM;
+	if (!strcmp(name, "_glOrtho")) return GL_TR_ORTHO;
+	if (!strcmp(name, "_glPopMatrix")) return GL_TR_POP_MATRIX;
+	if (matrix_mutator(name)) return GL_TR_OTHER_MAT;
+	if (!strcmp(name, "_glPopAttrib")) return GL_TR_POP_ATTRIB;
+	if (!strcmp(name, "_glCallList") || !strcmp(name, "_glCallLists")) return GL_TR_CALL_LIST;
+	return GL_TR_NONE;
+}
+
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
-int gl_state_cache_query(const char *name,const uint32_t *args,uint32_t *out)
+int gl_state_cache_query(const struct hfn *h,const uint32_t *args,uint32_t *out)
 {
 	if(!batch_on())return 0;
-	if(!on_main_thread())return 0;
-	if(!strcmp(name,"_glIsEnabled") && args[0]==GL_FOG) {
-		cache_use(CGLGetCurrentContext());
-		if(fog_valid) { *out=(uint32_t)fog_value; return 1; }
-	} else if(!strcmp(name,"_glGetFloatv") &&
-	          (args[0]==GL_MODELVIEW_MATRIX || args[0]==GL_PROJECTION_MATRIX)) {
-		cache_use(CGLGetCurrentContext());
-		struct matstack *s=args[0]==GL_MODELVIEW_MATRIX?&mvstack:&pjstack;
-		if(s->valid[s->top]) {
-			memcpy(G2H(args[1]),s->m[s->top],16*sizeof(float));
-			return 1;
+	if(h->gl_tracked==GL_TR_IS_ENABLED) {
+		if(args[0]==GL_FOG && on_main_thread()) {
+			cache_use(CGLGetCurrentContext());
+			if(fog_valid) { *out=(uint32_t)fog_value; return 1; }
+		}
+	} else if(h->gl_tracked==GL_TR_GET_FLOATV) {
+		if((args[0]==GL_MODELVIEW_MATRIX || args[0]==GL_PROJECTION_MATRIX) && on_main_thread()) {
+			cache_use(CGLGetCurrentContext());
+			struct matstack *s=args[0]==GL_MODELVIEW_MATRIX?&mvstack:&pjstack;
+			if(s->valid[s->top]) {
+				memcpy(G2H(args[1]),s->m[s->top],16*sizeof(float));
+				return 1;
+			}
 		}
 	}
 	return 0;
@@ -1194,6 +1245,35 @@ uint8_t gl_batch_class(const char *name)
 	if((strstr(name,"TexImage") && !strstr(name,"Get")) || strstr(name,"TexStorage") || strstr(name,"_gluBuild") ||
 	   !strcmp(name,"_glDeleteTextures") || strstr(name,"_glFramebufferTexture") || strstr(name,"_glUseProgram")) c|=GL_CHANGES_TEXTURES;
 	if(!strcmp(name,"_glTexSubImage2D") || !strcmp(name,"_glTexSubImage2DEXT") || !strcmp(name,"_exp2")) c|=GL_LEAVES_QUEUE;
+	if(strncmp(name,"_gl",3)) {
+		// Pure CPU/math/string/audio host functions that never call GL, never change
+		// the CGL context, and never invoke guest callbacks. Keeping the GL command
+		// queue open across them avoids breaking up wall, text, and run batches.
+		static const char *const pure_exact[]={
+			"sin (first time)","cos (first time)",
+			"mac32_native_studio_transform","mac32_client_rotation_bones",
+			"__Z11AngleMatrixPKfPA4_f","__Z15AngleQuaternionPfS_",
+			"__Z15QuaternionSlerpPfS_fS_",
+			"__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f",
+			"_CGRectIntersection","_CGRectIsEmpty","_CGRectIsNull","_CGRectUnion",
+			"_sscanf","_sprintf","_snprintf","___snprintf_chk","_vsnprintf","___vsnprintf_chk",
+			"_mbstowcs","_wcstombs","___maskrune","___toupper","___tolower",
+			"_atoi","_atof","_strtol","_strtoul","_strtod","_gettimeofday","_clock_gettime",
+			"_sin","_cos","_tan","_asin","_acos","_atan","_atan2","_sqrt","_pow","_floor","_ceil","_fmod","_exp","_log","_log10",
+		};
+		static const char *const pure_prefixes[]={
+			"_str","_mem","_wcs","_al","_alc","_pthread_mutex_","_pthread_cond_",
+		};
+		int pure=0;
+		for(unsigned i=0;i<sizeof pure_exact/sizeof pure_exact[0];i++)
+			if(!strcmp(name,pure_exact[i])) { pure=1; break; }
+		if(!pure) for(unsigned i=0;i<sizeof pure_prefixes/sizeof pure_prefixes[0];i++)
+			if(!strncmp(name,pure_prefixes[i],strlen(pure_prefixes[i]))) { pure=1; break; }
+		if(pure) c|=GL_LEAVES_QUEUE|GL_NO_CTX_CHANGE;
+		else if(!strncmp(name,"mac32_native_",13) || !strncmp(name,"mac32_client_",13) ||
+		        !strncmp(name,"mac32_measure_",14))
+			c|=GL_NO_CTX_CHANGE;
+	}
 	return c;
 }
 
@@ -1222,73 +1302,103 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 	const char *name=h->name;
 	if(h->gl && !(h->gl_class&GL_KEEPS_TEXTURES)) lightmaps_forget(0);
 	if(h->gl && h->gl_class&GL_CHANGES_TEXTURES) texture_call(name,args);
-	if(h->gl && h->gl_class&GL_TRACKED) {
+	if(h->gl && h->gl_tracked) {
 		cache_use(CGLGetCurrentContext());
-		if(matrix_mutator(name)) coordinates_move();
-		int isnew=!strcmp(name,"_glNewList"), isend=!strcmp(name,"_glEndList");
-		if(isnew) {
+		const uint8_t tr = h->gl_tracked;
+		if(tr >= GL_TR_LOAD_IDENTITY && tr <= GL_TR_OTHER_MAT) coordinates_move();
+		if(tr == GL_TR_NEW_LIST) {
 			compiling_list=args[1]!=0;
 			compiling_executes=args[1]==GL_COMPILE_AND_EXECUTE;
 		}
 		int executes=!compiling_list || compiling_executes;
-		if(!strcmp(name,"_glIsEnabled")) {
+		switch(tr) {
+		case GL_TR_IS_ENABLED:
 			if(args[0]==GL_FOG) { fog_valid=1; fog_value=(int)(result&0xff); }
-		} else if(!strcmp(name,"_glGetFloatv")) {
+			break;
+		case GL_TR_GET_FLOATV: {
 			struct matstack *ms=args[0]==GL_MODELVIEW_MATRIX?&mvstack:
 			                    args[0]==GL_PROJECTION_MATRIX?&pjstack:NULL;
 			if(ms && ms->top>=0 && ms->top<MAT_DEPTH) {
 				memcpy(ms->m[ms->top],G2H(args[1]),16*sizeof(float));
 				ms->valid[ms->top]=1;
 			}
-		} else if(!strcmp(name,"_glEnable") || !strcmp(name,"_glDisable")) {
-			if(args[0]==GL_FOG && executes) note_fog_enable(!strcmp(name,"_glEnable"));
+			break;
+		}
+		case GL_TR_ENABLE:
+		case GL_TR_DISABLE:
+			if(args[0]==GL_FOG && executes) note_fog_enable(tr==GL_TR_ENABLE);
 			draw_state_enable(args[0]);
-		} else if(!strcmp(name,"_glPolygonMode")) {
+			break;
+		case GL_TR_POLYGON_MODE:
 			draw_state_polygon_mode(args[1]);
-		} else if(!strcmp(name,"_glMatrixMode")) {
+			break;
+		case GL_TR_MATRIX_MODE:
 			if(executes) matrix_mode=args[0];
-		} else if(!strcmp(name,"_glLoadIdentity")) {
+			break;
+		case GL_TR_LOAD_IDENTITY:
 			if(executes) mat_identity();
-		} else if(!strcmp(name,"_glLoadMatrixf")) {
+			break;
+		case GL_TR_LOAD_MATRIXF:
 			if(executes) mat_load(G2H(args[0]));
-		} else if(!strcmp(name,"_glLoadMatrixd")) {
+			break;
+		case GL_TR_LOAD_MATRIXD:
 			if(executes) { const double *d=G2H(args[0]); float v[16]; for(int i=0;i<16;i++)v[i]=(float)d[i]; mat_load(v); }
-		} else if(!strcmp(name,"_glMultMatrixf")) {
+			break;
+		case GL_TR_MULT_MATRIXF:
 			if(executes) mat_mul(G2H(args[0]));
-		} else if(!strcmp(name,"_glMultMatrixd")) {
+			break;
+		case GL_TR_MULT_MATRIXD:
 			if(executes) { const double *d=G2H(args[0]); float v[16]; for(int i=0;i<16;i++)v[i]=(float)d[i]; mat_mul(v); }
-		} else if(!strcmp(name,"_glTranslatef")) {
+			break;
+		case GL_TR_TRANSLATEF:
 			if(executes) mat_translate(fbits(args[0]),fbits(args[1]),fbits(args[2]));
-		} else if(!strcmp(name,"_glTranslated")) {
+			break;
+		case GL_TR_TRANSLATED:
 			if(executes) mat_translate((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]));
-		} else if(!strcmp(name,"_glScalef")) {
+			break;
+		case GL_TR_SCALEF:
 			if(executes) mat_scale(fbits(args[0]),fbits(args[1]),fbits(args[2]));
-		} else if(!strcmp(name,"_glScaled")) {
+			break;
+		case GL_TR_SCALED:
 			if(executes) mat_scale((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]));
-		} else if(!strcmp(name,"_glRotatef")) {
+			break;
+		case GL_TR_ROTATEF:
 			if(executes) mat_rotate(fbits(args[0]),fbits(args[1]),fbits(args[2]),fbits(args[3]));
-		} else if(!strcmp(name,"_glRotated")) {
+			break;
+		case GL_TR_ROTATED:
 			if(executes) mat_rotate((float)dbits(args[0],args[1]),(float)dbits(args[2],args[3]),(float)dbits(args[4],args[5]),(float)dbits(args[6],args[7]));
-		} else if(!strcmp(name,"_glFrustum")) {
+			break;
+		case GL_TR_FRUSTUM:
 			if(executes) mat_frustum(dbits(args[0],args[1]),dbits(args[2],args[3]),dbits(args[4],args[5]),dbits(args[6],args[7]),dbits(args[8],args[9]),dbits(args[10],args[11]));
-		} else if(!strcmp(name,"_glOrtho")) {
+			break;
+		case GL_TR_ORTHO:
 			if(executes) mat_ortho(dbits(args[0],args[1]),dbits(args[2],args[3]),dbits(args[4],args[5]),dbits(args[6],args[7]),dbits(args[8],args[9]),dbits(args[10],args[11]));
-		} else if(!strcmp(name,"_glPushMatrix")) {
+			break;
+		case GL_TR_PUSH_MATRIX:
 			if(executes) mat_push();
-		} else if(!strcmp(name,"_glPopMatrix")) {
+			break;
+		case GL_TR_POP_MATRIX:
 			if(executes) mat_pop();
-		} else if(matrix_mutator(name)) {
+			break;
+		case GL_TR_OTHER_MAT:
 			if(executes) mat_invalidate_active();
-		} else if(!strcmp(name,"_glPopAttrib") || !strcmp(name,"_glCallList") || !strcmp(name,"_glCallLists")) {
+			break;
+		case GL_TR_POP_ATTRIB:
+		case GL_TR_CALL_LIST:
 			draw_state_changed();
 			if(executes) {
 				// Either can restore another matrix mode; only a list can change the matrices.
 				invalidate_fog();
 				matrix_mode=0;
-				if(strcmp(name,"_glPopAttrib")) mat_invalidate_all();
+				if(tr == GL_TR_CALL_LIST) mat_invalidate_all();
 			}
+			break;
+		case GL_TR_END_LIST:
+			compiling_list=0; compiling_executes=0;
+			break;
+		default:
+			break;
 		}
-		if(isend) { compiling_list=0; compiling_executes=0; }
 	}
 	if(!rec)return;
 	if(!have_owner) {
