@@ -606,6 +606,13 @@ static const char *const normal_mode_names[NORMAL_MODE_COUNT]={
  [NORMAL_MIXED_BLEND]="mixed constant-color chrome",
 };
 static const double studio_gamma_scale=0x1.0040100401004p-10;
+static float studio_gamma_lut[1024];
+static int studio_gamma_lut_ready;
+static void studio_gamma_lut_init(void)
+{
+ for(int g=0;g<1024;g++) studio_gamma_lut[g]=(float)(g*studio_gamma_scale);
+ studio_gamma_lut_ready=1;
+}
 
 static int studio_light_value(const float *normal,const float *light,int flags,int ambient,
                               float shade,float lambert,const int *gamma,float *result)
@@ -790,23 +797,57 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   end->locals[NORMAL_CHROME]=chrome;
   unsigned bone=0;
   float value=0;
-  for(int i=0;i<n;i++)bone|=((const uint8_t *)G2H(bones))[i];
+  const uint8_t *bp=(const uint8_t *)G2H(bones);
+  for(int i=0;i<n;i++)bone|=bp[i];
   if(bone>=STUDIO_LIGHT_BONES)goto fallback;
-  if(bounded)studio_light_indices(G2H(normals),G2H(bones),light_vectors,n,flags,ambient,shade,lambert);
-  for(int i=0;i<n;i++,written++,bones++,normals+=12) {
-   bone=*(const uint8_t *)G2H(bones);
-   const float *normal=G2H(normals),*light=light_vectors+3*bone;
-   int index=bounded ? normal_index[i] : -1;
-   if(index>=0 && (unsigned)gamma[index]<=1023) {
-    // The 10-bit gamma values round to the same float using either intermediate precision.
-    value=(float)(gamma[index]*studio_gamma_scale);
-   } else if(!studio_light_value(normal,light,flags,ambient,shade,lambert,gamma,&value))goto fallback;
-   for(int c=0;c<3;c++)normal_rgb[written][c]=value*color[c];
-   if(chrome) {
-    chrome_calls[chrome_count][0]=chrome_output+8*written;
-    chrome_calls[chrome_count][1]=bone;
-    chrome_calls[chrome_count][2]=normals;
-    chrome_count++;
+  if(bounded) {
+   if(!studio_gamma_lut_ready)studio_gamma_lut_init();
+   studio_light_indices(G2H(normals),bp,light_vectors,n,flags,ambient,shade,lambert);
+  }
+  if(bounded && !chrome) {
+   const float cr=color[0],cg=color[1],cb=color[2];
+   const float *np=(const float *)G2H(normals);
+   float (*rgb)[3]=normal_rgb+written;
+   for(int i=0;i<n;i++) {
+    int index=normal_index[i];
+    if(index>=0) {
+     unsigned g=(unsigned)gamma[index];
+     if(g<=1023) {
+      value=studio_gamma_lut[g];
+      rgb[i][0]=value*cr;
+      rgb[i][1]=value*cg;
+      rgb[i][2]=value*cb;
+      continue;
+     }
+    }
+    if(!studio_light_value(np+3*i,light_vectors+3*bp[i],flags,ambient,shade,lambert,gamma,&value))goto fallback;
+    rgb[i][0]=value*cr;
+    rgb[i][1]=value*cg;
+    rgb[i][2]=value*cb;
+   }
+   bone=bp[n-1];
+   written+=(unsigned)n;
+   bones+=(g32)n;
+   normals+=(g32)(12*n);
+  } else {
+   const float cr=color[0],cg=color[1],cb=color[2];
+   for(int i=0;i<n;i++,written++,bones++,normals+=12) {
+    bone=*(const uint8_t *)G2H(bones);
+    const float *normal=G2H(normals),*light=light_vectors+3*bone;
+    int index=bounded ? normal_index[i] : -1;
+    if(index>=0 && (unsigned)gamma[index]<=1023) {
+     // The 10-bit gamma values round to the same float using either intermediate precision.
+     value=studio_gamma_lut[(unsigned)gamma[index]];
+    } else if(!studio_light_value(normal,light,flags,ambient,shade,lambert,gamma,&value))goto fallback;
+    normal_rgb[written][0]=value*cr;
+    normal_rgb[written][1]=value*cg;
+    normal_rgb[written][2]=value*cb;
+    if(chrome) {
+     chrome_calls[chrome_count][0]=chrome_output+8*written;
+     chrome_calls[chrome_count][1]=bone;
+     chrome_calls[chrome_count][2]=normals;
+     chrome_count++;
+    }
    }
   }
   memcpy(&end->locals[NORMAL_INTENSITY],&value,4);
