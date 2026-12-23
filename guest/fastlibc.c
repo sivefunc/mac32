@@ -697,3 +697,80 @@ void mac32_fast_light_strengths(const struct strengths *g, const unsigned char *
 		}
 	}
 }
+
+void mac32_fast_bzero(void *d, size n) { mac32_fast_memset(d, 0, n); }
+void mac32_fast___bzero(void *d, size n) { mac32_fast_memset(d, 0, n); }
+
+int mac32_fast_wcscmp(const int *a, const int *b)
+{
+	while (*a == *b && *a) a++, b++;
+	return (int)((unsigned)*a - (unsigned)*b);
+}
+
+// 64-bit division, which i386 compilers leave to a function. Written with / it would call itself.
+typedef unsigned long long wide;
+static inline unsigned divide(unsigned high, unsigned low, unsigned by, unsigned *rest)	// high < by
+{
+	unsigned q;
+	__asm__("divl %4" : "=a"(q), "=d"(*rest) : "a"(low), "d"(high), "r"(by));
+	return q;
+}
+static inline wide divide_wide(wide a, wide b, wide *rest)
+{
+	unsigned r, high = (unsigned)(a >> 32), by = (unsigned)b;
+	if (!(b >> 32)) {
+		unsigned q = 0;
+		if (high >= by) q = divide(0, high, by, &high);
+		unsigned low = divide(high, (unsigned)a, by, &r);
+		*rest = r;
+		return (wide)q << 32 | low;
+	}
+	// One digit, estimated from the top 32 bits of b: at most one too large (Hacker's Delight, divlu)
+	unsigned s = (unsigned)__builtin_clz((unsigned)(b >> 32));
+	unsigned q = divide((unsigned)(a >> 33), (unsigned)(a >> 1), (unsigned)(b << s >> 32), &r);
+	q = q >> (31 - s);
+	if (q) q--;
+	wide left = a - (wide)q * b;
+	if (left >= b) q++, left -= b;
+	*rest = left;
+	return q;
+}
+wide mac32_fast___udivdi3(wide a, wide b) { wide rest; return divide_wide(a, b, &rest); }
+wide mac32_fast___umoddi3(wide a, wide b) { wide rest; divide_wide(a, b, &rest); return rest; }
+
+// The rest of a division is always a double, so there is one right answer.
+static inline double without_sign(double x) { return _mm_cvtsd_f64(_mm_andnot_pd(_mm_set_sd(-0.0), _mm_set_sd(x))); }
+double mac32_fast_fmod(double x, double y)
+{
+	double a = without_sign(x), b = without_sign(y), r;
+	if (!(a < __builtin_inf()) || !(b > 0)) return x * y / (x * y);
+	if (a < b) return x;
+	if (a < 0x1p30 * b && a < 0x1p900) {
+		// q * b as the sum of two doubles, by halves of 26 bits (Dekker). a minus it is exact;
+		// when the division rounded up to the next q, that is negative and lacks one b.
+		double q = (double)(int)(a / b), t = 0x8000001p0 * b, high = t - (t - b), low = b - high, p = q * b;
+		double u = 0x8000001p0 * q, upper = u - (u - q), rest = q - upper;
+		double tail = ((upper * high - p) + upper * low + rest * high) + rest * low;
+		r = (a - p) - tail;
+		if (r < 0) r += b;
+	} else {
+		double t = b;
+		while (t <= a * 0.5) t += t;
+		for (r = a; ; t *= 0.5) {
+			if (r >= t) r -= t;
+			if (t == b) break;
+		}
+	}
+	return x < 0 ? -r : r;
+}
+
+// quaternion_matrix_math of patches/bone_math.h
+void mac32_fast_quaternion_matrix(const float *q, float (*m)[4])
+{
+	const double x = q[0], y = q[1], z = q[2], w = q[3];
+	const double xx = 2 * x * x, xy = 2 * x * y, xz = 2 * x * z, yy = 2 * y * y, yz = 2 * y * z, zz = 2 * z * z;
+	const double wx = 2 * w * x, wy = 2 * w * y, wz = 2 * w * z;
+	m[0][0] = (float)(1.0 - yy - zz), m[0][1] = (float)(xy - wz), m[0][2] = (float)(xz + wy);
+	m[1][0] = (float)(xy + wz), m[1][1] = (float)(1.0 - xx - zz), m[1][2] = (float)(yz - wx);
+	m[2][0] = (float)(xz - wy), m[2][1] = (float)(yz + wx), m[2][2] = (float)(1.0 - xx - yy);
+}

@@ -160,7 +160,7 @@ BONE_INLINE void turn_by(const struct turn *turn, const float *p, const float *q
 }
 
 // a = by * a + with * b
-static void blend(float *a, float by, const float *b, float with, unsigned n)
+__attribute__((unused)) static void blend(float *a, float by, const float *b, float with, unsigned n)
 {
 	const __m128d x = _mm_set1_pd(by), y = _mm_set1_pd(with);
 	unsigned i = 0;
@@ -184,7 +184,7 @@ BONE_INLINE void quaternion_matrix_math(const float *q, float (*m)[4])	// leaves
 	m[2][0] = (float)(xz - wy), m[2][1] = (float)(yz + wx), m[2][2] = (float)(1.0 - xx - yy);
 }
 
-static void angle_matrix_math(const float *angles, float (*m)[4])	// degrees
+__attribute__((unused)) static void angle_matrix_math(const float *angles, float (*m)[4])	// degrees
 {
 	const double k = M_PI * 2 / 360;
 	double s[4], c[4];

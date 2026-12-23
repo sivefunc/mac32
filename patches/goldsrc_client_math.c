@@ -658,8 +658,9 @@ static int apply(struct image *img)
 		if (!fns[i].original) return 0;
 	}
 	for (unsigned i = 0; i < NFNS; i++) {
-		// This one is called on its own 160 times a frame, for less work than reaching the host takes.
-		g32 leaf = !verify && fns[i].native == concat_transforms ? fastlibc_code_for("_concat_transforms", NULL) : 0;
+		// These two are called on their own about 100 times a frame, for less work than reaching the host takes.
+		const char *name = fns[i].native == concat_transforms ? "_concat_transforms" : fns[i].native == quaternion_matrix ? "_quaternion_matrix" : NULL;
+		g32 leaf = name && !verify ? fastlibc_code_for(name, NULL) : 0;
 		if (leaf) {
 			uint8_t jump[] = { 0xe9, 0, 0, 0, 0 };
 			uint32_t rel = leaf - (at[i] + 5);

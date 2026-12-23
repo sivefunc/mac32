@@ -9,6 +9,7 @@
 #include <sys/mman.h>
 #include <wchar.h>
 #include "fastlibc.h"
+#include "../patches/bone_math.h"
 
 // sin and cos keep their last results in a table looked up by the argument's
 // bits, so what the guest gets is always exactly what the host computed.
@@ -116,6 +117,8 @@ g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 	return 0;
 }
 
+static uint64_t random_bits(uint64_t *s) { return *s ^= *s << 13, *s ^= *s >> 7, *s ^= *s << 17; }
+
 // Compares every function with the host's on random input, sizes and overlaps.
 int fastlibc_test(void)
 {
@@ -128,7 +131,7 @@ int fastlibc_test(void)
 	for (int i = 0; i < 8; i++) f[i] = host_lookup(names[i]);
 	g32 trig[2] = { host_lookup("_sin"), host_lookup("_cos") };
 	uint64_t s = 88172645463325252u;
-#define RND(n) (s ^= s << 13, s ^= s >> 7, s ^= s << 17, (uint32_t)((s >> 32) % (n)))
+#define RND(n) ((uint32_t)((random_bits(&s) >> 32) % (n)))
 #define SIGN(x) (((x) > 0) - ((x) < 0))
 #define BAD(...) return fprintf(stderr, "fastlibc: " __VA_ARGS__), fputc('\n', stderr), 0
 	for (int i = 0; i < RUNS; i++) {
@@ -311,6 +314,59 @@ int fastlibc_test(void)
 		g32 out = page + 48 * RND(3);
 		gcall(fastlibc_code_for("_concat_transforms", NULL), 3, page, page + 48, out);
 		if (memcmp(want, G2H(out), sizeof want)) BAD("concat_transforms differs from the host");
+	}
+	// Divisions of 64-bit numbers of every length, and with quotients next to a step
+	g32 quotient = host_lookup("___udivdi3"), rest = host_lookup("___umoddi3"), remainder = host_lookup("_fmod");
+	for (int i = 0; i < RUNS; i++) {
+#define WIDE (random_bits(&s) >> RND(64))
+		uint64_t a = WIDE, b = WIDE;
+		b += !b;
+		if (!RND(4)) a = a / b * b - RND(2);
+		uint32_t args[4] = { (uint32_t)a, (uint32_t)(a >> 32), (uint32_t)b, (uint32_t)(b >> 32) };
+		uint64_t q = gcallv(quotient, 4, args, NULL), left = gcallv(rest, 4, args, NULL);
+		if (q != a / b || left != a % b) BAD("%llu / %llu is %llu, %llu left", (unsigned long long)a, (unsigned long long)b, (unsigned long long)q, (unsigned long long)left);
+		double x[2], got, want;
+		uint64_t bits[2] = { WIDE ^ (uint64_t)RND(2) << 63, WIDE ^ (uint64_t)RND(2) << 63 };
+		switch (RND(7)) {
+		case 0: memcpy(x, bits, sizeof x); break;		// any numbers, also none
+		case 1: x[0] = (double)(float)((int)RND(2000001) - 1000000) * 0.01, x[1] = RND(2) ? 360 : 256; break;
+		case 2: x[0] = (double)RND(1u << 31) * 1.2345e-4, x[1] = 1 + RND(100) * 0.1; break;
+		case 3: x[1] = (double)bits[1] * 1e-7 + 1e-9, x[0] = x[1] * RND(1u << 31); break;
+		case 4:							// around the limits of its quick way
+		case 5: {
+			static const int from[4] = { -1070, -860, 850, 940 };
+			x[1] = ldexp((double)(WIDE | 1), from[RND(4)] - 40 + (int)RND(80));
+			x[0] = x[1] * ldexp((double)(WIDE | 1), (int)RND(40) - 30);
+			break;
+		}
+		default: x[1] = (double)(1 + RND(1000)) * 0.1, x[0] = nextafter(x[1] * RND(1000), RND(2) ? 1e300 : -1e300);
+		}
+		memcpy(args, x, sizeof x);
+		gcallv(remainder, 4, args, &got);
+		want = fmod(x[0], x[1]);
+		if (memcmp(&got, &want, 8) && !(isnan(got) && isnan(want))) BAD("fmod(%a, %a) is %a, not %a", x[0], x[1], got, want);
+	}
+	// Wide strings that part early or late, and clearing
+	g32 wide = host_lookup("_wcscmp"), clear[2] = { host_lookup("_bzero"), host_lookup("___bzero") };
+	for (int run = 0; run < 20000; run++) {
+		int *a = G2H(page), *b = G2H(page + 512), n = (int)RND(100);
+		for (int k = 0; k < n; k++) a[k] = b[k] = RND(9) ? (int)(1 + RND(400)) : -(int)RND(1u << 31);
+		a[n] = b[n] = 0;
+		if (RND(3)) (RND(2) ? a : b)[RND((uint32_t)n + 1)] = RND(2) ? 0 : (int)RND(500);
+		if ((int)gcall(wide, 2, page, page + 512) != wcscmp(a, b)) BAD("wcscmp differs");
+		uint8_t *g = G2H(page + 1024), want[600];
+		uint32_t at = RND(40), len = RND(500);
+		memset(g, 7, 600), memset(want, 7, 600), memset(want + at, 0, len);
+		gcall(clear[run & 1], 2, page + 1024 + at, len);
+		if (memcmp(g, want, 600)) BAD("bzero cleared something else");
+	}
+	for (int run = 0; run < 20000; run++) {
+		float *q = G2H(page), want[3][4], (*m)[4] = G2H(page + 64);
+		for (int k = 0; k < 4; k++) q[k] = (float)((int)RND(2000001) - 1000000) * (RND(2) ? 1e-6f : 1.37e-6f);
+		for (int k = 0; k < 12; k++) want[k / 4][k % 4] = m[k / 4][k % 4] = (float)k;
+		quaternion_matrix_math(q, want);
+		gcall(fastlibc_code_for("_quaternion_matrix", NULL), 2, page, page + 64);
+		if (memcmp(want, m, sizeof want)) BAD("quaternion_matrix differs from the host");
 	}
 	low_free(order);
 	low_free(page);
