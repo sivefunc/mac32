@@ -100,6 +100,15 @@ test-goldsrc-exact:
 	arch -x86_64 $(EXACT_TEST) "$(HALF_LIFE)" $(EXACT_ARGS)
 .PHONY: test-goldsrc-exact
 
+# patches/goldsrc_light.c against the engine's own code at 53 bits and the copies it replaces: not one bit may differ.
+LIGHT_TEST = /private/tmp/mac32-test-goldsrc-light
+test-goldsrc-light:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-light.c src/x87sse.c src/tramp.s -o $(LIGHT_TEST)
+	codesign --force --sign - $(LIGHT_TEST)
+	arch -x86_64 $(LIGHT_TEST) "$(HALF_LIFE)" $(LIGHT_ARGS)
+.PHONY: test-goldsrc-light
+
 # patches/goldsrc_weapons.c against the client's own code: not one bit may differ.
 WEAPONS_TEST = /private/tmp/mac32-test-goldsrc-weapons
 test-goldsrc-weapons:

@@ -447,34 +447,7 @@ static void world(void)
 	}
 	*I(NODES + NNODES * 0x40) = -1;
 }
-static void lightstyles(void)
-{
-	static g32 value;
-	if (!value) value = sym(&hw, "_d_lightstylevalue");
-	for (int i = 0; i < 2; i++) I(value)[i] = (int32_t)below(550);
-}
 static void t_SurfaceAtPoint(void) { world(); coords(A, 6, WORLD / 2); ARGS(MODEL, NODES, A, A + 12); }
-static void t_RecursiveLightPoint(void)
-{
-	static g32 spot;
-	if (!spot) spot = sym(&hw, "_lightspot");
-	world();
-	lightstyles();
-	coords(A, 6, WORLD / 2);
-	if (rnd() & 1) F(A)[3] = F(A)[0], F(A)[4] = F(A)[1], F(A)[5] = F(A)[2] - 2048;	// straight down, as R_LightPoint
-	memset(G2H(spot), 0, 12);
-	ARGS(OUT, NODES, A, A + 12);
-	ints(OUT, 4);
-	floats(spot, 3);
-}
-static void t_R_LightVec(void)
-{
-	static g32 refdef;
-	if (!refdef) refdef = sym(&hw, "_r_refdef");
-	t_RecursiveLightPoint();
-	*U(refdef + 0x88) = rnd() & 0x3f3f3f;
-	ARGS(OUT, A, A + 12);
-}
 static void light(g32 a, float r)	// dlight_t
 {
 	coords(a, 3, r);
@@ -1279,7 +1252,7 @@ static const struct test {
 #define T(f, r) { "_" #f, t_##f, r, &hw, 0 }
 	T(VectorMA, NOTHING), T(VectorScale, NOTHING), T(VectorNormalize, FLOAT), T(Length, FLOAT),
 	T(SignbitsForPlane, INT), T(BoxOnPlaneSide, INT), T(AngleVectors, NOTHING), T(R_CullBox, INT),
-	T(SurfaceAtPoint, INT), T(RecursiveLightPoint, NOTHING), T(R_LightVec, NOTHING),
+	T(SurfaceAtPoint, INT),
 	T(R_StudioSetupLighting, NOTHING), T(R_StudioEntityLight, NOTHING), T(R_StudioCheckBBox, INT),
 	T(R_AddDynamicLights, NOTHING), T(R_TextureAnimation, INT), T(DT_SetTextureCoordinates, NOTHING),
 	T(DrawGLSolidPoly, NOTHING), T(DrawGLPolyScroll, NOTHING), T(Intersect, NOTHING), T(SHClip, INT),

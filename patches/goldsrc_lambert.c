@@ -558,123 +558,6 @@ static void verify_transform(uint32_t *args,struct hres *r)
 }
 static struct hfn verify_transform_entry=R("mac32_verify_studio_transform",verify_transform);
 enum { STUDIO_LIGHT_BONES=128 };
-static g32 original_strength, strength_pic;
-static uint64_t strength_loops, strength_vertices, strength_misses;
-static uint64_t strength_checked, strength_vectors, strength_mismatches, strength_handoff_mismatches;
-
-static void strength_subtract(const float *source,const float *bone_positions,float *out,int lights)
-{
- for(int i=0;i<lights;i++) {
-  out[0]=source[0]-bone_positions[0];
-  out[1]=source[1]-bone_positions[1];
-  out[2]=source[2]-bone_positions[2];
-  out[3]=0;
-  out+=4;
-  bone_positions+=3;
- }
-}
-
-static int strength_rounding_supported(void)
-{
- uint16_t x87;
- __asm__ volatile("fnstcw %0" : "=m"(x87));
- return !(x87&0x0c00) && !(_mm_getcsr()&0xe040);
-}
-
-static g32 strength_end_ecx(uint32_t bone,int lights)
-{
- return lights ? strength_pic+0x187e1c+36*bone+12*lights : bone;
-}
-
-static void strength_loop(uint32_t *args,struct hres *r)
-{
- uint32_t *regs=G2H(args[0]);
- g32 pic=regs[4],frame=regs[2],studio=*(g32 *)G2H(pic+0x17bea7);
- int start=(int)regs[1],count=*(int *)G2H(studio+0x50);
- int lights=*(int *)G2H(strength_pic+0x187e04);
- r->rax=0;
- if(!pthread_main_np() || start<0 || start>=count || lights<0 || lights>3 ||
-    !strength_rounding_supported())return;
-
- const uint8_t *bones=G2H(*(g32 *)G2H(frame-0x58));
- const uint32_t *stamps=G2H(strength_pic+0x187c04);
- uint32_t generation=*(uint32_t *)G2H(*(g32 *)G2H(strength_pic+0x14d178));
- const float *positions=G2H(strength_pic+0x187e14);
- g32 source=regs[5],out=regs[0];
- uint32_t call_args[3];
- uint64_t misses=0;
- for(int i=start;i<count;i++,source+=12,out+=48) {
-  call_args[0]=bones[i];
-  call_args[1]=source;
-  call_args[2]=out;
-  if(bones[i]>=STUDIO_LIGHT_BONES || stamps[bones[i]]!=generation) {
-   gcallv(original_strength,3,call_args,NULL);
-   misses++;
-  } else {
-   strength_subtract(G2H(source),positions+9*bones[i],G2H(out),lights);
-  }
- }
-
- *(g32 *)G2H(frame-0x4c)=call_args[1];
- memcpy(G2H(regs[3]),call_args,sizeof call_args);
- regs[0]=out;
- regs[1]=count;
- regs[5]=source;
- regs[6]=strength_end_ecx(call_args[0],lights);
- regs[7]=studio;
- r->rax=1;
-
- uint64_t previous=strength_vertices;
- strength_loops++;
- strength_vertices+=(uint32_t)(count-start);
- strength_misses+=misses;
- if(!previous || (previous>>20)!=(strength_vertices>>20))
-  fprintf(stderr,"[studio-light-strength] loops=%llu vertices=%llu hits=%llu misses=%llu\n",
-          (unsigned long long)strength_loops,(unsigned long long)strength_vertices,
-          (unsigned long long)(strength_vertices-strength_misses),(unsigned long long)strength_misses);
-}
-
-static void verify_strength_loop(uint32_t *args,struct hres *r)
-{
- const uint32_t *regs=G2H(args[0]);
- g32 pic=regs[4],frame=regs[2],studio=*(g32 *)G2H(pic+0x17bea7);
- int count=*(int *)G2H(studio+0x50),lights=*(int *)G2H(strength_pic+0x187e04);
- if(!pthread_main_np() || count<=0 || lights<0 || lights>3 || !strength_rounding_supported())return;
-
- g32 model=*(g32 *)G2H(pic+0x17a2a3);
- const uint8_t *bones=G2H(model+*(g32 *)G2H(studio+0x54));
- g32 source=model+*(g32 *)G2H(studio+0x58),out=pic+0x1aca9f;
- const float *positions=G2H(strength_pic+0x187e14);
- uint64_t previous=strength_checked,previous_mismatches=strength_mismatches;
- for(int i=0;i<count;i++,source+=12,out+=48) {
-  if(bones[i]>=STUDIO_LIGHT_BONES)continue;
-  float expected[12];
-  strength_subtract(G2H(source),positions+9*bones[i],expected,lights);
-  strength_checked++;
-  strength_vectors+=lights;
-  if(memcmp(G2H(out),expected,16*lights))strength_mismatches++;
- }
-
- uint32_t last_bone=bones[count-1],call_args[]={last_bone,source-12,out-48};
- uint64_t previous_handoff=strength_handoff_mismatches;
- if(regs[0]!=out || regs[1]!=(uint32_t)count || regs[5]!=source ||
-    regs[6]!=strength_end_ecx(last_bone,lights) || regs[7]!=studio ||
-    *(g32 *)G2H(frame-0x4c)!=source-12 || memcmp(G2H(regs[3]),call_args,sizeof call_args))
-  strength_handoff_mismatches++;
- strength_loops++;
- if(strength_loops==1 || (previous>>20)!=(strength_checked>>20) ||
-    (!previous_mismatches && strength_mismatches) ||
-    (!previous_handoff && strength_handoff_mismatches))
-  fprintf(stderr,"[studio-light-strength] verify loops=%llu vertices=%llu vectors=%llu mismatches=%llu handoff_mismatches=%llu\n",
-          (unsigned long long)strength_loops,(unsigned long long)strength_checked,
-          (unsigned long long)strength_vectors,
-          (unsigned long long)strength_mismatches,(unsigned long long)strength_handoff_mismatches);
- (void)r;
-}
-
-static struct hfn strength_entry=R("mac32_native_studio_light_strength",strength_loop);
-static struct hfn verify_strength_entry=R("mac32_verify_studio_light_strength",verify_strength_loop);
-
 static void studio_branch(g32 at,uint8_t opcode,g32 target)
 {
  uint8_t *p=G2H(at);
@@ -683,67 +566,11 @@ static void studio_branch(g32 at,uint8_t opcode,g32 target)
  memcpy(p+1,&rel,4);
 }
 
-static int install_strength_loop(g32 render,g32 strength,int verify)
+static int sse_rounding_supported(void)
 {
- const uint8_t setup[]={
-  0x83,0x78,0x50,0x00,0x7e,0x52,0x8b,0x8b,0xa3,0xa2,0x17,0x00,0x8b,0x50,0x58,0x01,
-  0xca,0x03,0x48,0x54,0x89,0x4d,0xa8,0x31,0xf6,0x8d,0xbb,0x9f,0xca,0x1a,0x00,0x66,
-  0x2e,0x0f,0x1f,0x84,0x00,0x00,0x00,0x00,0x00
- };
- const uint8_t loop[]={
-  0x89,0x55,0xb4,0x8b,0x45,0xa8,0x0f,0xb6,0x04,0x30,0x89,0x7c,0x24,0x08,0x89,0x54,
-  0x24,0x04,0x89,0x04,0x24,0xe8,0xf6,0xb5,0xff,0xff,0x8b,0x55,0xb4,0x46,0x83,0xc2,
-  0x0c,0x8b,0x83,0xa7,0xbe,0x17,0x00,0x83,0xc7,0x30,0x3b,0x70,0x50,0x7c,0xd1
- };
- const uint8_t continuation[]={0x83,0x78,0x48,0x00,0x0f,0x8e,0x2a,0x02,0x00,0x00};
- const uint8_t entry[]={
-  0x55,0x53,0x57,0x56,0x83,0xec,0x28,0xe8,0x00,0x00,0x00,0x00,0x58,0x8b,0x4c,0x24,
-  0x3c,0x8b,0x90,0x78,0xd1,0x14,0x00,0x8b,0x12,0x39,0x94,0x88,0x04,0x7c,0x18,0x00,
-  0x8b,0xb0,0x04,0x7e,0x18,0x00,0x0f,0x84,0x0e,0x01,0x00,0x00
- };
- const uint8_t cached_path[]={
-  0x8b,0x4c,0x24,0x3c,0x89,0x94,0x88,0x04,0x7c,0x18,0x00,0x85,0xf6,0x7e,0x50,0x8b,
-  0x54,0x24,0x44,0x8b,0x74,0x24,0x40,0x6b,0xc9,0x24,0x8d,0x8c,0x08,0x1c,0x7e,0x18,
-  0x00,0x83,0xc2,0x0c,0x31,0xff,0x66,0x66,0x2e,0x0f,0x1f,0x84,0x00,0x00,0x00,0x00,
-  0x00,0xd9,0x06,0xd8,0x61,0xf8,0xd9,0x5a,0xf4,0xd9,0x46,0x04,0xd8,0x61,0xfc,0xd9,
-  0x5a,0xf8,0xd9,0x46,0x08,0xd8,0x21,0xd9,0x5a,0xfc,0xc7,0x02,0x00,0x00,0x00,0x00,
-  0x47,0x83,0xc1,0x0c,0x83,0xc2,0x10,0x3b,0xb8,0x04,0x7e,0x18,0x00,0x7c,0xd2,0x83,
-  0xc4,0x28,0x5e,0x5f,0x5b,0x5d,0xc3
- };
- g32 at=render+0x2b0,resume=render+0x2df;
- if(!strength || strength!=render-0x4740 ||
-    memcmp(G2H(at-sizeof setup),setup,sizeof setup) ||
-    memcmp(G2H(at),loop,sizeof loop) || memcmp(G2H(resume),continuation,sizeof continuation) ||
-    memcmp(G2H(strength),entry,sizeof entry) ||
-    memcmp(G2H(strength+0x12f),cached_path,sizeof cached_path))return 0;
-
- original_strength=strength;
- strength_pic=strength+0xc;
- g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
- g32 reference=wrapper+0x100;
- memcpy(G2H(reference),loop,sizeof loop);
- studio_branch(reference+0x15,0xe8,strength);
- studio_branch(reference+sizeof loop,0xe9,verify ? wrapper : resume);
-
- uint8_t *p=G2H(wrapper);
- const uint8_t push_regs[]={0x60,0x54};
- const uint8_t pop_args[]={0x83,0xc4,0x04};
- memcpy(p,push_regs,sizeof push_regs);
- studio_branch(wrapper+2,0xe8,hfn_stub(verify ? &verify_strength_entry : &strength_entry));
- memcpy(p+7,pop_args,sizeof pop_args);
- if(verify) {
-  p[10]=0x61;
-  studio_branch(wrapper+11,0xe9,resume);
- } else {
-  const uint8_t check_result[]={0x85,0xc0,0x74,0x06,0x61};
-  memcpy(p+10,check_result,sizeof check_result);
-  studio_branch(wrapper+15,0xe9,resume);
-  p[20]=0x61;
-  studio_branch(wrapper+21,0xe9,reference);
- }
- studio_branch(at,0xe9,verify ? reference : wrapper);
- fprintf(stderr,"[studio-light-strength] %s enabled\n",verify ? "shadow verification" : "native loop");
- return 1;
+ uint16_t x87;
+ __asm__ volatile("fnstcw %0" : "=m"(x87));
+ return !(x87&0x0c00) && !(_mm_getcsr()&0xe040);
 }
 
 enum { STUDIO_NORMAL_CAPACITY=2048, STUDIO_NORMAL_WARMUP=16 };
@@ -889,7 +716,7 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
  if(!pthread_main_np() || normal_disabled)return;
  int meshes=*(int *)G2H(studio+0x48),count=*(int *)G2H(studio+0x5c);
  if(meshes<=0 || meshes>STUDIO_NORMAL_CAPACITY || count<0 || count>STUDIO_NORMAL_CAPACITY ||
-    (cw&0x0f3f)!=0x033f || !strength_rounding_supported())goto fallback;
+    (cw&0x0f3f)!=0x033f || !sse_rounding_supported())goto fallback;
 
  g32 output=*(g32 *)G2H(pic+0x1aca97),render_cvar=*(g32 *)G2H(pic+0x1489b7);
  g32 entity=*(g32 *)G2H(*(g32 *)G2H(frame-0x6c));
@@ -1157,15 +984,11 @@ static int apply(struct image *img)
  const char *verify_enabled=getenv("MAC32_STUDIO_TRANSFORM_VERIFY");
  int verify_transform_mode=verify_enabled&&!strcmp(verify_enabled,"1");
  use_transform|=verify_transform_mode;
- const char *strength_enabled=getenv("MAC32_STUDIO_LIGHT_STRENGTH");
- const char *strength_verify=getenv("MAC32_STUDIO_LIGHT_STRENGTH_VERIFY");
- int verify_strength_mode=strength_verify&&!strcmp(strength_verify,"1");
- int use_strength=verify_strength_mode || (strength_enabled&&!strcmp(strength_enabled,"1"));
  const char *normal_enabled=getenv("MAC32_STUDIO_NORMALS");
  const char *normal_verify_enabled=getenv("MAC32_STUDIO_NORMALS_VERIFY");
  int verify_normal_mode=normal_verify_enabled&&!strcmp(normal_verify_enabled,"1");
  int use_normals=verify_normal_mode || (normal_enabled&&!strcmp(normal_enabled,"1"));
- if(!use_cache&&!use_mesh&&!use_transform&&!use_strength&&!use_normals)return PATCH_OFF;
+ if(!use_cache&&!use_mesh&&!use_transform&&!use_normals)return PATCH_OFF;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};
@@ -1175,10 +998,6 @@ static int apply(struct image *img)
  /* Each optional loop validates its own complete site before writing. A failed
   * validation should skip that feature, not make apply() report failure after
   * another requested feature has already been installed. */
- if(use_strength) {
-  if(install_strength_loop(render,macho_local_sym(img,"_R_LightStrength"),verify_strength_mode))installed++;
-  else fprintf(stderr,"[studio-strength] skipped (site validation failed)\n");
- }
  if(use_normals) {
   if(install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),
                          macho_local_sym(img,"_R_StudioChrome"),verify_normal_mode))installed++;
@@ -1259,5 +1078,5 @@ static int apply(struct image *img)
 }
 const struct guest_patch patch_goldsrc_lambert={
  .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
- .game="GoldSrc",.what="optional Lambert cache/native studio mesh, vertex transform, light strength and normal lighting",.apply=apply,
+ .game="GoldSrc",.what="optional Lambert cache/native studio mesh, vertex transform and normal lighting",.apply=apply,
 };

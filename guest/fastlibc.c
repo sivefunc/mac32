@@ -565,3 +565,135 @@ int mac32_fast_interpolate_angles(float *start, float *end, float *out, float pa
 	for (int i = 0; i < 3; i++) out[i] = r[i];
 	return 1;
 }
+
+// ---- the light on models (patches/goldsrc_light.c) ----
+// GoldSrc's own functions with doubles in place of x87's 80 bits, every operation in the same order.
+
+struct texinfo { float s[4], t[4]; };
+struct surface {
+	int a[2], flags, b[2];
+	short from[2], extents[2];
+	int c[4];
+	struct texinfo *texinfo;
+	int d[3];
+	unsigned char styles[4];
+	int e[5];
+	unsigned char *samples;
+	int f;
+};
+struct node {
+	int contents, a[8];
+	const float *plane;
+	struct node *children[2];
+	unsigned short first, count;
+};
+typedef char surface_size[sizeof(struct surface) == 0x5c && __builtin_offsetof(struct surface, texinfo) == 0x2c && __builtin_offsetof(struct surface, styles) == 0x3c && __builtin_offsetof(struct surface, samples) == 0x54 ? 1 : -1];
+typedef char node_size[__builtin_offsetof(struct node, plane) == 0x24 && __builtin_offsetof(struct node, count) == 0x32 ? 1 : -1];
+
+// Which child of the node the line starts in. 1 if it crosses the plane, at mid.
+static inline int crosses(const struct node *node, const float *start, const float *end, int *side, float *mid)
+{
+	const float *plane = node->plane;
+	__m128d x = _mm_cvtps_pd(_mm_unpacklo_ps(_mm_load_ss(start), _mm_load_ss(end))),
+	        y = _mm_cvtps_pd(_mm_unpacklo_ps(_mm_load_ss(start + 1), _mm_load_ss(end + 1))),
+	        z = _mm_cvtps_pd(_mm_unpacklo_ps(_mm_load_ss(start + 2), _mm_load_ss(end + 2)));
+	__m128d d = _mm_sub_pd(_mm_add_pd(_mm_add_pd(_mm_mul_pd(x, _mm_set1_pd(plane[0])), _mm_mul_pd(y, _mm_set1_pd(plane[1]))),
+	                                  _mm_mul_pd(z, _mm_set1_pd(plane[2]))), _mm_set1_pd(plane[3]));
+	int behind = _mm_movemask_pd(_mm_cmplt_pd(d, _mm_setzero_pd()));	// 1: the start, 2: the end
+	*side = behind & 1;
+	if (behind == 0 || behind == 3) return 0;
+	double front = _mm_cvtsd_f64(d), part = front / (front - _mm_cvtsd_f64(_mm_unpackhi_pd(d, d)));
+	for (int i = 0; i < 3; i++) mid[i] = (float)(((double)end[i] - start[i]) * part + start[i]);
+	return 1;
+}
+// Is the point on the surface? at: where, from the surface's corner
+static inline int on_surface(const struct surface *s, const float *mid, int *at)
+{
+	const float *u = s->texinfo->s, *v = s->texinfo->t;
+#define BOTH(i) _mm_cvtps_pd(_mm_unpacklo_ps(_mm_load_ss(u + i), _mm_load_ss(v + i)))
+	__m128d d = _mm_add_pd(_mm_add_pd(_mm_add_pd(_mm_mul_pd(_mm_set1_pd(mid[0]), BOTH(0)), _mm_mul_pd(_mm_set1_pd(mid[1]), BOTH(1))),
+	                                  _mm_mul_pd(_mm_set1_pd(mid[2]), BOTH(2))), BOTH(3));
+#undef BOTH
+	__m128i whole = _mm_cvttpd_epi32(d);
+	at[0] = _mm_cvtsi128_si32(whole) - s->from[0];
+	at[1] = _mm_cvtsi128_si32(_mm_shuffle_epi32(whole, 1)) - s->from[1];
+	return at[0] >= 0 && at[1] >= 0 && at[0] <= s->extents[0] && at[1] <= s->extents[1];
+}
+
+struct lights { float *spot; const float **plane; char *client; const int *styles; };	// lightspot, lightplane, cl, d_lightstylevalue
+enum { WORLDMODEL = 0x1a34ec, SURFACES = 0xb4 };
+
+// RecursiveLightPoint: 0 and no colour if the line meets nothing lit
+int mac32_fast_light_point(const struct lights *g, unsigned *colour, const struct node *node, const float *start, const float *end)
+{
+	float mid[3], from[3];
+	int side;
+	for (;; node = node->children[side]) {
+		if (node->contents < 0) break;
+		if (!crosses(node, start, end, &side, mid)) continue;
+		if (mac32_fast_light_point(g, colour, node->children[side], start, mid)) return 1;
+		for (int i = 0; i < 3; i++) g->spot[i] = mid[i];
+		*g->plane = node->plane;
+		const struct surface *s = *(const struct surface **)(*(char **)(g->client + WORLDMODEL) + SURFACES) + node->first;
+		for (int n = node->count; n--; s++) {
+			int at[2];
+			if ((s->flags & 0x20) || !on_surface(s, mid, at)) continue;
+			if (!s->samples) { colour[0] = colour[1] = colour[2] = colour[3] = 0; return 0; }
+			int width = (s->extents[0] >> 4) + 1, size = width * ((s->extents[1] >> 4) + 1) * 3;
+			const unsigned char *sample = s->samples + 3 * ((at[1] >> 4) * width + (at[0] >> 4));
+			unsigned r = 0, g8 = 0, b = 0;
+			for (int i = 0; i < 4 && s->styles[i] != 255; i++, sample += size) {
+				unsigned scale = (unsigned)g->styles[s->styles[i]];
+				r += sample[0] * scale, g8 += sample[1] * scale, b += sample[2] * scale;
+			}
+			r >>= 8;
+			colour[0] = r ? r : 1, colour[1] = g8 >> 8, colour[2] = b >> 8, colour[3] = 0;
+			return 1;
+		}
+		for (int i = 0; i < 3; i++) from[i] = mid[i];
+		start = from;
+		side ^= 1;
+	}
+	colour[0] = colour[1] = colour[2] = colour[3] = 0;
+	return 0;
+}
+
+// SurfaceAtPoint: the first surface the line meets
+const struct surface *mac32_fast_surface_at(const char *model, const struct node *node, const float *start, const float *end)
+{
+	float mid[3], from[3];
+	int side;
+	for (;; node = node->children[side]) {
+		if (node->contents < 0) return 0;
+		if (!crosses(node, start, end, &side, mid)) continue;
+		const struct surface *s = mac32_fast_surface_at(model, node->children[side], start, mid);
+		if (s) return s;
+		s = *(const struct surface **)(model + SURFACES) + node->first;
+		for (int n = node->count; n--; s++) {
+			int at[2];
+			if (on_surface(s, mid, at)) return s;
+		}
+		for (int i = 0; i < 3; i++) from[i] = mid[i];
+		start = from;
+		side ^= 1;
+	}
+}
+
+// The loop of R_GLStudioDrawPoints that calls R_LightStrength for every point.
+struct strengths { const int *now; int *ages; const int *count; const float (*lights)[3][3]; void (*original)(int bone, const float *point, float *out); };
+void mac32_fast_light_strengths(const struct strengths *g, const unsigned char *bones, const float *points, float *out, int n)
+{
+	int now = *g->now, count = *g->count;
+	if (count <= 0) {
+		for (int i = 0; i < n; i++) g->ages[bones[i]] = now;
+		return;
+	}
+	for (int i = 0; i < n; i++, points += 3, out += 12) {
+		int bone = bones[i];
+		if (g->ages[bone] != now) { g->original(bone, points, out); continue; }
+		for (int k = 0; k < count; k++) {
+			for (int j = 0; j < 3; j++) out[4 * k + j] = points[j] - g->lights[bone][k][j];
+			out[4 * k + 3] = 0;
+		}
+	}
+}

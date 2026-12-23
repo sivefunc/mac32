@@ -51,8 +51,6 @@ static const struct function engine[] = {
 	{ "_AngleVectors", 0x24bd0, 0x1d0, PRIVATE | FROM_FILE },
 	{ "_R_CullBox", 0xc5640, 0x60, PRIVATE },
 	{ "_SurfaceAtPoint", 0x2cd90, 0x250, PRIVATE },
-	{ "_RecursiveLightPoint", 0xdcb80, 0x390, PRIVATE | FROM_FILE },
-	{ "_R_LightVec", 0xdcf10, 0xd0, PRIVATE },
 	{ "_R_StudioSetupLighting", 0x3a5f0, 0x180, 0 },
 	{ "_R_StudioEntityLight", 0x3c740, 0x280, 0 },
 	{ "_R_StudioDynamicLight", 0x3bc80, 0xac0, 0 },
