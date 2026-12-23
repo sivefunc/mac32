@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <pthread.h>
 
 typedef uint32_t g32;	// a guest (32-bit) address
 
@@ -51,6 +52,21 @@ const char *guestprof_note(const char *call);
 void guestprof_from(g32 ret);
 // names the host work in progress for the profile; returns what it replaces
 static inline const char *guestprof_enter(const char *call) { return __builtin_expect(guestprof_on, 0) ? guestprof_note(call) : 0; }
+
+// pthread_main_np, without the call: every host call asks this several times.
+// The first word of a thread's data is what pthread_self returns.
+static inline int on_main_thread(void)
+{
+#ifdef __x86_64__
+	static uintptr_t main_thread;
+	uintptr_t self;
+	__asm__("movq %%gs:0, %0" : "=r"(self));
+	if (__builtin_expect(!main_thread, 0) && pthread_main_np()) main_thread = self;
+	return self == main_thread;
+#else
+	return pthread_main_np();
+#endif
+}
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);
 void cpu_guest_stack_bounds(g32 *lo, g32 *hi);

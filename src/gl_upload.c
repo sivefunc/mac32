@@ -55,7 +55,7 @@ static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 	const void *pixels = G2H(A(8));
 	int texel = A(7) != GL_UNSIGNED_BYTE ? 0 : A(6) == GL_RGBA || A(6) == GL_BGRA ? 4 : A(6) == GL_RGB || A(6) == GL_BGR ? 3 : 0;
 	int stream = 0;
-	if (enabled() && texel && A(8) && pthread_main_np() && width > 0 && height > 0 &&
+	if (enabled() && texel && A(8) && on_main_thread() && width > 0 && height > 0 &&
 	    width <= 1024 && height <= 1024 && width * height * texel <= MAX_BYTES) {
 		CGLContextObj context = CGLGetCurrentContext();
 		if (context && context != known) learn(context);

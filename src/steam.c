@@ -23,7 +23,7 @@ g32 hfn_stub(struct hfn *f);
 static void *steamclient;
 static pthread_mutex_t lk = PTHREAD_RECURSIVE_MUTEX_INITIALIZER;
 
-static void *sc_sym(const char *name)
+static void *find_in_client(const char *name)
 {
 	if (!steamclient) {
 		char p[1024];
@@ -37,6 +37,8 @@ static void *sc_sym(const char *name)
 	if (!f) die("steamclient.dylib has no %s", name);
 	return f;
 }
+// The library stays loaded, so each caller looks a function up once
+#define sc_sym(name) ({ static void *found; found ? found : (found = find_in_client(name)); })
 
 // ---- interface proxies -------------------------------------------------------
 // ---- older interface versions ------------------------------------------------
@@ -694,7 +696,7 @@ static int picture_here(void *self, uint32_t *args, struct hres *r)
 
 static void something_changed(uint64_t player)
 {
-	if (pthread_main_np())
+	if (on_main_thread())
 		for (int i = 0; i < 1024; i++) if (answers[i].about == player) answers[i].until = 0, answers[i].changed = answers[i].asked;
 }
 
@@ -735,7 +737,7 @@ static void leave(void *fn, const struct smethod *m, const char *name, uint32_t 
 	pthread_mutex_lock(&lk);
 	interface_n = 0;
 	pthread_mutex_unlock(&lk);
-	if (pthread_main_np()) for (int i = 0; i < 1024; i++) answers[i].asked = 0;
+	if (on_main_thread()) for (int i = 0; i < 1024; i++) answers[i].asked = 0;
 }
 
 // Every frame a game lets Steam work, collects its news and, when it is a server,
@@ -772,7 +774,9 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 	void *fn = (*(void ***)self)[h->size];
 	if (strstr(h->name, "SteamMatchMakingServers") && server_browser(m, fn, self, args, r)) return;
 	if (strchr(m->sig, 'X')) die("Steam method %s is not bridged yet (signature %s)", h->name, m->sig);
-	if (getenv("MAC32_STEAMARGS") && strstr(m->name, getenv("MAC32_STEAMARGS")))
+	static const char *shown_args;
+	if (!shown_args) shown_args = getenv("MAC32_STEAMARGS") ?: "";
+	if (*shown_args && strstr(m->name, shown_args))
 		fprintf(stderr, "[steamargs] %s: %08x %08x %08x %08x %08x %08x\n", m->name, args[1], args[2], args[3], args[4], args[5], args[6]);
 	if (m->sig[0] == 'I') {
 		const char *ver = m->ver_arg ? G2H(args[slot_of(m->sig, m->ver_arg)]) : "?";
@@ -785,9 +789,9 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 		if (generic) keep_interface(self, args[1], args[2], ver, (g32)r->rax);
 		return;
 	}
-	int q = pthread_main_np() ? question_of(m) : -1;
+	int q = on_main_thread() ? question_of(m) : -1;
 	if (q >= 0) { ask_or_remember((enum question)q, fn, m, self, h->name, args, r); return; }
-	if (pthread_main_np() && m->name[0] == 'G' && !strcmp(m->name, "GetImageRGBA") && picture_here(self, args, r)) return;
+	if (on_main_thread() && m->name[0] == 'G' && !strcmp(m->name, "GetImageRGBA") && picture_here(self, args, r)) return;
 	if (!strcmp(m->name, "BReleaseSteamPipe") || !strcmp(m->name, "ReleaseUser")) { leave(fn, m, h->name, args, r); return; }
 	if (!rests(m, fn, self, h->name, args, r)) call_sig(fn, m->sig, h->name, args, r);
 }
@@ -810,7 +814,7 @@ static void t_Steam_BGetCallback(uint32_t *args, struct hres *r)
 	int (*f)(int32_t, struct host_msg *) = sc_sym("Steam_BGetCallback");
 	static __thread struct { uint32_t pipe; uint64_t at; } nothing[2];	// a player's and a server's
 	unsigned which = A(0) & 1;
-	if (pthread_main_np()) read_mail(seconds());
+	if (on_main_thread()) read_mail(seconds());
 	if (nothing[which].at && nothing[which].pipe == A(0) && nanoseconds() - nothing[which].at < REST) { RET(0); return; }
 	struct host_msg m;
 	int ok = f((int32_t)A(0), &m) & 0xff;

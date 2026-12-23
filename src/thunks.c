@@ -287,12 +287,15 @@ int trace_match(const char *name)
 
 // the last host calls of each thread, printed by the crash handler
 #define RING 32
-static __thread uint32_t ring[RING], ring_n;
+static struct calls { uint32_t ring[RING], n; } main_calls;
+static __thread struct calls thread_calls;
+static inline struct calls *calls(void) { return on_main_thread() ? &main_calls : &thread_calls; }	// a __thread one takes a call to find
 void print_recent_calls(void)
 {
 	fprintf(stderr, "  last host calls on this thread (oldest first):\n   ");
-	for (uint32_t i = ring_n > RING ? ring_n - RING : 0; i < ring_n; i++)
-		fprintf(stderr, " %s", table[ring[i % RING]]->name);
+	const struct calls *c = calls();
+	for (uint32_t i = c->n > RING ? c->n - RING : 0; i < c->n; i++)
+		fprintf(stderr, " %s", table[c->ring[i % RING]]->name);
 	fprintf(stderr, "\n");
 }
 
@@ -342,7 +345,8 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	guestprof_enter("(gl flush)");
 	if (!(h->gl_class & GL_LEAVES_QUEUE)) gl_batch_before(h->name);
 	guestprof_enter(h->name);
-	ring[ring_n++ % RING] = idx;
+	struct calls *c = calls();
+	c->ring[c->n++ % RING] = idx;
 	if (trace_calls && trace_match(h->name)) fprintf(stderr, "[call] %s\n", h->name);
 	uint32_t qres = 0;
 	int cached = h->gl && gl_state_cache_query(h->name, args, &qres);
@@ -360,7 +364,7 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 	if (profile_calls) {
 		uint64_t after = profile_now();
 		profile_count[idx]++; profile_ns[idx] += after - before;
-		if (!(ring_n & 4095)) profile_report(after);
+		if (!(c->n & 4095)) profile_report(after);
 	}
 }
 

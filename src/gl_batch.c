@@ -362,7 +362,7 @@ static void unknown_gl_call(void) { text_arrays_reset(); draw_state_changed(); }
 // Answers asked of GL stay true while this returns the same number. 0: ask again.
 uint32_t gl_batch_draw_state(void)
 {
-	return batch_on() && pthread_main_np() && !compiling_list && !atomic_load(&filt_foreign) ? draw_epoch : 0;
+	return batch_on() && on_main_thread() && !compiling_list && !atomic_load(&filt_foreign) ? draw_epoch : 0;
 }
 
 static int vgui_text_arrays(void)
@@ -1097,7 +1097,7 @@ void gl_batch_before(const char *name)
 	if(!batch_on())return;
 	if(!rec || !have_owner || !atomic_load(&rec->active))return;
 	if(rec->write==rec_base)return;
-	if(!pthread_main_np())return;
+	if(!on_main_thread())return;
 	if(bstats_on())bstats_trigger(name);
 	CGLContextObj current=CGLGetCurrentContext();
 	if(current!=context)CGLSetCurrentContext(context);
@@ -1108,7 +1108,7 @@ void gl_batch_before(const char *name)
 int gl_batch_queue_upload(const uint32_t *args)
 {
 	if (!batch_on() || !rec || !have_owner || compiling_list || !atomic_load(&rec->active)) return 0;
-	if (!pthread_main_np() || CGLGetCurrentContext() != context) return 0;
+	if (!on_main_thread() || CGLGetCurrentContext() != context) return 0;
 	struct command *next = G2H(rec->write);
 	struct strip strip;
 	if (next >= rec->commands + CAPACITY || !lightmaps_take(args, &strip)) return 0;
@@ -1129,14 +1129,14 @@ static GLuint texture_bound(void)
 }
 void gl_batch_texture_changed(void)
 {
-	if (batch_on() && pthread_main_np()) lightmaps_forget(texture_bound());
+	if (batch_on() && on_main_thread()) lightmaps_forget(texture_bound());
 }
 
 // Serve repeated fog/matrix queries without a round-trip into the GL engine.
 int gl_state_cache_query(const char *name,const uint32_t *args,uint32_t *out)
 {
 	if(!batch_on())return 0;
-	if(!pthread_main_np())return 0;
+	if(!on_main_thread())return 0;
 	if(!strcmp(name,"_glIsEnabled") && args[0]==GL_FOG) {
 		cache_use(CGLGetCurrentContext());
 		if(fog_valid) { *out=(uint32_t)fog_value; return 1; }
@@ -1213,7 +1213,7 @@ static void texture_call(const char *name, const uint32_t *args)
 void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 {
 	if(!batch_on())return;
-	if(!pthread_main_np()) {
+	if(!on_main_thread()) {
 		if(h->gl && (h->gl_class&(GL_KEEPS_FILTER|GL_KEEPS_ARRAYS))!=(GL_KEEPS_FILTER|GL_KEEPS_ARRAYS)) atomic_store(&filt_foreign,1);
 		return;
 	}
