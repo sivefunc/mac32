@@ -50,7 +50,8 @@ try:
     # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
     deadline = time.monotonic()+60
     play_re = re.compile(rf'Playing demo from {re.escape(recording.name)}\.', re.I)
-    map_re = re.compile(r'Server\s+#\s*\d+', re.I)
+    # HLTV recordings may lack the server number, but show what the recorded server sent.
+    map_re = re.compile(r'Server\s+#\s*\d+|Server tried to send invalid command', re.I)
     error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.I)
     playback_seen = False
     map_seen = False
