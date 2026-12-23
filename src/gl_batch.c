@@ -244,31 +244,14 @@ static int matrix_mutator(const char *n)
 // this state while recording is active; any other GL call that reaches the host
 // bridge resets it (see gl_batch_after), as do context switches.
 enum { FILT_CAPS=24, FILT_UNITS=8 };
-enum {
-	DIRTY_CAPS = 1 << 0,
-	DIRTY_TEX2D = 1 << 1,
-	DIRTY_ENV = 1 << 2,
-	DIRTY_DEPTHMASK = 1 << 3,
-	DIRTY_BLEND = 1 << 4,
-	DIRTY_ALPHA = 1 << 5,
-	DIRTY_DEPTHFUNC = 1 << 6,
-	DIRTY_CULLFACE = 1 << 7,
-	DIRTY_SHADE = 1 << 8,
-};
 static struct {
-	GLenum cap_id[FILT_CAPS]; int8_t cap_val[FILT_CAPS], real_cap_val[FILT_CAPS]; int ncaps;
-	int8_t tex2d[FILT_UNITS], real_tex2d[FILT_UNITS];
-	GLuint bound[FILT_UNITS]; int8_t bound_ok[FILT_UNITS];
-	int8_t env_ok[FILT_UNITS], real_env_ok[FILT_UNITS]; GLint env_mode[FILT_UNITS], real_env_mode[FILT_UNITS];
+	GLenum cap_id[FILT_CAPS]; int8_t cap_val[FILT_CAPS]; int ncaps;
+	int8_t tex2d[FILT_UNITS]; GLuint bound[FILT_UNITS]; int8_t bound_ok[FILT_UNITS];
+	int8_t env_ok[FILT_UNITS]; GLint env_mode[FILT_UNITS];
 	GLenum unit; int8_t unit_ok;		// the unit the game chose
 	GLenum real_unit; int8_t real_unit_ok;	// and the one GL has; see use_unit
-	int8_t depthmask, real_depthmask;
-	GLenum depthfunc, real_depthfunc, cullface, real_cullface, shade, real_shade;
-	GLenum blend_s, blend_d, real_blend_s, real_blend_d, alpha_f, real_alpha_f;
-	uint32_t alpha_ref, real_alpha_ref;
-	int8_t depthfunc_ok, real_depthfunc_ok, cullface_ok, real_cullface_ok, shade_ok, real_shade_ok;
-	int8_t blend_ok, real_blend_ok, alpha_ok, real_alpha_ok;
-	uint32_t dirty;
+	int8_t depthmask; GLenum depthfunc, cullface, shade; GLenum blend_s, blend_d, alpha_f; uint32_t alpha_ref;
+	int8_t depthfunc_ok, cullface_ok, shade_ok, blend_ok, alpha_ok;
 	CGLContextObj ctx;
 } filt;
 static uint64_t filt_skipped, filt_issued, filt_issued_at_begin;
@@ -284,145 +267,28 @@ static void use_unit(void)
 	if(!filt.unit_ok || (filt.real_unit_ok && filt.real_unit==filt.unit)) return;
 	glActiveTexture(filt.unit); filt.real_unit=filt.unit; filt.real_unit_ok=1;
 }
-static void set_real_unit(int u)
-{
-	GLenum want = (GLenum)(GL_TEXTURE0 + u);
-	if (filt.real_unit_ok && filt.real_unit == want) return;
-	glActiveTexture(want); filt.real_unit = want; filt.real_unit_ok = 1;
-}
-static void commit_state(void)
-{
-	uint32_t d = filt.dirty;
-	if (!d) return;
-	filt.dirty = 0;
-	if (d & DIRTY_CAPS) {
-		for (int i = 0; i < filt.ncaps; i++) {
-			if (filt.cap_val[i] >= 0 && filt.cap_val[i] != filt.real_cap_val[i]) {
-				walls_draw();
-				if (filt.cap_val[i]) glEnable(filt.cap_id[i]); else glDisable(filt.cap_id[i]);
-				filt.real_cap_val[i] = filt.cap_val[i];
-				filt_issued++;
-			}
-		}
-	}
-	if (d & (DIRTY_TEX2D | DIRTY_ENV)) {
-		for (int u = 0; u < FILT_UNITS; u++) {
-			if ((d & DIRTY_TEX2D) && filt.tex2d[u] >= 0 && filt.tex2d[u] != filt.real_tex2d[u]) {
-				walls_draw();
-				set_real_unit(u);
-				if (filt.tex2d[u]) glEnable(GL_TEXTURE_2D); else glDisable(GL_TEXTURE_2D);
-				filt.real_tex2d[u] = filt.tex2d[u];
-				filt_issued++;
-			}
-			if ((d & DIRTY_ENV) && filt.env_ok[u] && (!filt.real_env_ok[u] || filt.env_mode[u] != filt.real_env_mode[u])) {
-				walls_draw();
-				set_real_unit(u);
-				glTexEnvi(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, filt.env_mode[u]);
-				filt.real_env_mode[u] = filt.env_mode[u];
-				filt.real_env_ok[u] = 1;
-				filt_issued++;
-			}
-		}
-	}
-	if ((d & DIRTY_DEPTHMASK) && filt.depthmask >= 0 && filt.depthmask != filt.real_depthmask) {
-		walls_draw();
-		glDepthMask((GLboolean)filt.depthmask);
-		filt.real_depthmask = filt.depthmask;
-		filt_issued++;
-	}
-	if ((d & DIRTY_BLEND) && filt.blend_ok && (!filt.real_blend_ok || filt.blend_s != filt.real_blend_s || filt.blend_d != filt.real_blend_d)) {
-		walls_draw();
-		glBlendFunc(filt.blend_s, filt.blend_d);
-		filt.real_blend_s = filt.blend_s; filt.real_blend_d = filt.blend_d; filt.real_blend_ok = 1;
-		filt_issued++;
-	}
-	if ((d & DIRTY_ALPHA) && filt.alpha_ok && (!filt.real_alpha_ok || filt.alpha_f != filt.real_alpha_f || filt.alpha_ref != filt.real_alpha_ref)) {
-		walls_draw();
-		glAlphaFunc(filt.alpha_f, fbits(filt.alpha_ref));
-		filt.real_alpha_f = filt.alpha_f; filt.real_alpha_ref = filt.alpha_ref; filt.real_alpha_ok = 1;
-		filt_issued++;
-	}
-	if ((d & DIRTY_DEPTHFUNC) && filt.depthfunc_ok && (!filt.real_depthfunc_ok || filt.depthfunc != filt.real_depthfunc)) {
-		walls_draw();
-		glDepthFunc(filt.depthfunc);
-		filt.real_depthfunc = filt.depthfunc; filt.real_depthfunc_ok = 1;
-		filt_issued++;
-	}
-	if ((d & DIRTY_CULLFACE) && filt.cullface_ok && (!filt.real_cullface_ok || filt.cullface != filt.real_cullface)) {
-		walls_draw();
-		glCullFace(filt.cullface);
-		filt.real_cullface = filt.cullface; filt.real_cullface_ok = 1;
-		filt_issued++;
-	}
-	if ((d & DIRTY_SHADE) && filt.shade_ok && (!filt.real_shade_ok || filt.shade != filt.real_shade)) {
-		walls_draw();
-		glShadeModel(filt.shade);
-		filt.real_shade = filt.shade; filt.real_shade_ok = 1;
-		filt_issued++;
-	}
-}
-static void filt_reset(void) { CGLContextObj c=filt.ctx; memset(&filt,0,sizeof filt); filt.ctx=c; for(int i=0;i<FILT_UNITS;i++){filt.tex2d[i]=-1;filt.real_tex2d[i]=-1;} filt.depthmask=-1; filt.real_depthmask=-1; }
+static void filt_reset(void) { CGLContextObj c=filt.ctx; memset(&filt,0,sizeof filt); filt.ctx=c; for(int i=0;i<FILT_UNITS;i++){filt.tex2d[i]=-1;filt.depthmask=-1;} }
 static int filt_unit(void) { return filt.unit_ok && filt.unit>=GL_TEXTURE0 && filt.unit<GL_TEXTURE0+FILT_UNITS ? (int)(filt.unit-GL_TEXTURE0) : -1; }
-static int deferrable_cap(GLenum cap)
+// Returns 1 when the call must be issued. Per-unit state is tracked only once the active unit is known.
+static int filt_enable(GLenum cap,int on)
 {
-	switch(cap) {
-	case GL_BLEND: case GL_ALPHA_TEST: case GL_DEPTH_TEST: case GL_CULL_FACE:
-	case GL_FOG: case GL_LIGHTING: case GL_SCISSOR_TEST: case GL_STENCIL_TEST:
-	case GL_POLYGON_OFFSET_FILL: case GL_POLYGON_OFFSET_LINE: case GL_POLYGON_OFFSET_POINT:
-	case GL_COLOR_MATERIAL: case GL_NORMALIZE: case GL_LINE_SMOOTH: case GL_POINT_SMOOTH:
-	case GL_POLYGON_SMOOTH:
-		return 1;
-	default:
-		return 0;
+	int8_t *slot=NULL;
+	switch(cap) { // Also separate for each texture unit, but too rare to track.
+	case GL_TEXTURE_1D: case GL_TEXTURE_3D: case GL_TEXTURE_CUBE_MAP: case GL_TEXTURE_RECTANGLE_ARB:
+	case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q: return 1;
 	}
-}
-static int deferrable_env_mode(GLint v)
-{
-	switch(v) {
-	case GL_MODULATE: case GL_DECAL: case GL_BLEND: case GL_REPLACE: case GL_ADD: case GL_COMBINE:
-		return 1;
-	default:
-		return 0;
-	}
-}
-// Returns 1 when the call must be issued immediately (not deferred).
-static int filt_enable(GLenum cap,int on,int in_begin)
-{
-	if(in_begin) return 1;
 	if(cap==GL_TEXTURE_2D) {
 		int u=filt_unit(); if(u<0) return 1;
-		if(filt.tex2d[u]==on) { filt_skipped++; return 0; }
-		filt.tex2d[u]=(int8_t)on;
-		if(filt.tex2d[u]!=filt.real_tex2d[u]) filt.dirty|=DIRTY_TEX2D;
-		return 0;
-	}
-	if(!deferrable_cap(cap)) {
-		switch(cap) { // Also separate for each texture unit, but too rare to track.
-		case GL_TEXTURE_1D: case GL_TEXTURE_3D: case GL_TEXTURE_CUBE_MAP: case GL_TEXTURE_RECTANGLE_ARB:
-		case GL_TEXTURE_GEN_S: case GL_TEXTURE_GEN_T: case GL_TEXTURE_GEN_R: case GL_TEXTURE_GEN_Q: return 1;
-		}
-		int8_t *slot=NULL;
+		slot=&filt.tex2d[u];
+	} else {
 		for(int i=0;i<filt.ncaps;i++) if(filt.cap_id[i]==cap) { slot=&filt.cap_val[i]; break; }
 		if(!slot) {
 			if(filt.ncaps>=FILT_CAPS) return 1;
-			filt.cap_id[filt.ncaps]=cap; filt.cap_val[filt.ncaps]=-1; filt.real_cap_val[filt.ncaps]=-1;
-			slot=&filt.cap_val[filt.ncaps++];
+			filt.cap_id[filt.ncaps]=cap; filt.cap_val[filt.ncaps]=-1; slot=&filt.cap_val[filt.ncaps++];
 		}
-		if(*slot==on) { filt_skipped++; return 0; }
-		*slot=(int8_t)on; filt.real_cap_val[slot - filt.cap_val]=(int8_t)on;
-		return 1;
 	}
-	int idx=-1;
-	for(int i=0;i<filt.ncaps;i++) if(filt.cap_id[i]==cap) { idx=i; break; }
-	if(idx<0) {
-		if(filt.ncaps>=FILT_CAPS) return 1;
-		idx=filt.ncaps++;
-		filt.cap_id[idx]=cap; filt.cap_val[idx]=-1; filt.real_cap_val[idx]=-1;
-	}
-	if(filt.cap_val[idx]==on) { filt_skipped++; return 0; }
-	filt.cap_val[idx]=(int8_t)on;
-	if(filt.cap_val[idx]!=filt.real_cap_val[idx]) filt.dirty|=DIRTY_CAPS;
-	return 0;
+	if(*slot==on) return 0;
+	*slot=on; return 1;
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
@@ -529,28 +395,22 @@ static void vgui_text_state(uint32_t color)
 {
 	glEnableClientState(GL_VERTEX_ARRAY);
 	glEnableClientState(GL_TEXTURE_COORD_ARRAY);
-	if (filt_enable(GL_TEXTURE_2D, 1, 0)) { use_unit(); glEnable(GL_TEXTURE_2D); filt_issued++; }
-	if (filt_enable(GL_BLEND, 1, 0)) { use_unit(); glEnable(GL_BLEND); filt_issued++; }
+	if (filt_enable(GL_TEXTURE_2D, 1)) glEnable(GL_TEXTURE_2D);
+	if (filt_enable(GL_BLEND, 1)) glEnable(GL_BLEND);
 	int u = filt_unit();
-	if (u >= 0) {
-		if (!filt.env_ok[u] || filt.env_mode[u] != GL_MODULATE) {
+	if (u < 0 || !filt.env_ok[u] || filt.env_mode[u] != GL_MODULATE) {
+		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
+		if (u >= 0) {
 			filt.env_ok[u] = 1;
 			filt.env_mode[u] = GL_MODULATE;
-			if (!filt.real_env_ok[u] || filt.real_env_mode[u] != GL_MODULATE) filt.dirty |= DIRTY_ENV;
 		}
-	} else {
-		use_unit();
-		glTexEnvf(GL_TEXTURE_ENV, GL_TEXTURE_ENV_MODE, GL_MODULATE);
 	}
 	if (!filt.blend_ok || filt.blend_s != GL_SRC_ALPHA || filt.blend_d != GL_ONE_MINUS_SRC_ALPHA) {
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE_MINUS_SRC_ALPHA);
 		filt.blend_ok = 1;
 		filt.blend_s = GL_SRC_ALPHA;
 		filt.blend_d = GL_ONE_MINUS_SRC_ALPHA;
-		if (!filt.real_blend_ok || filt.real_blend_s != GL_SRC_ALPHA || filt.real_blend_d != GL_ONE_MINUS_SRC_ALPHA)
-			filt.dirty |= DIRTY_BLEND;
 	}
-	commit_state();
-	use_unit();
 	glColor4ub(color, color >> 8, color >> 16, color >> 24);
 }
 
@@ -607,8 +467,7 @@ static const struct command *vgui_text_draw(const struct command *first, const s
 		glDrawArrays(GL_QUADS, 0, glyphs * 4);
 	}
 	if (!array_buffer) vgui_text_pointers(G2H(guest_vertices));
-	if (filt_enable(GL_BLEND, 0, 0)) { use_unit(); glDisable(GL_BLEND); filt_issued++; }
-	if (next >= end) commit_state();
+	if (filt_enable(GL_BLEND, 0)) glDisable(GL_BLEND);
 	if (stats) {
 		bstats_text_glyphs += glyphs;
 		bstats_text_draws++;
@@ -1070,13 +929,11 @@ static void flush(void)
 			if (p->op == OP_UPLOAD) {
 				struct strip strip;
 				memcpy(&strip, p->a, sizeof strip);
-				commit_state();
 				use_unit();
 				lightmaps_send(&strip);
 				continue;
 			}
 			if (p->op == OP_WALL) {
-				commit_state();
 				wall(p, end);
 				if (stats) {
 					bstats_walls++;
@@ -1088,7 +945,6 @@ static void flush(void)
 				continue;
 			}
 			if (p->op == OP_VGUI_TEXT) {
-				commit_state();
 				use_unit();
 				color_known = 0;
 				p = (struct command *)vgui_text_draw(p, end, stats) - 1;
@@ -1131,7 +987,6 @@ static void flush(void)
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
 		case OP_BEGIN:
-			commit_state();
 			use_unit();
 			if (!in_begin && (p->a[0] == GL_QUADS || p->a[0] == GL_TRIANGLES)) {
 				struct command *last = draw_run(p, end, &alone, stats);
@@ -1152,8 +1007,8 @@ static void flush(void)
 			}
 			quads = 0;
 			glEnd(); in_begin=0; if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
-		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1,in_begin)) { use_unit(); glEnable(p->a[0]); filt_issued++; } break;
-		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0,in_begin)) { use_unit(); glDisable(p->a[0]); filt_issued++; } break;
+		case OP_ENABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(1); if(filt_enable(p->a[0],1)) { use_unit(); glEnable(p->a[0]); filt_issued++; } else filt_skipped++; break;
+		case OP_DISABLE: draw_state_enable(p->a[0]); if(p->a[0]==GL_FOG)note_fog_enable(0); if(filt_enable(p->a[0],0)) { use_unit(); glDisable(p->a[0]); filt_issued++; } else filt_skipped++; break;
 		case OP_ENABLE_CLIENT_STATE: glEnableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_DISABLE_CLIENT_STATE: glDisableClientState(p->a[0]); if (p->a[0] != GL_VERTEX_ARRAY && p->a[0] != GL_TEXTURE_COORD_ARRAY) text_arrays_reset(); break;
 		case OP_BIND_TEXTURE: {
@@ -1172,15 +1027,9 @@ static void flush(void)
 		case OP_TEX_ENVF: case OP_TEX_ENVI: {
 			GLint v=p->op==OP_TEX_ENVF?(GLint)fbits(p->a[2]):(GLint)p->a[2];
 			int u=filt_unit();
-			if(!in_begin && p->a[0]==GL_TEXTURE_ENV && p->a[1]==GL_TEXTURE_ENV_MODE && u>=0 && deferrable_env_mode(v)) {
-				if(filt.env_ok[u] && filt.env_mode[u]==v) { filt_skipped++; break; }
-				filt.env_ok[u]=1; filt.env_mode[u]=v;
-				if(!filt.real_env_ok[u] || filt.real_env_mode[u]!=v) filt.dirty|=DIRTY_ENV;
-				break;
-			}
 			if(p->a[0]==GL_TEXTURE_ENV && p->a[1]==GL_TEXTURE_ENV_MODE && u>=0) {
 				if(filt.env_ok[u] && filt.env_mode[u]==v) { filt_skipped++; break; }
-				filt.env_ok[u]=1; filt.env_mode[u]=v; filt.real_env_ok[u]=1; filt.real_env_mode[u]=v;
+				filt.env_ok[u]=1; filt.env_mode[u]=v;
 			}
 			use_unit();
 			if(p->op==OP_TEX_ENVF) glTexEnvf(p->a[0],p->a[1],fbits(p->a[2])); else glTexEnvi(p->a[0],p->a[1],(GLint)p->a[2]);
@@ -1202,70 +1051,15 @@ static void flush(void)
 			float x=fbits(p->a[0]),y=fbits(p->a[1]),z=fbits(p->a[2]);
 			use_unit(); coordinates_move(); glScalef(x,y,z); mat_scale(x,y,z); break;
 		}
-		case OP_DEPTH_MASK: {
-			int8_t v=(p->a[0]&0xff)!=0;
-			if(!in_begin) {
-				if(filt.depthmask==v) { filt_skipped++; break; }
-				filt.depthmask=v;
-				if(filt.depthmask!=filt.real_depthmask) filt.dirty|=DIRTY_DEPTHMASK;
-				break;
-			}
-			if(filt.depthmask==v) { filt_skipped++; break; }
-			filt.depthmask=v; filt.real_depthmask=v; glDepthMask((GLboolean)(p->a[0]&0xff)); filt_issued++; break;
-		}
+		case OP_DEPTH_MASK: { int8_t v=(p->a[0]&0xff)!=0; if(filt.depthmask==v) { filt_skipped++; break; } filt.depthmask=v; glDepthMask((GLboolean)(p->a[0]&0xff)); filt_issued++; break; }
 		case OP_COLOR_MASK: glColorMask(p->a[0]&0xff,p->a[1]&0xff,p->a[2]&0xff,p->a[3]&0xff); break;
-		case OP_ALPHA_FUNC:
-			if(!in_begin) {
-				if(filt.alpha_ok && filt.alpha_f==p->a[0] && filt.alpha_ref==p->a[1]) { filt_skipped++; break; }
-				filt.alpha_ok=1; filt.alpha_f=p->a[0]; filt.alpha_ref=p->a[1];
-				if(!filt.real_alpha_ok || filt.real_alpha_f!=p->a[0] || filt.real_alpha_ref!=p->a[1]) filt.dirty|=DIRTY_ALPHA;
-				break;
-			}
-			if(filt.alpha_ok && filt.alpha_f==p->a[0] && filt.alpha_ref==p->a[1]) { filt_skipped++; break; }
-			filt.alpha_ok=1; filt.alpha_f=p->a[0]; filt.alpha_ref=p->a[1]; filt.real_alpha_ok=1; filt.real_alpha_f=p->a[0]; filt.real_alpha_ref=p->a[1];
-			glAlphaFunc(p->a[0],fbits(p->a[1])); filt_issued++; break;
-		case OP_BLEND_FUNC:
-			if(!in_begin) {
-				if(filt.blend_ok && filt.blend_s==p->a[0] && filt.blend_d==p->a[1]) { filt_skipped++; break; }
-				filt.blend_ok=1; filt.blend_s=p->a[0]; filt.blend_d=p->a[1];
-				if(!filt.real_blend_ok || filt.real_blend_s!=p->a[0] || filt.real_blend_d!=p->a[1]) filt.dirty|=DIRTY_BLEND;
-				break;
-			}
-			if(filt.blend_ok && filt.blend_s==p->a[0] && filt.blend_d==p->a[1]) { filt_skipped++; break; }
-			filt.blend_ok=1; filt.blend_s=p->a[0]; filt.blend_d=p->a[1]; filt.real_blend_ok=1; filt.real_blend_s=p->a[0]; filt.real_blend_d=p->a[1];
-			glBlendFunc(p->a[0],p->a[1]); filt_issued++; break;
-		case OP_DEPTH_FUNC:
-			if(!in_begin) {
-				if(filt.depthfunc_ok && filt.depthfunc==p->a[0]) { filt_skipped++; break; }
-				filt.depthfunc_ok=1; filt.depthfunc=p->a[0];
-				if(!filt.real_depthfunc_ok || filt.real_depthfunc!=p->a[0]) filt.dirty|=DIRTY_DEPTHFUNC;
-				break;
-			}
-			if(filt.depthfunc_ok && filt.depthfunc==p->a[0]) { filt_skipped++; break; }
-			filt.depthfunc_ok=1; filt.depthfunc=p->a[0]; filt.real_depthfunc_ok=1; filt.real_depthfunc=p->a[0];
-			glDepthFunc(p->a[0]); filt_issued++; break;
-		case OP_CULL_FACE:
-			if(!in_begin) {
-				if(filt.cullface_ok && filt.cullface==p->a[0]) { filt_skipped++; break; }
-				filt.cullface_ok=1; filt.cullface=p->a[0];
-				if(!filt.real_cullface_ok || filt.real_cullface!=p->a[0]) filt.dirty|=DIRTY_CULLFACE;
-				break;
-			}
-			if(filt.cullface_ok && filt.cullface==p->a[0]) { filt_skipped++; break; }
-			filt.cullface_ok=1; filt.cullface=p->a[0]; filt.real_cullface_ok=1; filt.real_cullface=p->a[0];
-			glCullFace(p->a[0]); filt_issued++; break;
+		case OP_ALPHA_FUNC: if(filt.alpha_ok && filt.alpha_f==p->a[0] && filt.alpha_ref==p->a[1]) { filt_skipped++; break; } filt.alpha_ok=1; filt.alpha_f=p->a[0]; filt.alpha_ref=p->a[1]; glAlphaFunc(p->a[0],fbits(p->a[1])); filt_issued++; break;
+		case OP_BLEND_FUNC: if(filt.blend_ok && filt.blend_s==p->a[0] && filt.blend_d==p->a[1]) { filt_skipped++; break; } filt.blend_ok=1; filt.blend_s=p->a[0]; filt.blend_d=p->a[1]; glBlendFunc(p->a[0],p->a[1]); filt_issued++; break;
+		case OP_DEPTH_FUNC: if(filt.depthfunc_ok && filt.depthfunc==p->a[0]) { filt_skipped++; break; } filt.depthfunc_ok=1; filt.depthfunc=p->a[0]; glDepthFunc(p->a[0]); filt_issued++; break;
+		case OP_CULL_FACE: if(filt.cullface_ok && filt.cullface==p->a[0]) { filt_skipped++; break; } filt.cullface_ok=1; filt.cullface=p->a[0]; glCullFace(p->a[0]); filt_issued++; break;
 		case OP_FRONT_FACE: glFrontFace(p->a[0]); break;
 		case OP_POLYGON_MODE: draw_state_polygon_mode(p->a[1]); glPolygonMode(p->a[0],p->a[1]); break;
-		case OP_SHADE_MODEL:
-			if(!in_begin) {
-				if(filt.shade_ok && filt.shade==p->a[0]) { filt_skipped++; break; }
-				filt.shade_ok=1; filt.shade=p->a[0];
-				if(!filt.real_shade_ok || filt.real_shade!=p->a[0]) filt.dirty|=DIRTY_SHADE;
-				break;
-			}
-			if(filt.shade_ok && filt.shade==p->a[0]) { filt_skipped++; break; }
-			filt.shade_ok=1; filt.shade=p->a[0]; filt.real_shade_ok=1; filt.real_shade=p->a[0];
-			glShadeModel(p->a[0]); filt_issued++; break;
+		case OP_SHADE_MODEL: if(filt.shade_ok && filt.shade==p->a[0]) { filt_skipped++; break; } filt.shade_ok=1; filt.shade=p->a[0]; glShadeModel(p->a[0]); filt_issued++; break;
 		case OP_HINT: glHint(p->a[0],p->a[1]); break;
 		case OP_LINE_WIDTH: glLineWidth(fbits(p->a[0])); break;
 		case OP_POINT_SIZE: glPointSize(fbits(p->a[0])); break;
@@ -1282,7 +1076,6 @@ static void flush(void)
 	}
 	if (ahead) send_ahead();
 	walls_close();
-	commit_state();
 	use_unit();
 	if (uploads_queued) lightmaps_done(), uploads_queued = 0;
 	if(stats){double now=bstats_now();bstats_flushes++;bstats_total_cmds+=end-rec->commands;bstats_ns+=(uint64_t)((now-t0)*1e9);bstats_report(now);}

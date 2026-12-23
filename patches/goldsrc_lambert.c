@@ -158,7 +158,7 @@ static int verify_lambert(uint32_t *args,int n,int use_double,struct hres *r,
 static void lambert(uint32_t *args,struct hres *r)
 {
  int n=*(int *)G2H(numlights);
- if(!pthread_main_np() || n<1 || n>3){call_original(args,r);return;}
+ if(!on_main_thread() || n<1 || n>3){call_original(args,r);return;}
  const char *native=getenv("MAC32_LAMBERT_NATIVE");
  if(native && !strcmp(native,"1")) {
   int use_double=enable_lambert_double && lambert_rounding_supported();
@@ -192,10 +192,10 @@ static void lambert(uint32_t *args,struct hres *r)
 }
 static void draw(uint32_t *args,struct hres *r)
 {
- if(pthread_main_np()) {if(!++epoch){memset(cache,0,sizeof cache);epoch=1;}}
+ if(on_main_thread()) {if(!++epoch){memset(cache,0,sizeof cache);epoch=1;}}
  r->rax=gcallv(original_draw,0,args,NULL);
  static unsigned draws;
- if(pthread_main_np() && !(++draws%200))fprintf(stderr,"[lambert-cache] calls=%llu hits=%llu verified=%llu mismatches=%llu original_calls=%llu original_ms=%.3f\n",(unsigned long long)calls,(unsigned long long)hits,(unsigned long long)verified,(unsigned long long)mismatches,(unsigned long long)original_calls,original_ns/1e6);
+ if(on_main_thread() && !(++draws%200))fprintf(stderr,"[lambert-cache] calls=%llu hits=%llu verified=%llu mismatches=%llu original_calls=%llu original_ms=%.3f\n",(unsigned long long)calls,(unsigned long long)hits,(unsigned long long)verified,(unsigned long long)mismatches,(unsigned long long)original_calls,original_ns/1e6);
 }
 static uint64_t mesh_calls,mesh_vertices;
 static uint64_t mesh_lambert_verified,mesh_lambert_double,mesh_lambert_mismatches;
@@ -406,7 +406,7 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
  uint64_t previous_verified=mesh_lambert_verified;
  int used=0,nindices=0;
  struct mesh_vertex *out=NULL,last;
- if(use_mesh_arrays && pthread_main_np() && nlights>=0 && nlights<=3 && mesh_array_state()) {
+ if(use_mesh_arrays && on_main_thread() && nlights>=0 && nlights<=3 && mesh_array_state()) {
   int total=mesh_array_total(commands,count,limit);
   if(total)out=begin_mesh_arrays(total);
  }
@@ -713,7 +713,7 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
  uint16_t cw;
  __asm__ volatile("fnstcw %0" : "=m"(cw));
  r->rax=0;
- if(!pthread_main_np() || normal_disabled)return;
+ if(!on_main_thread() || normal_disabled)return;
  int meshes=*(int *)G2H(studio+0x48),count=*(int *)G2H(studio+0x5c);
  if(meshes<=0 || meshes>STUDIO_NORMAL_CAPACITY || count<0 || count>STUDIO_NORMAL_CAPACITY ||
     (cw&0x0f3f)!=0x033f || !sse_rounding_supported())goto fallback;
@@ -863,7 +863,7 @@ fallback:
 static void verify_studio_normals(uint32_t *args,struct hres *r)
 {
  const uint32_t *regs=G2H(args[0]);
- if(!pthread_main_np() || regs[2]!=normal_frame)return;
+ if(!on_main_thread() || regs[2]!=normal_frame)return;
  *(uint32_t *)G2H(normal_pending)=0;
  const struct normal_handoff *end=&normal_expected;
  int colors=memcmp(G2H(normal_output),normal_rgb,12*normal_count)!=0;

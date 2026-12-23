@@ -166,7 +166,7 @@ static void bone_quaternions(const struct bone *bones, g32 anim, int frame, floa
 	const struct pose *moving[MAX_BONES + 1];
 	uint8_t which[MAX_BONES + 1];
 	struct pose own[MAX_BONES];
-	const int keep = pthread_main_np();
+	const int keep = on_main_thread();
 	unsigned n = 0;
 	for (unsigned i = 0; i < count; i++) angles[i] = bone_angles(bones + i, G2H(anim + 12 * i), frame, adjust);
 	for (unsigned i = 0; i < count; i++) {
@@ -614,7 +614,7 @@ static void run(struct hfn *h, uint32_t *args, struct hres *r)
 			for (unsigned i = 0; i < nb; i++) fprintf(stderr, "  out1[%u] native=%g original=%g\n", i, native_b[i], ob[i]);
 		}
 	}
-	if (pthread_main_np() && !(f->calls % 200000)) {
+	if (on_main_thread() && !(f->calls % 200000)) {
 		fprintf(stderr, "[client-math] verify:");
 		for (unsigned i = 0; i < NFNS; i++) fprintf(stderr, " %llu/%llu", (unsigned long long)fns[i].mismatches, (unsigned long long)fns[i].calls);
 		fprintf(stderr, " (mismatches/calls)\n");

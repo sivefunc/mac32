@@ -57,7 +57,7 @@ static void fs_stat(uint32_t *a, struct hres *r)
 {
 	const char *path = G2H(a[1]);
 	size_t len = strlen(path);
-	if (!pthread_main_np() || len >= sizeof missing[0].path) { r->rax = gcall(stat_original, 3, a[0], a[1], a[2]); return; }
+	if (!on_main_thread() || len >= sizeof missing[0].path) { r->rax = gcall(stat_original, 3, a[0], a[1], a[2]); return; }
 	unsigned i = slot_of(path);
 	uint32_t created = files_created;
 	uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
