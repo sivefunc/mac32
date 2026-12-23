@@ -3,6 +3,7 @@
 #include "thunks.h"
 #include "gl_lightmaps.h"
 #include <OpenGL/OpenGL.h>
+#include <OpenGL/CGLContext.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
 #include <pthread.h>
@@ -291,7 +292,7 @@ static int filt_enable(GLenum cap,int on)
 }
 static int bstats_on(void){static int s=-1;if(s<0)s=getenv("MAC32_GL_BATCH_STATS")!=NULL;return s;}
 static uint64_t bstats_cmds[NOPS], bstats_total_cmds, bstats_flushes, bstats_ns;
-static uint64_t bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws, bstats_quads_joined, bstats_uploads, bstats_uploads_ahead;
+static uint64_t bstats_runs, bstats_run_corners, bstats_text_glyphs, bstats_text_draws, bstats_walls, bstats_wall_draws, bstats_quads_joined, bstats_uploads, bstats_uploads_ahead;
 static double bstats_epoch;
 static const char *bstats_trig_name[32];
 static uint64_t bstats_trig_count[32];
@@ -315,6 +316,8 @@ static void bstats_report(double now)
 	if (bstats_text_glyphs) fprintf(stderr, " text_glyphs=%llu text_draws=%llu", bstats_text_glyphs, bstats_text_draws);
 	if (bstats_walls) fprintf(stderr, " walls=%llu wall_draws=%llu", bstats_walls, bstats_wall_draws);
 	if (bstats_quads_joined) fprintf(stderr, " quads_joined=%llu", bstats_quads_joined);
+	if (bstats_runs) fprintf(stderr, " runs=%llu run_corners=%llu", bstats_runs, bstats_run_corners);
+	bstats_runs = bstats_run_corners = 0;
 	if (bstats_uploads) fprintf(stderr, " uploads=%llu ahead=%llu", bstats_uploads, bstats_uploads_ahead);
 	fprintf(stderr,"\n");
 	bstats_text_glyphs = bstats_text_draws = bstats_walls = bstats_wall_draws = bstats_quads_joined = bstats_uploads = bstats_uploads_ahead = 0;
@@ -497,15 +500,35 @@ static GLenum begin_mode(const struct command *p, const struct command *end)
 // The arrays have a vertex array object to themselves, so the game's stay as they are.
 enum { OP_WALL = NOPS + 2, OP_UPLOAD, OP_UPLOADED, WALLS_WORTH_A_BUFFER = 8 };
 static struct {
-	CGLContextObj ctx;
-	uint32_t state;			// gl_batch_draw_state when the two below were asked for
+	CGLContextObj ctx, their_ctx;
+	uint32_t state;			// gl_batch_draw_state when the three below were asked for
 	GLint their_arrays, their_buffer;
+	int color_material;
 	GLuint arrays, corners, indices;
 	int uploaded, open;		// in this flush: 1, or -1 if it cannot be; our arrays are bound
 	uint32_t drawn, seen;		// how many indices
 	const float *last;		// the last corner of the walls seen
 } walls;
 static uint32_t wall_indices(uint32_t corners) { return corners < 3 ? 0 : 3 * (corners - 2); }
+
+// Names of buffers and arrays belong to a context. Holding it keeps another from getting its address
+static void hold_context(CGLContextObj *held)
+{
+	CGLRetainContext(context);
+	if (*held) CGLReleaseContext(*held);
+	*held = context;
+}
+
+// What to put back after drawing from our own arrays, asked for when it may have changed
+static void their_arrays_ask(uint32_t state)
+{
+	if (walls.their_ctx == context && walls.state == state) return;
+	glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE, &walls.their_arrays);
+	glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &walls.their_buffer);
+	walls.color_material = glIsEnabled(GL_COLOR_MATERIAL);
+	walls.their_ctx = context;
+	walls.state = state;
+}
 
 static int walls_upload(const struct command *p, const struct command *end)
 {
@@ -524,17 +547,13 @@ static int walls_upload(const struct command *p, const struct command *end)
 		++count;
 	}
 	if (count < WALLS_WORTH_A_BUFFER) return -1;
-	if (walls.ctx != context || walls.state != state) {
-		glGetIntegerv(GL_VERTEX_ARRAY_BINDING_APPLE, &walls.their_arrays);
-		glGetIntegerv(GL_ARRAY_BUFFER_BINDING, &walls.their_buffer);
-		walls.state = state;
-	}
+	their_arrays_ask(state);
 	const int first = walls.ctx != context;
 	if (first) {
 		glGenVertexArraysAPPLE(1, &walls.arrays);
 		glGenBuffers(1, &walls.corners);
 		glGenBuffers(1, &walls.indices);
-		walls.ctx = context;
+		hold_context(&walls.ctx);
 	}
 	glBindVertexArrayAPPLE(walls.arrays);
 	walls.open = 1;
@@ -617,11 +636,7 @@ static int between_walls(uint32_t op)
 // after it and on again before the next: 200 to 400 times a frame where a server
 // shows messages. When all between two glBegin(GL_QUADS) comes to nothing but a new
 // color, which may change inside, the quads go on: this finds that next glBegin.
-static int is_color(uint32_t op)
-{
-	return (op >= OP_COLOR4F && op <= OP_COLOR3FV) || (op >= OP_COLOR4UB && op <= OP_COLOR3UBV);
-}
-static const struct command *quads_go_on(const struct command *p, const struct command *end)
+static struct command *quads_go_on(struct command *p, const struct command *end)
 {
 	struct { GLenum cap; int is, was; } caps[4];
 	int ncaps = 0, mask = filt.depthmask;
@@ -740,6 +755,155 @@ static void send_ahead(void)
 	glBindTexture(GL_TEXTURE_2D, (GLuint)was);
 }
 
+// What comes between glBegin and glEnd is most of the queue. It goes straight to the
+// functions of the context, as Apple's CGLMacro.h does: the caller made it current.
+// Returns the first command that is not a corner or an attribute of one.
+typedef const float __attribute__((may_alias)) words_as_floats;
+#define GL_DIRECT(name, ...) context->disp.name(context->rend, __VA_ARGS__)
+static int send_color(const struct command *p)
+{
+	words_as_floats *f = (words_as_floats *)p->a;
+	switch (p->op) {
+	case OP_COLOR4F: case OP_COLOR4FV: GL_DIRECT(color4fv, (const GLfloat *)f); return 1;
+	case OP_COLOR3F: case OP_COLOR3FV: GL_DIRECT(color3fv, (const GLfloat *)f); return 1;
+	case OP_COLOR4UB: GL_DIRECT(color4ub, (GLubyte)p->a[0], (GLubyte)p->a[1], (GLubyte)p->a[2], (GLubyte)p->a[3]); return 1;
+	case OP_COLOR4UBV: GL_DIRECT(color4ubv, (const GLubyte *)p->a); return 1;
+	case OP_COLOR3UBV: GL_DIRECT(color3ub, (GLubyte)p->a[0], (GLubyte)(p->a[0] >> 8), (GLubyte)(p->a[0] >> 16)); return 1;
+	}
+	return 0;
+}
+static struct command *send_corners(struct command *p, const struct command *end, unsigned *corners, int stats)
+{
+	unsigned n = 0;
+	for (; p < end; ++p) {
+		words_as_floats *f = (words_as_floats *)p->a;
+		const uint32_t op = p->op;
+		if (op == OP_TEXCOORD2F || op == OP_TEXCOORD2FV) GL_DIRECT(tex_coord2fv, (const GLfloat *)f);
+		else if (op <= OP_VERTEX3FV) GL_DIRECT(vertex3fv, (const GLfloat *)f), ++n;
+		else if (op == OP_VERTEX2F || op == OP_VERTEX2FV) GL_DIRECT(vertex2fv, (const GLfloat *)f), ++n;
+		else if (op == OP_MULTITEXCOORD2FARB || op == OP_MULTITEXCOORD2F) GL_DIRECT(multi_tex_coord2fv, p->a[0], (const GLfloat *)f + 1);
+		else if (op == OP_NORMAL3F || op == OP_NORMAL3FV) GL_DIRECT(normal3fv, (const GLfloat *)f);
+		else if (!send_color(p)) break;
+		if (stats) bstats_cmds[op]++;
+	}
+	*corners += n;
+	return p;
+}
+
+// Smoke, particles and the letters of the HUD come as quads and triangles, hundreds of
+// corners from one glBegin to its glEnd (joined as above). Those go to GL in a buffer.
+enum { CORNERS_WORTH_A_BUFFER = 48, CORNERS_AT_ONCE = 16384 };
+struct corner { float uv[2], color[4], at[3]; };
+static struct {
+	CGLContextObj ctx;
+	GLuint arrays, buffer;
+	int colors;			// the color array is on
+} run;
+static float color_now[4];		// valid: set since the start of this flush
+static int color_known;
+
+// Bytes become what glColor4ub makes of them: dividing by 255 gives other last bits
+static int color_of(const struct command *p, float *color)
+{
+	const GLubyte *b = (const GLubyte *)p->a;
+	switch (p->op) {
+	case OP_COLOR4F: case OP_COLOR4FV: memcpy(color, p->a, 4 * sizeof *color); return 1;
+	case OP_COLOR3F: case OP_COLOR3FV: memcpy(color, p->a, 3 * sizeof *color); color[3] = 1; return 1;
+	case OP_COLOR4UB: for (int i = 0; i < 4; ++i) color[i] = (float)(GLubyte)p->a[i] * (1.f / 255); return 1;
+	case OP_COLOR4UBV: for (int i = 0; i < 4; ++i) color[i] = (float)b[i] * (1.f / 255); return 1;
+	case OP_COLOR3UBV: for (int i = 0; i < 3; ++i) color[i] = (float)b[i] * (1.f / 255); color[3] = 1; return 1;
+	}
+	return 0;
+}
+
+// p is a glBegin. Draws all up to its glEnd, and the quads that go on from there, and
+// returns that glEnd, or NULL if they are too few or not plain corners.
+// *alone is then the glEnd after which no quads go on, if it got that far.
+static struct command *draw_run(struct command *p, const struct command *end, const struct command **alone, int stats)
+{
+	static struct corner corners[CORNERS_AT_ONCE];
+	const GLenum mode = p->a[0];
+	struct corner now = { 0 };
+	unsigned n = 0, joined = 0;
+	int have_uv = 0, have_color = color_known, colors = 0;
+	if (have_color) memcpy(now.color, color_now, sizeof now.color);
+	for (++p; p < end; ++p) {
+		if (n + 3 > CORNERS_AT_ONCE) return NULL;
+		const uint32_t op = p->op;
+		if (op == OP_TEXCOORD2F || op == OP_TEXCOORD2FV) {
+			memcpy(now.uv, p->a, sizeof now.uv);
+			have_uv = 1;
+		} else if (op <= OP_VERTEX3FV || op == OP_VERTEX2F || op == OP_VERTEX2FV) {
+			if (!have_uv) return NULL;
+			memcpy(now.at, p->a, sizeof now.at);
+			if (op > OP_VERTEX3FV) now.at[2] = 0;
+			corners[n++] = now;
+		} else if (op == OP_PARTICLE_TRIANGLE) {
+			if (n && !have_color) return NULL;
+			const struct command as_color = { OP_COLOR3UBV, { p[0].a[0] } };
+			color_of(&as_color, now.color);
+			have_color = colors = have_uv = 1;
+			now.uv[0] = now.uv[1] = 0, memcpy(now.at, p[0].a + 1, sizeof now.at), corners[n++] = now;
+			now.uv[0] = 1, memcpy(now.at, p[1].a, sizeof now.at), corners[n++] = now;
+			now.uv[0] = 0, now.uv[1] = 1, memcpy(now.at, p[2].a, sizeof now.at), corners[n++] = now;
+			p += 2;
+		} else if (op == OP_END) {
+			struct command *next = mode == GL_QUADS && !(n % 4) ? quads_go_on(p + 1, end) : NULL;
+			if (!next) { *alone = p; break; }
+			while (++p < next) if (color_of(p, now.color)) {
+				if (n && !have_color) return NULL;
+				have_color = colors = 1;
+			}
+			++joined;
+		} else if (color_of(p, now.color)) {
+			if (n && !have_color) return NULL;	// the corners so far have one we do not know
+			have_color = colors = 1;
+		} else return NULL;
+	}
+	if (p >= end || n < CORNERS_WORTH_A_BUFFER) return NULL;
+	const uint32_t state = gl_batch_draw_state();
+	if (!state || !only_filled) return NULL;
+	their_arrays_ask(state);
+	if (walls.color_material) return NULL;
+	const int first = run.ctx != context;
+	if (first) {
+		glGenVertexArraysAPPLE(1, &run.arrays);
+		glGenBuffers(1, &run.buffer);
+		hold_context(&run.ctx);
+		run.colors = 0;
+	}
+	glBindVertexArrayAPPLE(run.arrays);
+	glBindBuffer(GL_ARRAY_BUFFER, run.buffer);
+	glBufferData(GL_ARRAY_BUFFER, n * sizeof corners[0], corners, GL_STREAM_DRAW);
+	if (first) {
+		GLint unit;
+		glGetIntegerv(GL_CLIENT_ACTIVE_TEXTURE, &unit);
+		glClientActiveTexture(GL_TEXTURE0);
+		glEnableClientState(GL_VERTEX_ARRAY);
+		glEnableClientState(GL_TEXTURE_COORD_ARRAY);
+		glTexCoordPointer(2, GL_FLOAT, sizeof corners[0], (void *)offsetof(struct corner, uv));
+		glColorPointer(4, GL_FLOAT, sizeof corners[0], (void *)offsetof(struct corner, color));
+		glVertexPointer(3, GL_FLOAT, sizeof corners[0], (void *)offsetof(struct corner, at));
+		glClientActiveTexture(unit);
+	}
+	if (run.colors != colors) {
+		run.colors = colors;
+		if (colors) glEnableClientState(GL_COLOR_ARRAY); else glDisableClientState(GL_COLOR_ARRAY);
+	}
+	glDrawArrays(mode, 0, (GLsizei)n);
+	glBindBuffer(GL_ARRAY_BUFFER, walls.their_buffer);
+	glBindVertexArrayAPPLE(walls.their_arrays);
+	glTexCoord2fv(now.uv);		// what the last corner would have left behind
+	if (colors) {
+		glColor4fv(now.color);
+		memcpy(color_now, now.color, sizeof color_now);
+		color_known = 1;
+	}
+	++bstats_runs, bstats_run_corners += n, bstats_quads_joined += joined;
+	if (stats) bstats_cmds[OP_BEGIN]++, bstats_cmds[OP_END]++;
+	return p;
+}
+
 static void flush(void)
 {
 	if(filt.ctx!=context) { filt.ctx=context; filt_reset(); lightmaps_forget(0); }
@@ -752,58 +916,62 @@ static void flush(void)
 	int in_begin=0;
 	int quads = 0;			// in glBegin(GL_QUADS), and since then
 	unsigned corners = 0;
-	const struct command *skip_to = NULL;	// up to here only colors count
+	const struct command *alone = NULL;	// a glEnd after which no quads go on
+	color_known = 0;
 	walls.uploaded = 0;
 	int ahead = uploads_queued && plan_uploads(end);	// to send before the first draw
 	for(struct command *p=rec->commands;p<end;p++) {
-		if (p < skip_to && !is_color(p->op)) continue;
 		if (walls.open && !between_walls(p->op)) walls_close();
 		if (ahead && (p->op == OP_BEGIN || p->op == OP_WALL || p->op == OP_VGUI_TEXT || p->op == OP_UPLOAD)) ahead = 0, send_ahead();
-		if (p->op == OP_UPLOADED) continue;
-		if (p->op == OP_UPLOAD) {
-			struct strip strip;
-			memcpy(&strip, p->a, sizeof strip);
-			use_unit();
-			lightmaps_send(&strip);
-			continue;
-		}
-		if (p->op == OP_WALL) {
-			wall(p, end);
-			if (stats) {
-				bstats_walls++;
-				bstats_cmds[OP_BEGIN]++;
-				bstats_cmds[OP_END]++;
-				bstats_cmds[OP_VERTEX3FV] += p->a[0];
-				bstats_cmds[OP_MULTITEXCOORD2FARB] += 2 * p->a[0];
+		if (!in_begin && color_of(p, color_now)) color_known = 1;
+		if (p->op >= NOPS) {
+			if (p->op == OP_UPLOADED) continue;
+			if (p->op == OP_UPLOAD) {
+				struct strip strip;
+				memcpy(&strip, p->a, sizeof strip);
+				use_unit();
+				lightmaps_send(&strip);
+				continue;
 			}
-			continue;
-		}
-		if (p->op == OP_VGUI_TEXT) {
-			use_unit();
-			p = (struct command *)vgui_text_draw(p, end, stats) - 1;
-			continue;
-		}
-		if (p->op == OP_PARTICLE_TRIANGLE) {
-			float origin[3], first[3], second[3];
-			const uint32_t color = p[0].a[0];
-			memcpy(origin, p[0].a + 1, sizeof origin);
-			memcpy(first, p[1].a, sizeof first);
-			memcpy(second, p[2].a, sizeof second);
-			glColor3ub((GLubyte)color, (GLubyte)(color >> 8), (GLubyte)(color >> 16));
-			glTexCoord2f(0, 0);
-			glVertex3fv(origin);
-			glTexCoord2f(1, 0);
-			glVertex3fv(first);
-			glTexCoord2f(0, 1);
-			glVertex3fv(second);
-			if (stats) {
-				bstats_cmds[OP_COLOR3UBV]++;
-				bstats_cmds[OP_TEXCOORD2F] += 3;
-				bstats_cmds[OP_VERTEX3FV]++;
-				bstats_cmds[OP_VERTEX3F] += 2;
+			if (p->op == OP_WALL) {
+				wall(p, end);
+				if (stats) {
+					bstats_walls++;
+					bstats_cmds[OP_BEGIN]++;
+					bstats_cmds[OP_END]++;
+					bstats_cmds[OP_VERTEX3FV] += p->a[0];
+					bstats_cmds[OP_MULTITEXCOORD2FARB] += 2 * p->a[0];
+				}
+				continue;
 			}
-			p += 2;
-			continue;
+			if (p->op == OP_VGUI_TEXT) {
+				use_unit();
+				color_known = 0;
+				p = (struct command *)vgui_text_draw(p, end, stats) - 1;
+				continue;
+			}
+			if (p->op == OP_PARTICLE_TRIANGLE) {
+				float origin[3], first[3], second[3];
+				const uint32_t color = p[0].a[0];
+				memcpy(origin, p[0].a + 1, sizeof origin);
+				memcpy(first, p[1].a, sizeof first);
+				memcpy(second, p[2].a, sizeof second);
+				glColor3ub((GLubyte)color, (GLubyte)(color >> 8), (GLubyte)(color >> 16));
+				glTexCoord2f(0, 0);
+				glVertex3fv(origin);
+				glTexCoord2f(1, 0);
+				glVertex3fv(first);
+				glTexCoord2f(0, 1);
+				glVertex3fv(second);
+				if (stats) {
+					bstats_cmds[OP_COLOR3UBV]++;
+					bstats_cmds[OP_TEXCOORD2F] += 3;
+					bstats_cmds[OP_VERTEX3FV]++;
+					bstats_cmds[OP_VERTEX3F] += 2;
+				}
+				p += 2;
+				continue;
+			}
 		}
 		if(stats)bstats_cmds[p->op]++;
 		float f[4]; memcpy(f,p->a,sizeof f);
@@ -818,12 +986,24 @@ static void flush(void)
 		case OP_COLOR4UB: glColor4ub(p->a[0],p->a[1],p->a[2],p->a[3]); break;
 		case OP_COLOR4UBV: glColor4ubv((GLubyte *)p->a); break;
 		case OP_COLOR3UBV: glColor3ub((GLubyte)p->a[0],(GLubyte)(p->a[0]>>8),(GLubyte)(p->a[0]>>16)); break;
-		case OP_BEGIN: use_unit(); glBegin(begin_mode(p,end)); in_begin=1; filt_issued_at_begin=filt_issued; quads=p->a[0]==GL_QUADS; corners=0; break;
+		case OP_BEGIN:
+			use_unit();
+			if (!in_begin && (p->a[0] == GL_QUADS || p->a[0] == GL_TRIANGLES)) {
+				struct command *last = draw_run(p, end, &alone, stats);
+				if (last) { p = last; break; }
+			}
+			color_known = 0;	// send_corners does not keep it
+			glBegin(begin_mode(p,end)); in_begin=1; filt_issued_at_begin=filt_issued; quads=p->a[0]==GL_QUADS; corners=0; p=send_corners(p+1,end,&corners,stats)-1; break;
 		// GL ignores state changes between glBegin and glEnd, so what they left in the filter is wrong.
 		case OP_END:
-			if (quads && !(corners % 4) && filt_issued == filt_issued_at_begin) {
-				const struct command *next = quads_go_on(p + 1, end);
-				if (next) { skip_to = next + 1; bstats_quads_joined++; break; }
+			if (quads && p != alone && !(corners % 4) && filt_issued == filt_issued_at_begin) {
+				struct command *next = quads_go_on(p + 1, end);
+				if (next) {	// up to there only colors count
+					while (++p < next) if (send_color(p) && stats) bstats_cmds[p->op]++;
+					p = send_corners(next + 1, end, &corners, stats) - 1;
+					bstats_quads_joined++;
+					break;
+				}
 			}
 			quads = 0;
 			glEnd(); in_begin=0; if(filt_issued!=filt_issued_at_begin) { filt_reset(); invalidate_fog(); } break;
@@ -1502,14 +1682,25 @@ static void test_play(const struct command *p, const struct command *end)
 			}
 			glEnd();
 			break;
-		case OP_VERTEX3FV: glVertex3fv(f); break;
-		case OP_VERTEX2F: glVertex2fv(f); break;
-		case OP_TEXCOORD2F: glTexCoord2fv(f); break;
+		case OP_PARTICLE_TRIANGLE:
+			glColor3ubv((const GLubyte *)p->a);
+			glTexCoord2f(0, 0), glVertex3fv(f + 1);
+			glTexCoord2f(1, 0), glVertex3fv((const GLfloat *)p[1].a);
+			glTexCoord2f(0, 1), glVertex3fv((const GLfloat *)p[2].a);
+			p += 2;
+			break;
+		case OP_VERTEX3F: case OP_VERTEX3FV: glVertex3fv(f); break;
+		case OP_VERTEX2F: case OP_VERTEX2FV: glVertex2fv(f); break;
+		case OP_TEXCOORD2F: case OP_TEXCOORD2FV: glTexCoord2fv(f); break;
+		case OP_NORMAL3F: case OP_NORMAL3FV: glNormal3fv(f); break;
+		case OP_COLOR3F: case OP_COLOR3FV: glColor3fv(f); break;
+		case OP_COLOR4UBV: glColor4ubv((const GLubyte *)p->a); break;
+		case OP_COLOR3UBV: glColor3ubv((const GLubyte *)p->a); break;
 		case OP_COLOR4UB: glColor4ub(p->a[0], p->a[1], p->a[2], p->a[3]); break;
 		case OP_BLEND_FUNC: glBlendFunc(p->a[0], p->a[1]); break;
 		case OP_DEPTH_MASK: glDepthMask(p->a[0] != 0); break;
-		case OP_COLOR4F: glColor4fv(f); break;
-		case OP_MULTITEXCOORD2FARB: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
+		case OP_COLOR4F: case OP_COLOR4FV: glColor4fv(f); break;
+		case OP_MULTITEXCOORD2FARB: case OP_MULTITEXCOORD2F: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
 		case OP_ACTIVE_TEXTURE_ARB: glActiveTexture(p->a[0]); break;
 		case OP_BIND_TEXTURE: glBindTexture(p->a[0], p->a[1]); break;
 		case OP_ENABLE: glEnable(p->a[0]); break;
@@ -1526,7 +1717,7 @@ static void test_play(const struct command *p, const struct command *end)
 static int test_surfaces(void)
 {
 	if (!rec) return 1;
-	enum { SIDE = 256, SURFACES = 60, STATES = 34 };
+	enum { SIDE = 256, SURFACES = 60, LETTERS_DRAWN = 400, STATES = 37 };
 	static uint8_t pixels[2][SIDE * SIDE * 4];
 	static uint32_t image[64 * 64];
 	GLint old_fb, state[2][STATES];
@@ -1552,15 +1743,15 @@ static int test_surfaces(void)
 	}
 	int ok = 1;
 	// FEW, WALLS and LINES have some surfaces that are one command. STRAY: calls GL ignores, inside a surface
-	// LETTERS: quads that change little or nothing between them
-	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, LETTERS, WALLS, WALLS_SMOOTH, LINES, KINDS };
+	// LETTERS: quads that change little or nothing between them. RUNS: so many that they go in a buffer
+	enum { SMOOTH, FLAT, FLAT_COLORS, STRAY, FEW, LETTERS, RUNS, RUNS_FLAT, WALLS, WALLS_SMOOTH, LINES, KINDS };
 	unsigned joinable = 0;		// walls in the kinds that use the buffer
 	for (int kind = 0; kind < KINDS && ok; kind++) {
 		unsigned n = 0;
-		PUT(OP_SHADE_MODEL, { kind == SMOOTH || kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
+		PUT(OP_SHADE_MODEL, { kind == SMOOTH || kind == RUNS || kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
 		if (kind == LINES) PUT(OP_POLYGON_MODE, { GL_FRONT_AND_BACK, GL_LINE });
-		if (kind == LETTERS) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_ENABLE, { GL_TEXTURE_2D }), PUT(OP_DISABLE, { GL_TEXTURE_2D });
-		for (int i = 0; i < SURFACES; i++) {
+		if (kind >= LETTERS && kind <= RUNS_FLAT) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_ENABLE, { GL_TEXTURE_2D }), PUT(OP_DISABLE, { GL_TEXTURE_2D });
+		for (int i = 0; i < (kind == LETTERS ? LETTERS_DRAWN : SURFACES); i++) {
 			if (kind == LETTERS) {
 				const float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .2f;
 				const float at[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
@@ -1582,6 +1773,50 @@ static int test_surfaces(void)
 				PUT(OP_END, { 0 });
 				if (RANDOM(8)) PUT(OP_DISABLE, { GL_TEXTURE_2D });
 				PUT(OP_DISABLE, { GL_BLEND });
+				continue;
+			}
+			if (kind == RUNS || kind == RUNS_FLAT) {
+				// what a run can hold, and what it must not: 1 to 3 end it or keep it out of the buffer
+				const int last = i == SURFACES - 1;	// long, to compare what it leaves behind
+				const int odd = i % 2 || last ? 0 : 1 + RANDOM(3), triangles = !(RANDOM(3)), packed = triangles && RANDOM(2);
+				const int first_color = RANDOM(3), quads = last ? 40 : 1 + RANDOM(40);
+				PUT(OP_ENABLE, { GL_TEXTURE_2D });
+				PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[RANDOM(4)] });
+				const uint32_t tint = RANDOM(256);
+				if (first_color) PUT(OP_COLOR4UB, { tint, 200, 255 - tint / 3, 255 });
+				PUT(OP_BEGIN, { triangles ? GL_TRIANGLES : GL_QUADS });
+				for (int q = 0; q < quads; q++) {
+					const float x = (float)(RANDOM(200)) / 100 - 1, y = (float)(RANDOM(200)) / 100 - 1, size = .15f;
+					const float at[4][2] = { { 0, 0 }, { 1, 0 }, { 1, 1 }, { 0, 1 } };
+					if (packed) {
+						PUT(OP_PARTICLE_TRIANGLE, { (uint32_t)(RANDOM(65536)) << 8 | 0x7f, F(x), F(y), 0 });
+						PUT(0, { F(x + size), F(y), 0 });
+						PUT(0, { F(x), F(y + size), 0 });
+						continue;
+					}
+					if (q && !triangles && RANDOM(4)) {	// joined
+						PUT(OP_END, { 0 });
+						PUT(OP_DISABLE, { GL_BLEND }), PUT(OP_ENABLE, { GL_BLEND });
+						PUT(OP_DISABLE, { GL_BLEND });
+						if (first_color && RANDOM(2)) PUT(OP_COLOR4F, { F((float)(RANDOM(256)) / 255), F(.5), F(1), F(.5) });
+						PUT(OP_BEGIN, { GL_QUADS });
+					}
+					for (int k = 0; k < (triangles ? 3 : 4); k++) {
+						if (odd == 1 && q == quads / 2) PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE1, F(.5), F(.5) });
+						if (odd != 2 || q || k) PUT(OP_TEXCOORD2F + RANDOM(2), { F(at[k][0]), F(at[k][1]) });
+						switch (first_color ? RANDOM(12) : 9) {
+						case 0: PUT(OP_COLOR4UBV, { (uint32_t)(RANDOM(65536)) * 0x10001 }); break;
+						case 1: PUT(OP_COLOR3UBV, { (uint32_t)(RANDOM(65536)) << 8 | 0x40 }); break;
+						case 2: PUT(OP_COLOR3F + RANDOM(2), { F(1), F(.3), F((float)(RANDOM(256)) / 255) }); break;
+						case 3: PUT(OP_COLOR4FV, { F(.2), F(1), F((float)(RANDOM(256)) / 255), F(.5) }); break;
+						case 4: PUT(OP_COLOR4UB, { tint, 255, 0, 255 - tint / 2 }); break;
+						}
+						if (odd == 3 && q == 9 && k == 2) PUT(OP_COLOR3F, { F(1), F(1), F(0) });
+						if (RANDOM(2)) PUT(OP_VERTEX2F + RANDOM(2), { F(x + size * at[k][0]), F(y + size * at[k][1]), F(5) });	// GL does not see the third
+						else PUT(OP_VERTEX3F + RANDOM(2), { F(x + size * at[k][0]), F(y + size * at[k][1]), F(at[k][0] / 4) });
+					}
+				}
+				PUT(OP_END, { 0 });
 				continue;
 			}
 			const int same = kind >= WALLS && i % 20 && RANDOM(3);	// as the one before
@@ -1622,9 +1857,18 @@ static int test_surfaces(void)
 				}
 				if (varied) PUT(OP_COLOR4F, { F((float)(RANDOM(256)) / 255), F((float)(RANDOM(256)) / 255), F(1), F(1) });
 				if (kind == STRAY && k == 1 && !(i % 5)) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE0 }), PUT(OP_BIND_TEXTURE, { GL_TEXTURE_2D, textures[2] });
-				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE0, F(u * 3), F(v * 3) });
+				if (varied) switch (RANDOM(5)) {	// every form a corner can come in
+				case 0: PUT(OP_COLOR4FV, { F(u * u), F(1), F(v * v), F(.5) }); break;
+				case 1: PUT(OP_COLOR3F + RANDOM(2), { F(1), F(v * v), F(u * u) }); break;
+				case 2: PUT(OP_COLOR4UBV, { (uint32_t)(RANDOM(65536)) * 0x10001 }); break;
+				case 3: PUT(OP_COLOR3UBV, { (uint32_t)(RANDOM(65536)) << 8 | 0x40 }); break;
+				}
+				if (varied) PUT(OP_NORMAL3F + RANDOM(2), { F(u), F(v), F(size) });
+				if (varied && RANDOM(2)) PUT(OP_TEXCOORD2F + RANDOM(2), { F(u * 3), F(v * 3) });
+				else PUT(RANDOM(2) ? OP_MULTITEXCOORD2FARB : OP_MULTITEXCOORD2F, { GL_TEXTURE0, F(u * 3), F(v * 3) });
 				PUT(OP_MULTITEXCOORD2FARB, { GL_TEXTURE1, F(.5f + u / 2), F(.5f + v / 2) });
-				PUT(OP_VERTEX3FV, { F(x + size * u), F(y + size * v), 0 });
+				if (varied && RANDOM(2)) PUT(OP_VERTEX2F + RANDOM(2), { F(x + size * u), F(y + size * v) });
+				else PUT(OP_VERTEX3F + RANDOM(2), { F(x + size * u), F(y + size * v), 0 });
 			}
 			if (!wall) PUT(OP_END, { 0 });
 			if (kind == STRAY) PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
@@ -1644,6 +1888,7 @@ static int test_surfaces(void)
 			if (way) {
 				if (kind == LETTERS) bstats_quads_joined = 0;
 				if (kind == WALLS) bstats_wall_draws = 0;
+				if (kind == RUNS) bstats_runs = bstats_run_corners = 0;
 				rec->write = rec_base + n * (uint32_t)sizeof(struct command);
 				flush();
 			} else test_play(rec->commands, rec->commands + n);
@@ -1673,14 +1918,20 @@ static int test_surfaces(void)
 			*at++ = glIsEnabled(GL_BLEND);
 			glGetIntegerv(GL_BLEND_DST, at++);
 			glGetIntegerv(GL_CURRENT_COLOR, at), at += 4;
+			glGetIntegerv(GL_CURRENT_NORMAL, at), at += 3;
 			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
 			glPopAttrib();
 		}
 		int differ = 0, drawn = 0;
 		for (int i = 0; i < SIDE * SIDE; i++) differ += memcmp(pixels[0] + i * 4, pixels[1] + i * 4, 4) != 0, drawn += pixels[0][i * 4 + 2] != 0;
 		if (kind == LETTERS) {
-			fprintf(stderr, "surfaces: %llu of %u quads joined\n", bstats_quads_joined, SURFACES);
+			fprintf(stderr, "surfaces: %llu of %u quads joined\n", bstats_quads_joined, LETTERS_DRAWN);
 			ok &= bstats_quads_joined > 5;
+		}
+		if (kind == RUNS_FLAT) {
+			fprintf(stderr, "surfaces: %llu runs, %llu corners in the buffer\n", bstats_runs, bstats_run_corners);
+			ok &= bstats_runs > 20;
+			bstats_runs = bstats_run_corners = 0;
 		}
 		if (kind == WALLS_SMOOTH) fprintf(stderr, "surfaces: %u walls in %llu draws\n", joinable, bstats_wall_draws);
 		if (differ || drawn < 2000 || memcmp(state[0], state[1], sizeof state[0])) {
