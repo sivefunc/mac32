@@ -14,14 +14,14 @@
 3. Resolve uncertainty with a targeted source, header, binary, or command check. Avoid repeated task paraphrases, speculative analysis, and rereading unchanged files. Keep brief notes and move to the next executable step.
 4. After a failed attempt, diagnose and retry a permitted recovery. An aborted tool dispatch is not a user pause. Retry unless an actual user instruction or permission boundary prevents it.
 5. Report a blocker immediately with the exact command/error, attempted recovery, and smallest help needed. Continue independent work. Ask the parent about ownership or dependencies instead of opening routine user questions.
-6. Every five minutes, provide concrete evidence such as a diff, test output, measurement, or specific blocker. Large tasks may take longer. Updates must distinguish implemented, tested, and pending work.
+6. Back progress updates with concrete evidence such as a diff, test output, measurement, or specific blocker. Distinguish implemented, tested, and pending work.
 7. Finish with verified changes and logical commits, staging only your files. State remaining limitations honestly. Compilation alone does not establish correctness or a performance gain.
 
 ## Coordination
 
-- The parent orchestrates and reviews. Claude subagents and workflows are allowed. Prefer inexpensive models where the task permits.
+- Work directly on small or sequential tasks. Delegate sizeable, independent pieces to subagents or workflows; the parent then coordinates and reviews them. Prefer inexpensive models where the task permits.
 - Assign file ownership. The parent assigns shared build and game slots. Standalone compilation and offscreen tests may proceed independently when they do not touch shared artifacts or contaminate performance measurements.
-- The parent checks progress about every five minutes, helps with blockers, and narrows or reassigns repeatedly stalled work. Avoid conflicting design changes while an agreed implementation is underway.
+- The parent helps with blockers and narrows or reassigns repeatedly stalled work. Avoid conflicting design changes while an agreed implementation is underway.
 - Continue beyond one experiment. Honor an explicit user pause and disable scheduled supervision while paused.
 
 ## Correctness and performance
@@ -34,7 +34,7 @@
 
 ## Build and install
 
-- Use `make app`, relevant parity tests, and signed GL/guest selftests. Avoid `make -B app` on this machine because i386 linking is unavailable. Reuse existing guest libraries and disclose that when reporting installation.
+- Use `make app`, relevant parity tests, and signed GL/guest selftests. This machine cannot link i386, so `make` keeps the committed `guest/*.dylib` files and skips changes to their sources without an error. Disclose that when reporting installation. `guest/fastlibc.c` is the exception: run `python3 tools/gen-fastlibc.py` after editing it to regenerate `src/fastlibc.h`.
 - Install only verified work. Back up `/Applications/Mac32.app`, replace the tested bundle, verify signature and binary identity, and confirm the desktop CS launcher uses it. Never leave a copied executable unsigned.
 
 ## Instructions
