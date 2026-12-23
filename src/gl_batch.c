@@ -666,6 +666,22 @@ static int between_walls(uint32_t op)
 	return 0;
 }
 
+// Before most walls the game sets the alpha test, the depth writes and so on to what they
+// already are. The filter leaves these out, so they are no reason to end the walls.
+static int state_as_it_is(const struct command *p)
+{
+	const uint32_t *a = p->a;
+	switch (p->op) {
+	case OP_ALPHA_FUNC: return filt.alpha_ok && filt.alpha_f == a[0] && filt.alpha_ref == a[1];
+	case OP_BLEND_FUNC: return filt.blend_ok && filt.blend_s == a[0] && filt.blend_d == a[1];
+	case OP_DEPTH_MASK: return filt.depthmask == ((a[0] & 0xff) != 0);
+	case OP_DEPTH_FUNC: return filt.depthfunc_ok && filt.depthfunc == a[0];
+	case OP_CULL_FACE: return filt.cullface_ok && filt.cullface == a[0];
+	case OP_SHADE_MODEL: return filt.shade_ok && filt.shade == a[0];
+	}
+	return 0;
+}
+
 // The game draws a letter as a quad of its own, and turns texture and blending off
 // after it and on again before the next: 200 to 400 times a frame where a server
 // shows messages. When all between two glBegin(GL_QUADS) comes to nothing but a new
@@ -959,9 +975,19 @@ static void flush(void)
 	walls.uploaded = 0;
 	int ahead = uploads_queued && plan_uploads(end);	// to send before the first draw
 	for(struct command *p=rec->commands;p<end;p++) {
-		if (walls.open && !between_walls(p->op)) walls_close();
+		float color[4];
+		if (!in_begin && color_of(p, color)) {
+			// most walls and models are preceded by the color there already is
+			if (color_known && !memcmp(color, color_now, sizeof color)) {
+				if (stats) bstats_cmds[p->op]++;
+				filt_skipped++;
+				continue;
+			}
+			memcpy(color_now, color, sizeof color_now);
+			color_known = 1;
+		}
+		if (walls.open && !between_walls(p->op) && !state_as_it_is(p)) walls_close();
 		if (ahead && (p->op == OP_BEGIN || p->op == OP_WALL || p->op == OP_VGUI_TEXT || p->op == OP_UPLOAD)) ahead = 0, send_ahead();
-		if (!in_begin && color_of(p, color_now)) color_known = 1;
 		if (p->op >= NOPS) {
 			if (p->op == OP_UPLOADED) continue;
 			if (p->op == OP_UPLOAD) {
@@ -1863,6 +1889,7 @@ static void test_play(const struct command *p, const struct command *end)
 		case OP_COLOR4UB: glColor4ub(p->a[0], p->a[1], p->a[2], p->a[3]); break;
 		case OP_BLEND_FUNC: glBlendFunc(p->a[0], p->a[1]); break;
 		case OP_DEPTH_MASK: glDepthMask(p->a[0] != 0); break;
+		case OP_ALPHA_FUNC: glAlphaFunc(p->a[0], f[1]); break;
 		case OP_COLOR4F: case OP_COLOR4FV: glColor4fv(f); break;
 		case OP_MULTITEXCOORD2FARB: case OP_MULTITEXCOORD2F: glMultiTexCoord2f(p->a[0], f[1], f[2]); break;
 		case OP_ACTIVE_TEXTURE_ARB: glActiveTexture(p->a[0]); break;
@@ -1984,6 +2011,16 @@ static int test_surfaces(void)
 				continue;
 			}
 			const int same = kind >= WALLS && i % 20 && RANDOM(3);	// as the one before
+			if (kind >= WALLS && !i) PUT(OP_ENABLE, { GL_ALPHA_TEST });
+			if (kind >= WALLS && (!i || RANDOM(2))) {	// what the game says before a wall, now and then with a change
+				const int odd = i && !(RANDOM(4)) ? 1 + RANDOM(5) : 0;
+				PUT(OP_ENABLE, { GL_BLEND });
+				PUT(OP_COLOR4F, { F(1), F(odd == 1 ? .25 : .75), F(.5), F(1) });
+				PUT(OP_ALPHA_FUNC, { odd == 2 ? GL_LESS : GL_GREATER, F(odd == 3 ? .75 : .25) });
+				PUT(OP_BLEND_FUNC, { GL_SRC_ALPHA, odd == 4 ? GL_ONE : GL_ONE_MINUS_SRC_ALPHA });
+				PUT(OP_DEPTH_MASK, { odd != 5 });
+				PUT(OP_SHADE_MODEL, { kind == WALLS_SMOOTH ? GL_SMOOTH : GL_FLAT });
+			}
 			if (same) goto draw;
 			PUT(OP_ACTIVE_TEXTURE_ARB, { GL_TEXTURE1 });
 			if (!(RANDOM(4))) PUT(OP_DISABLE, { GL_TEXTURE_2D });
