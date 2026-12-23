@@ -3,6 +3,11 @@
 // mouse alive on machines that needed 50 ms for a frame. What it collects is
 // not used before the next frame, and that one begins by asking for events
 // itself. This leaves the extra calls out unless the last one was 10 ms ago.
+//
+// It asks twice there: CGame::SleepUntilInput calls SDL_PumpEvents, and next
+// SDL_WaitEventTimeout, which does the same first unless SDL_PollEvent has not
+// yet said that the last events were all. The engine always waits for that, so
+// the first call goes.
 // MAC32_NO_EVENTS_PATCH=1 turns it off.
 #include "../src/patches.h"
 #include <string.h>
@@ -45,6 +50,15 @@ static int apply(struct image *img)
 	// the call goes to the stub of SDL_PumpEvents, 0xebf20 being this function's place in the file
 	if (call[0] != 0xe8 || call[5] != 0xe8 || after != accumulate || pump - extra != STUB - 0xebf20) return 0;
 
+	enum { FIRST = 0x23, WAIT_STUB = 0x16906e, INPUT = 0x1030d0 };
+	static const uint8_t then[] = { 0x89, 0x74, 0x24, 0x04, 0x8d, 0x7d, 0xb8, 0x89, 0x3c, 0x24, 0xe8 };	// SDL_WaitEventTimeout(&event, esi)
+	g32 input = macho_local_sym(img, "__ZN5CGame15SleepUntilInputEi");
+	uint8_t *first = G2H(input + FIRST);
+	uint32_t asks, waits;
+	if (!input || first[0] != 0xe8 || memcmp(first + 5, then, sizeof then)) return 0;
+	memcpy(&asks, first + 1, 4), memcpy(&waits, first + 5 + sizeof then, 4);
+	if (asks + input + FIRST + 5 != pump || waits + FIRST + 9 + sizeof then != WAIT_STUB - INPUT) return 0;
+
 	uint64_t from = now(), ticks = __rdtsc();
 	while (now() - from < 1000000) ;
 	uint64_t limit = (__rdtsc() - ticks) * 10;
@@ -61,6 +75,7 @@ static int apply(struct image *img)
 	memcpy(p + at, &rel, 4);
 	rel = code - (extra + CALL + 5);
 	memcpy(G2H(extra + CALL + 1), &rel, 4);
+	memcpy(first, (const uint8_t[]){ 0x0f, 0x1f, 0x44, 0, 0 }, 5);		// nop
 	return 1;
 }
 #else
