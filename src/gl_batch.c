@@ -50,7 +50,9 @@ enum {
 	OP_DEPTH_FUNC, OP_CULL_FACE, OP_FRONT_FACE, OP_POLYGON_MODE,
 	OP_SHADE_MODEL, OP_HINT, OP_LINE_WIDTH, OP_POINT_SIZE, OP_POLYGON_OFFSET,
 	OP_TEX_PARAMETERI, OP_TEX_PARAMETERF, OP_FOGF, OP_FOGI,
-	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER, NOPS, OP_PARTICLE_TRIANGLE = NOPS
+	OP_VERTEX_POINTER, OP_TEXCOORD_POINTER,
+	OP_VIEWPORT, OP_DEPTH_RANGE, OP_ORTHO,
+	NOPS, OP_PARTICLE_TRIANGLE = NOPS
 };
 struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
@@ -80,6 +82,7 @@ static const struct operation ops[NOPS] = {
 	[OP_POLYGON_OFFSET]={"_glPolygonOffset",2}, [OP_TEX_PARAMETERI]={"_glTexParameteri",3},
 	[OP_TEX_PARAMETERF]={"_glTexParameterf",3}, [OP_FOGF]={"_glFogf",2}, [OP_FOGI]={"_glFogi",2},
 	[OP_VERTEX_POINTER]={"_glVertexPointer",4}, [OP_TEXCOORD_POINTER]={"_glTexCoordPointer",4},
+	[OP_VIEWPORT]={"_glViewport",4}, [OP_DEPTH_RANGE]={"_glDepthRange",4}, [OP_ORTHO]={"_glOrtho",12},
 };
 
 // Last query answers, maintained from host calls and replayed commands.
@@ -176,6 +179,37 @@ static void mat_rotate(float angle,float x,float y,float z)
 	if(!s) { mat_invalidate_active(); return; }
 	if(!s->valid[s->top])return;
 	double a=angle*3.14159265358979323846/180.0;
+	if(x==0 && y==0) {
+		if(z==0)return;
+		double c=cos(a),sn=z>0?sin(a):-sin(a);
+		float *m=s->m[s->top];
+		for(int r=0;r<4;r++) {
+			double m0=m[r],m4=m[4+r];
+			m[r]=(float)(m0*c+m4*sn);
+			m[4+r]=(float)(m4*c-m0*sn);
+		}
+		return;
+	}
+	if(y==0 && z==0) {
+		double c=cos(a),sn=x>0?sin(a):-sin(a);
+		float *m=s->m[s->top];
+		for(int r=0;r<4;r++) {
+			double m4=m[4+r],m8=m[8+r];
+			m[4+r]=(float)(m4*c+m8*sn);
+			m[8+r]=(float)(m8*c-m4*sn);
+		}
+		return;
+	}
+	if(x==0 && z==0) {
+		double c=cos(a),sn=y>0?sin(a):-sin(a);
+		float *m=s->m[s->top];
+		for(int r=0;r<4;r++) {
+			double m0=m[r],m8=m[8+r];
+			m[r]=(float)(m0*c-m8*sn);
+			m[8+r]=(float)(m8*c+m0*sn);
+		}
+		return;
+	}
 	double l=sqrt((double)x*x+(double)y*y+(double)z*z);
 	if(l==0)return;
 	double cx=x/l,cy=y/l,cz=z/l;
@@ -714,6 +748,10 @@ static int plan_uploads(struct command *end)
 		case OP_LOAD_IDENTITY: case OP_POP_MATRIX: case OP_TRANSLATEF: case OP_ROTATEF: case OP_SCALEF:
 			if (mode == GL_TEXTURE && unit < 2) plain = 0;
 			break;
+		case OP_ORTHO:
+			if (mode == GL_TEXTURE && unit < 2) plain = 0;
+			p += 2;
+			break;
 		case OP_ENABLE:
 			if (p->a[0] >= GL_TEXTURE_GEN_S && p->a[0] <= GL_TEXTURE_GEN_Q) plain = 0;
 			break;
@@ -1072,6 +1110,16 @@ static void flush(void)
 		// host call captures the binding and client unit in effect at this point.
 		case OP_VERTEX_POINTER: glVertexPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
 		case OP_TEXCOORD_POINTER: glTexCoordPointer((GLint)p->a[0],p->a[1],(GLsizei)p->a[2],G2H(p->a[3])); break;
+		case OP_VIEWPORT: glViewport((GLint)p->a[0],(GLint)p->a[1],(GLsizei)p->a[2],(GLsizei)p->a[3]); break;
+		case OP_DEPTH_RANGE: glDepthRange(dbits(p->a[0],p->a[1]),dbits(p->a[2],p->a[3])); break;
+		case OP_ORTHO: {
+			double l=dbits(p[0].a[0],p[0].a[1]), r=dbits(p[0].a[2],p[0].a[3]);
+			double b=dbits(p[1].a[0],p[1].a[1]), t=dbits(p[1].a[2],p[1].a[3]);
+			double n=dbits(p[2].a[0],p[2].a[1]), fr=dbits(p[2].a[2],p[2].a[3]);
+			use_unit(); coordinates_move(); glOrtho(l,r,b,t,n,fr); mat_ortho(l,r,b,t,n,fr);
+			p += 2;
+			break;
+		}
 		}
 	}
 	if (ahead) send_ahead();
@@ -1251,7 +1299,9 @@ uint8_t gl_batch_class(const char *name)
 		// queue open across them avoids breaking up wall, text, and run batches.
 		static const char *const pure_exact[]={
 			"sin (first time)","cos (first time)",
-			"mac32_native_studio_transform","mac32_client_rotation_bones",
+			"mac32_native_studio_transform","mac32_native_studio_normals",
+			"mac32_client_rotation_bones","mac32_client_child_matrices",
+			"mac32_goldsrc_angle_vectors",
 			"__Z11AngleMatrixPKfPA4_f","__Z15AngleQuaternionPfS_",
 			"__Z15QuaternionSlerpPfS_fS_",
 			"__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f",
@@ -1448,8 +1498,9 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	BRANCH(1,0x83);                              // jae fallback
 	BYTE(0x83);BYTE(0x3d);IMM(H2G(&rec->active));BYTE(1);
 	BRANCH(2,0x85);                              // jne fallback
+	const unsigned slots = ops[op].words > 4 ? (ops[op].words + 3) / 4 : 1;
 	BYTE(0xa1);IMM(H2G(&rec->write));             // mov eax,[write]
-	BYTE(0x3d);IMM(H2G(rec->commands+CAPACITY));
+	BYTE(0x3d);IMM(H2G(rec->commands+CAPACITY-(slots-1)));
 	BRANCH(3,0x83);
 	BYTE(0xc7);BYTE(0x00);IMM(op);                // mov [eax],op
 	if(ops[op].bytes) {
@@ -1462,12 +1513,13 @@ g32 gl_batch_stub(const char *name,g32 fallback)
 	} else {
 	if(ops[op].vector) { BYTE(0x8b);BYTE(0x54);BYTE(0x24);BYTE(4); }
 	for(unsigned i=0;i<ops[op].words;i++) {
+		unsigned dst = (i / 4) * sizeof(struct command) + 4 + (i % 4) * 4;
 		if(ops[op].vector) { BYTE(0x8b);BYTE(0x4a);BYTE(i*4); } // mov ecx,[edx+i*4]
 		else { BYTE(0x8b);BYTE(0x4c);BYTE(0x24);BYTE(4+i*4); }
-		BYTE(0x89);BYTE(0x48);BYTE(4+i*4);        // mov [eax+4+i*4],ecx
+		BYTE(0x89);BYTE(0x48);BYTE(dst);         // mov [eax+dst],ecx
 	}
 	}
-	BYTE(0x83);BYTE(0xc0);BYTE(sizeof(struct command));
+	BYTE(0x83);BYTE(0xc0);BYTE(sizeof(struct command) * slots);
 	BYTE(0xa3);IMM(H2G(&rec->write));BYTE(0xc3);
 	for(unsigned i=0;i<4;i++) { int32_t rel=p-(branches[i]+4);memcpy(branches[i],&rel,4); }
 	BYTE(0xe9);IMM(fallback-(code+(g32)(p-base)+4));
