@@ -27,7 +27,9 @@
 ## Correctness and performance
 
 - Preserve rendering and GL state. Texture optimizations must handle identity, overlap, lifetime, context, and transfer state. Hash equality alone proves neither exact bytes nor GPU contents.
-- Use normal-speed `tools/benchmark-cs16-replay.py` with the user's `dHb_gg_rec_1.dem`, `_2.dem`, and `_3.dem` in installed `cstrike`, plus live movement, jumping, and repeated firing. No timedemos. Short demos require shorter windows.
+- Use normal-speed `tools/benchmark-cs16-replay.py` with the user's `dHb_gg_rec_1.dem`, `_2.dem`, and `_3.dem` in installed `cstrike`, plus live movement, jumping, and repeated firing. Short demos require shorter windows.
+- To compare builds, add `--frames FIRST LAST`: a timedemo over exactly the same recorded frames. Cover every demo, repeat, and confirm the result at normal speed.
+- An HLTV recording (such as Na'Vi vs SK) shows a wall until a player is picked. Measure a copy made with `tools/demo-commands.py` that picks one.
 - Serialize game runs, confirm playback and full measurement coverage, and discard contaminated runs. Back up and restore configs. Leave Godot running.
 - Explicitly select and identify the tested engine. Confirm that the candidate path executes. Separate unprofiled comparisons from tracing, capture, and readback diagnostics.
 - Report p95, p99, frames above 10 ms, and FPS. Keep reproducible gains automatic. Remove failed experiments and unnecessary final flags.
