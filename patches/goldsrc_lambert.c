@@ -514,13 +514,13 @@ static void transform(uint32_t *args,struct hres *r)
  uint8_t *frame=G2H(regs[2]);
  uint8_t *indices=G2H(*(g32 *)(frame-0x4c));
  for(int i=(int)edi;i<count;i++) {
-  float *m=mat+12*indices[i];
-  for(int row=0;row<3;row++) {
-   /* Double intermediates mirror the x87 accumulator; each store rounds
-      once to the same single precision destination as fstps. */
-   double value=(double)src[0]*m[0]+(double)src[1]*m[1]+(double)src[2]*m[2]+m[3];
-   dst[row]=(float)value; m+=4;
-  }
+  const float *m=mat+12*indices[i];
+  const double sx=src[0],sy=src[1],sz=src[2];
+  /* Double intermediates mirror the x87 accumulator; each store rounds
+     once to the same single precision destination as fstps. */
+  dst[0]=(float)(sx*m[0]+sy*m[1]+sz*m[2]+m[3]);
+  dst[1]=(float)(sx*m[4]+sy*m[5]+sz*m[6]+m[7]);
+  dst[2]=(float)(sx*m[8]+sy*m[9]+sz*m[10]+m[11]);
   src+=3;dst+=3;
  }
  regs[0]=count; regs[5]=H2G(dst); regs[6]=H2G(src);

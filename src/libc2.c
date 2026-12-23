@@ -71,9 +71,23 @@ static char *scan_fmt(const char *f)
 static int do_sscanf(const char *s, const char *fmt, const uint32_t *ap)
 {
 	char *f = scan_fmt(fmt);
-	int n = sscanf(s, f, P32(0), P32(1), P32(2), P32(3), P32(4), P32(5), P32(6), P32(7),
-		       P32(8), P32(9), P32(10), P32(11), P32(12), P32(13), P32(14), P32(15),
-		       P32(16), P32(17), P32(18), P32(19), P32(20), P32(21), P32(22), P32(23));
+	uint32_t a[24] = { 0 };
+	int narg = 0;
+	for (const char *p = f; *p && narg < 24; p++) {
+		if (*p != '%') continue;
+		p++;
+		if (*p == '%') continue;
+		if (*p == '*') continue;
+		if (!*p) break;
+		a[narg] = ap[narg];
+		narg++;
+	}
+	int n = sscanf(s, f, (void *)(uintptr_t)a[0], (void *)(uintptr_t)a[1], (void *)(uintptr_t)a[2], (void *)(uintptr_t)a[3],
+		       (void *)(uintptr_t)a[4], (void *)(uintptr_t)a[5], (void *)(uintptr_t)a[6], (void *)(uintptr_t)a[7],
+		       (void *)(uintptr_t)a[8], (void *)(uintptr_t)a[9], (void *)(uintptr_t)a[10], (void *)(uintptr_t)a[11],
+		       (void *)(uintptr_t)a[12], (void *)(uintptr_t)a[13], (void *)(uintptr_t)a[14], (void *)(uintptr_t)a[15],
+		       (void *)(uintptr_t)a[16], (void *)(uintptr_t)a[17], (void *)(uintptr_t)a[18], (void *)(uintptr_t)a[19],
+		       (void *)(uintptr_t)a[20], (void *)(uintptr_t)a[21], (void *)(uintptr_t)a[22], (void *)(uintptr_t)a[23]);
 	free(f);
 	return n;
 }

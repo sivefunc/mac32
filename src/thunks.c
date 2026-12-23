@@ -79,7 +79,7 @@ static g32 bind_entry(struct hfn *f)
 		table[nhfn++] = f;
 		f->addr = gl_batch_stub(f->name, make_stub(f->idx));
 		if (f->kind != 'M') {			// maybe guest code can answer without crossing the bridge
-			g32 fast = fastlibc_code_for(f->name, bind_entry);
+			g32 fast = fastlibc_wrap(f->name, bind_entry, f->addr);
 			if (fast) f->addr = fast;
 		}
 	}

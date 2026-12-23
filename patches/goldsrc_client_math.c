@@ -118,34 +118,43 @@ struct angles { __m128i from, to; };	// of a bone, in the frame and in the next
 BONE_INLINE struct angles bone_angles(const struct bone *bone, const uint8_t *anim, int frame, g32 adjust)
 {
 	const uint16_t *offset = (const uint16_t *)anim;
-	double from[4], to[4];
-	from[3] = to[3] = 0;
-	for (int j = 0; j < 3; j++) {
-		if (offset[j + 3] == 0) {
-			from[j] = to[j] = -0.0;		// adds nothing
-			continue;
-		}
-		int k = frame;
-		const union animvalue *v = span_for((const union animvalue *)(anim + offset[j + 3]), &k);
-		int now, next;
-		if (v->num.valid > k) {
-			now = v[k + 1].value;
-			if (v->num.valid > k + 1) next = v[k + 2].value;
-			else if (v->num.total > k + 1) next = now;
-			else next = v[v->num.valid + 2].value;
-		} else {
-			now = v[v->num.valid].value;
-			if (v->num.total > k + 1) next = now;
-			else next = v[v->num.valid + 2].value;
-		}
-		from[j] = now, to[j] = next;
-	}
 	const __m128 last = _mm_castsi128_ps(_mm_setr_epi32(-1, -1, -1, 0));
 	const __m128 value = _mm_and_ps(_mm_loadu_ps(bone->value + 3), last);
-	const __m128 scale = _mm_castsi128_ps(_mm_srli_si128(_mm_loadu_si128((const __m128i *)(bone->scale + 2)), 4));
-	const __m128d low = low_doubles(value), high = high_doubles(value), by_low = low_doubles(scale), by_high = high_doubles(scale);
-	__m128 angle1 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(from), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(from + 2), by_high)));
-	__m128 angle2 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(to), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(to + 2), by_high)));
+	__m128 angle1, angle2;
+	if (!(offset[3] | offset[4] | offset[5])) {
+		const __m128 scale = _mm_castsi128_ps(_mm_srli_si128(_mm_loadu_si128((const __m128i *)(bone->scale + 2)), 4));
+		const __m128d neg0 = _mm_set1_pd(-0.0);
+		angle1 = angle2 = to_floats(
+			_mm_add_pd(low_doubles(value), _mm_mul_pd(neg0, low_doubles(scale))),
+			_mm_add_pd(high_doubles(value), _mm_mul_pd(_mm_set_pd(0.0, -0.0), high_doubles(scale))));
+	} else {
+		double from[4], to[4];
+		from[3] = to[3] = 0;
+		for (int j = 0; j < 3; j++) {
+			if (offset[j + 3] == 0) {
+				from[j] = to[j] = -0.0;		// adds nothing
+				continue;
+			}
+			int k = frame;
+			const union animvalue *v = span_for((const union animvalue *)(anim + offset[j + 3]), &k);
+			int now, next;
+			if (v->num.valid > k) {
+				now = v[k + 1].value;
+				if (v->num.valid > k + 1) next = v[k + 2].value;
+				else if (v->num.total > k + 1) next = now;
+				else next = v[v->num.valid + 2].value;
+			} else {
+				now = v[v->num.valid].value;
+				if (v->num.total > k + 1) next = now;
+				else next = v[v->num.valid + 2].value;
+			}
+			from[j] = now, to[j] = next;
+		}
+		const __m128 scale = _mm_castsi128_ps(_mm_srli_si128(_mm_loadu_si128((const __m128i *)(bone->scale + 2)), 4));
+		const __m128d low = low_doubles(value), high = high_doubles(value), by_low = low_doubles(scale), by_high = high_doubles(scale);
+		angle1 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(from), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(from + 2), by_high)));
+		angle2 = to_floats(_mm_add_pd(low, _mm_mul_pd(_mm_loadu_pd(to), by_low)), _mm_add_pd(high, _mm_mul_pd(_mm_loadu_pd(to + 2), by_high)));
+	}
 	if ((bone->controller[3] & bone->controller[4] & bone->controller[5]) != -1) {
 		const float *adj = G2H(adjust);
 		float a[4] = { -0.0f, -0.0f, -0.0f, -0.0f };	// adds nothing
@@ -198,6 +207,16 @@ static inline void calc_bone_position(uint32_t *args)
 	const float *adj = args[5] ? G2H(args[5]) : NULL;
 	float *pos = G2H(args[6]);
 	const uint16_t *offset = (const uint16_t *)anim;
+	if (!(offset[0] | offset[1] | offset[2])) {
+		pos[0] = bone->value[0];
+		pos[1] = bone->value[1];
+		pos[2] = bone->value[2];
+		if (adj && (bone->controller[0] & bone->controller[1] & bone->controller[2]) != -1) {
+			for (int j = 0; j < 3; j++)
+				if (bone->controller[j] != -1) pos[j] += adj[bone->controller[j]];
+		}
+		return;
+	}
 	for (int j = 0; j < 3; j++) {
 		pos[j] = bone->value[j];
 		if (offset[j]) {

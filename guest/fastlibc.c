@@ -774,3 +774,99 @@ void mac32_fast_quaternion_matrix(const float *q, float (*m)[4])
 	m[1][0] = (float)(xy + wz), m[1][1] = (float)(1.0 - xx - zz), m[1][2] = (float)(yz - wx);
 	m[2][0] = (float)(xz - wy), m[2][1] = (float)(yz + wx), m[2][2] = (float)(1.0 - xx - yy);
 }
+
+char *mac32_fast_strstr(const char *hay, const char *needle)
+{
+	const unsigned char first = (unsigned char)*needle;
+	if (!first) return (char *)hay;
+	for (const unsigned char *h = (const unsigned char *)hay; *h; h++) {
+		if (*h != first) continue;
+		const unsigned char *a = h + 1, *b = (const unsigned char *)needle + 1;
+		while (*b && *a == *b) a++, b++;
+		if (!*b) return (char *)h;
+	}
+	return 0;
+}
+
+int *mac32_fast_wcschr(const int *s, int c)
+{
+	for (;; s++) {
+		if (*s == c) return (int *)s;
+		if (!*s) return 0;
+	}
+}
+
+int mac32_fast_atoi(const char *s)
+{
+	const unsigned char *p = (const unsigned char *)s;
+	while (*p == ' ' || (unsigned)(*p - '\t') <= 4) p++;
+	int neg = 0;
+	if (*p == '-') neg = 1, p++;
+	else if (*p == '+') p++;
+	unsigned long long acc = 0;
+	const unsigned long long q = 922337203685477580ull;
+	const unsigned last = neg ? 8u : 7u;
+	while ((unsigned)(*p - '0') <= 9) {
+		unsigned d = (unsigned)(*p++ - '0');
+		if (acc > q || (acc == q && d > last)) return neg ? 0 : -1;
+		acc = acc * 10 + d;
+	}
+	return neg ? (int)(-(long long)acc) : (int)acc;
+}
+
+// ASCII fast path for mbstowcs; returns ~0u if any byte has bit 7 set.
+unsigned mac32_fast_mbstowcs_ascii(int *d, const unsigned char *s, size n)
+{
+	if (!d) {
+		size i = 0;
+		for (;; i++) {
+			unsigned c = s[i];
+			if (c >= 0x80) return ~0u;
+			if (!c) return i;
+		}
+	}
+	for (size i = 0; i < n; i++) {
+		unsigned c = s[i];
+		if (c >= 0x80) return ~0u;
+		d[i] = (int)c;
+		if (!c) return i;
+	}
+	return n;
+}
+
+// Fast path for sscanf(s, "%i %i %i", &a, &b, &c) and "%d %d %d" (used by GoldSrc Draw_String).
+// Returns 3 on clean decimal match, or -1 to fall back to host sscanf without touching a/b/c.
+int mac32_fast_sscanf_3i(const char *s, const char *fmt, int *a, int *b, int *c)
+{
+	unsigned char f0 = (unsigned char)fmt[0];
+	if (f0 != '%') return -1;
+	unsigned char spec = (unsigned char)fmt[1];
+	if (spec != 'i' && spec != 'd') return -1;
+	if (fmt[2] != ' ' || fmt[3] != '%' || (unsigned char)fmt[4] != spec ||
+	    fmt[5] != ' ' || fmt[6] != '%' || (unsigned char)fmt[7] != spec || fmt[8] != 0)
+		return -1;
+	const unsigned char *p = (const unsigned char *)s;
+	int out[3];
+	for (int k = 0; k < 3; k++) {
+		while (*p == ' ' || (unsigned)(*p - '\t') <= 4) p++;
+		int neg = 0;
+		if (*p == '-') neg = 1, p++;
+		else if (*p == '+') p++;
+		unsigned d0 = (unsigned)(*p - '0');
+		if (d0 > 9) return -1;
+		// For %i, let host sscanf handle octal (0...) and hex (0x/0X...) prefixes.
+		if (spec == 'i' && d0 == 0 && ((unsigned)(p[1] - '0') <= 9 || p[1] == 'x' || p[1] == 'X'))
+			return -1;
+		unsigned acc = d0, digits = 1;
+		p++;
+		while ((unsigned)(*p - '0') <= 9) {
+			if (++digits > 9) return -1;		// let host handle >=10-digit / overflow
+			acc = acc * 10 + (unsigned)(*p++ - '0');
+		}
+		out[k] = neg ? -(int)acc : (int)acc;
+	}
+	*a = out[0];
+	*b = out[1];
+	*c = out[2];
+	return 3;
+}

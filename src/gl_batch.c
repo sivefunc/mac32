@@ -1299,6 +1299,8 @@ uint8_t gl_batch_class(const char *name)
 		// queue open across them avoids breaking up wall, text, and run batches.
 		static const char *const pure_exact[]={
 			"sin (first time)","cos (first time)",
+			"maskrune (not ASCII)","mbstowcs (not ASCII)",
+			"tolower (not ASCII)","toupper (not ASCII)",
 			"mac32_native_studio_transform","mac32_native_studio_normals",
 			"mac32_client_rotation_bones","mac32_client_child_matrices",
 			"mac32_goldsrc_angle_vectors",

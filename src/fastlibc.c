@@ -35,7 +35,7 @@ static struct hfn misses[2] = { R("sin (first time)", fill_sin), R("cos (first t
 
 static g32 cached_math(int which, g32 (*stub)(struct hfn *))
 {
-	g32 page = low_pages(4096, PROT_READ | PROT_WRITE);
+	g32 page = low_pages(ENTRIES * sizeof(struct entry), PROT_READ | PROT_WRITE);
 	tables[which] = G2H(page);
 	if (which == 1) tables[1][0].y = 1;	// an empty entry reads as f(0)
 	uint8_t code[] = {
@@ -89,14 +89,124 @@ static g32 cached_case(int upper, struct hfn *host, g32 (*stub)(struct hfn *))
 static int host_tolower(int c) { return tolower(c); }
 static int host_toupper(int c) { return toupper(c); }
 static struct hfn case_misses[2] = { G("tolower (not ASCII)", host_tolower, "i:i"), G("toupper (not ASCII)", host_toupper, "i:i") };
+static uint32_t host_maskrune(int32_t c, uint32_t m) { return (uint32_t)__maskrune(c, m); }
+static struct hfn maskrune_miss = G("maskrune (not ASCII)", host_maskrune, "u:iu");
+static uint32_t host_mbstowcs(wchar_t *d, const char *s, uint32_t n) { return (uint32_t)mbstowcs(d, s, n); }
+static struct hfn mbstowcs_miss = G("mbstowcs (not ASCII)", host_mbstowcs, "u:ppu");
+
+static g32 cached_maskrune(g32 (*stub)(struct hfn *))
+{
+	static g32 at;
+	if (at) return at;
+	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	g32 table = page + 128;
+	uint32_t *t = G2H(table);
+	for (int c = 0; c < 128; c++) t[c] = (uint32_t)__maskrune(c, 0xffffffffu);
+	uint8_t code[] = {
+		0x8b, 0x44, 0x24, 0x04,				// mov 4(%esp), %eax
+		0x83, 0xf8, 0x7f,				// cmp $127, %eax
+		0x77, 0x0c,					// ja miss
+		0x8b, 0x04, 0x85, 0, 0, 0, 0,			// mov table(,%eax,4), %eax
+		0x23, 0x44, 0x24, 0x08,				// and 8(%esp), %eax
+		0xc3,						// ret
+		0xe9, 0, 0, 0, 0,				// miss: jmp host
+	};
+	g32 miss = stub(&maskrune_miss) - (page + (g32)sizeof code);
+	memcpy(code + 12, &table, 4);
+	memcpy(code + sizeof code - 4, &miss, 4);
+	memcpy(G2H(page), code, sizeof code);
+	at = page;
+	return at;
+}
+
+static g32 ensure_fastlibc_code(void)
+{
+	static g32 base;
+	if (!base) {
+		base = low_pages(sizeof fastlibc_code, PROT_READ | PROT_WRITE | PROT_EXEC);
+		memcpy(G2H(base), fastlibc_code, sizeof fastlibc_code);
+		for (unsigned k = 0; k < sizeof fastlibc_fixups / sizeof *fastlibc_fixups; k++) *(uint32_t *)G2H(base + fastlibc_fixups[k]) += base;
+		g32 memo = low_pages(8192, PROT_READ | PROT_WRITE);
+		for (unsigned k = 0; k < sizeof fastlibc_memo / sizeof *fastlibc_memo; k++) memcpy(G2H(base + fastlibc_memo[k]), &memo, 4);
+	}
+	return base;
+}
+
+static g32 cached_mbstowcs(g32 (*stub)(struct hfn *))
+{
+	static g32 at;
+	if (at) return at;
+	g32 ascii = 0;
+	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++)
+		if (!strcmp(fastlibc_syms[i].name, "_mbstowcs_ascii")) { ascii = ensure_fastlibc_code() + fastlibc_syms[i].offset; break; }
+	if (!ascii) return 0;
+	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	uint8_t code[] = {
+		0xff, 0x74, 0x24, 0x0c,				// push 12(%esp) (n)
+		0xff, 0x74, 0x24, 0x0c,				// push 12(%esp) (s)
+		0xff, 0x74, 0x24, 0x0c,				// push 12(%esp) (d)
+		0xe8, 0, 0, 0, 0,				// call ascii
+		0x83, 0xc4, 0x0c,				// add $12, %esp
+		0x83, 0xf8, 0xff,				// cmp $-1, %eax
+		0x74, 0x01,					// je miss
+		0xc3,						// ret
+		0xe9, 0, 0, 0, 0,				// miss: jmp host
+	};
+	g32 rel_ascii = ascii - (page + 17);
+	g32 miss = stub(&mbstowcs_miss) - (page + (g32)sizeof code);
+	memcpy(code + 13, &rel_ascii, 4);
+	memcpy(code + sizeof code - 4, &miss, 4);
+	memcpy(G2H(page), code, sizeof code);
+	at = page;
+	return at;
+}
+
+static g32 cached_sscanf(g32 fallback)
+{
+	static g32 at;
+	if (at) return at;
+	g32 fn = 0;
+	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++)
+		if (!strcmp(fastlibc_syms[i].name, "_sscanf_3i")) { fn = ensure_fastlibc_code() + fastlibc_syms[i].offset; break; }
+	if (!fn || !fallback) return 0;
+	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	uint8_t code[] = {
+		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (c)
+		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (b)
+		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (a)
+		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (fmt)
+		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (s)
+		0xe8, 0, 0, 0, 0,				// call sscanf_3i
+		0x83, 0xc4, 0x14,				// add $20, %esp
+		0x85, 0xc0,					// test %eax, %eax
+		0x78, 0x01,					// js miss
+		0xc3,						// ret
+		0xe9, 0, 0, 0, 0,				// miss: jmp fallback
+	};
+	g32 rel_fn = fn - (page + 25);
+	g32 miss = fallback - (page + (g32)sizeof code);
+	memcpy(code + 21, &rel_fn, 4);
+	memcpy(code + sizeof code - 4, &miss, 4);
+	memcpy(G2H(page), code, sizeof code);
+	at = page;
+	return at;
+}
+
+g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
+{
+	if (getenv("MAC32_NO_FASTLIBC")) return 0;
+	if (!strcmp(name, "_sscanf") && fallback) return cached_sscanf(fallback);
+	return fastlibc_code_for(name, stub);
+}
 
 // The guest code for a host function, or 0. stub makes a host stub; the caller holds its lock.
 g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 {
-	static g32 base;
 	if (getenv("MAC32_NO_FASTLIBC")) return 0;
 	if (!strcmp(name, "_sin")) return cached_math(0, stub);
 	if (!strcmp(name, "_cos")) return cached_math(1, stub);
+	if (!strcmp(name, "___maskrune") && stub) return cached_maskrune(stub);
+	if (!strcmp(name, "_mbstowcs") && stub) return cached_mbstowcs(stub);
 	if (!strcmp(name, "_tolower") || !strcmp(name, "___tolower") || !strcmp(name, "_toupper") || !strcmp(name, "___toupper")) {
 		static g32 at[2];
 		int upper = strstr(name, "upper") != NULL;
@@ -105,14 +215,7 @@ g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 	if (!strcmp(name, "_memcpy")) name = "_memmove";
 	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++) {
 		if (strcmp(name, fastlibc_syms[i].name)) continue;
-		if (!base) {
-			base = low_pages(sizeof fastlibc_code, PROT_READ | PROT_WRITE | PROT_EXEC);
-			memcpy(G2H(base), fastlibc_code, sizeof fastlibc_code);
-			for (unsigned k = 0; k < sizeof fastlibc_fixups / sizeof *fastlibc_fixups; k++) *(uint32_t *)G2H(base + fastlibc_fixups[k]) += base;
-			g32 memo = low_pages(8192, PROT_READ | PROT_WRITE);
-			for (unsigned k = 0; k < sizeof fastlibc_memo / sizeof *fastlibc_memo; k++) memcpy(G2H(base + fastlibc_memo[k]), &memo, 4);
-		}
-		return base + fastlibc_syms[i].offset;
+		return ensure_fastlibc_code() + fastlibc_syms[i].offset;
 	}
 	return 0;
 }
@@ -367,6 +470,83 @@ int fastlibc_test(void)
 		quaternion_matrix_math(q, want);
 		gcall(fastlibc_code_for("_quaternion_matrix", NULL), 2, page, page + 64);
 		if (memcmp(want, m, sizeof want)) BAD("quaternion_matrix differs from the host");
+	}
+	// strstr, wcschr, atoi, ___maskrune, mbstowcs against host libc
+	g32 f_strstr = host_lookup("_strstr"), f_wcschr = host_lookup("_wcschr"), f_atoi = host_lookup("_atoi");
+	g32 f_maskrune = host_lookup("___maskrune"), f_mbstowcs = host_lookup("_mbstowcs");
+	for (int run = 0; run < 20000; run++) {
+		char *h = G2H(page + 4096 - 128), *nd = G2H(page);
+		unsigned hlen = RND(100), nlen = RND(12);
+		for (unsigned k = 0; k < hlen; k++) h[k] = (char)('a' + RND(4));
+		h[hlen] = 0;
+		for (unsigned k = 0; k < nlen; k++) nd[k] = (char)('a' + RND(4));
+		nd[nlen] = 0;
+		char *want_ss = strstr(h, nd);
+		g32 got_ss = (g32)gcall(f_strstr, 2, H2G(h), H2G(nd));
+		if (got_ss != (want_ss ? H2G(want_ss) : 0)) BAD("strstr differs");
+		int *ws = G2H(page + 256);
+		unsigned wlen = RND(40);
+		for (unsigned k = 0; k < wlen; k++) ws[k] = (int)(1 + RND(12));
+		ws[wlen] = 0;
+		int wc = RND(5) ? (int)RND(14) : -(int)RND(100);
+		wchar_t *want_wc = wcschr((const wchar_t *)ws, wc);
+		g32 got_wc = (g32)gcall(f_wcschr, 2, H2G(ws), (uint32_t)wc);
+		if (got_wc != (want_wc ? H2G(want_wc) : 0)) BAD("wcschr differs");
+		char *num = G2H(page + 512);
+		unsigned pos = 0;
+		static const char ws_chars[] = " \t\n\r\v\f";
+		for (unsigned k = RND(3); k--;) num[pos++] = ws_chars[RND(6)];
+		if (RND(3)) num[pos++] = RND(2) ? '-' : '+';
+		unsigned digs = RND(12);
+		for (unsigned k = 0; k < digs; k++) num[pos++] = (char)('0' + RND(10));
+		if (RND(2)) num[pos++] = 'x';
+		num[pos] = 0;
+		if ((int)gcall(f_atoi, 1, H2G(num)) != atoi(num)) BAD("atoi(%s) differs", num);
+		int rc = RND(4) ? (int)RND(128) : (RND(2) ? -(int)RND(200) : (int)(128 + RND(400)));
+		uint32_t rm = (uint32_t)(1u << RND(24)) | (RND(2) ? 0x0000ff00u : 0u);
+		if ((uint32_t)gcall(f_maskrune, 2, (uint32_t)rc, rm) != (uint32_t)__maskrune(rc, rm)) BAD("maskrune(%d, %x) differs", rc, rm);
+		char *src = G2H(page + 4096 - 80);
+		unsigned slen = RND(60), dst_n = RND(70);
+		for (unsigned k = 0; k < slen; k++) src[k] = (char)(1 + RND(RND(6) ? 127 : 255));
+		src[slen] = 0;
+		wchar_t *dst_g = G2H(page + 1024), dst_h[80];
+		memset(dst_g, 0x5a, sizeof dst_h);
+		memset(dst_h, 0x5a, sizeof dst_h);
+		int null_dst = !RND(6);
+		size_t want_mb = mbstowcs(null_dst ? NULL : dst_h, src, dst_n);
+		uint32_t got_mb = (uint32_t)gcall(f_mbstowcs, 3, null_dst ? 0 : H2G(dst_g), H2G(src), dst_n);
+		if (got_mb != (uint32_t)want_mb) BAD("mbstowcs len %u, not %zu", got_mb, want_mb);
+		if (!null_dst && want_mb != (size_t)-1) {
+			size_t check = want_mb < dst_n ? want_mb + 1 : dst_n;
+			if (memcmp(dst_g, dst_h, check * sizeof(wchar_t))) BAD("mbstowcs data differs");
+		}
+	}
+	// sscanf "%i %i %i", "%d %d %d", octal/hex/partial/other-format fallback
+	g32 f_sscanf = host_lookup("_sscanf");
+	for (int run = 0; run < 20000; run++) {
+		char *src = G2H(page + 4096 - 96), *fmt = G2H(page + 64);
+		int *out_g = G2H(page + 128), out_h[3];
+		const char *fmt_s = RND(5) ? (RND(2) ? "%i %i %i" : "%d %d %d") : "%d %d";
+		strcpy(fmt, fmt_s);
+		switch (RND(6)) {
+		case 0: snprintf(src, 90, "%d %d %d", (int)(RND(512)) - 256, (int)(RND(512)) - 256, (int)(RND(512)) - 256); break;
+		case 1: snprintf(src, 90, "  +%u\t-%u  %u ", RND(100000), RND(100000), RND(100000)); break;
+		case 2: snprintf(src, 90, "0%o 0x%x %d", RND(256), RND(256), (int)RND(256) - 128); break;
+		case 3: snprintf(src, 90, "%d abc %d", (int)RND(100), (int)RND(100)); break;
+		case 4: snprintf(src, 90, "999999999999 %d %d", (int)RND(100), (int)RND(100)); break;
+		default: src[0] = 0; break;
+		}
+		out_g[0] = out_h[0] = 0x11111111;
+		out_g[1] = out_h[1] = 0x22222222;
+		out_g[2] = out_h[2] = 0x33333333;
+		int want_sc = !strcmp(fmt_s, "%d %d")
+			? sscanf(src, "%d %d", &out_h[0], &out_h[1])
+			: sscanf(src, fmt_s, &out_h[0], &out_h[1], &out_h[2]);
+		int got_sc = !strcmp(fmt_s, "%d %d")
+			? (int)gcall(f_sscanf, 4, H2G(src), H2G(fmt), H2G(&out_g[0]), H2G(&out_g[1]))
+			: (int)gcall(f_sscanf, 5, H2G(src), H2G(fmt), H2G(&out_g[0]), H2G(&out_g[1]), H2G(&out_g[2]));
+		if (got_sc != want_sc || memcmp(out_g, out_h, sizeof out_h))
+			BAD("sscanf(%s, %s) got %d (%d,%d,%d) want %d (%d,%d,%d)", src, fmt_s, got_sc, out_g[0], out_g[1], out_g[2], want_sc, out_h[0], out_h[1], out_h[2]);
 	}
 	low_free(order);
 	low_free(page);
