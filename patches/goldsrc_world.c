@@ -1,5 +1,4 @@
 #include "../src/patches.h"
-#include <stdatomic.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -118,36 +117,6 @@ __asm__(
 	"_world_cull_end:\n\t"
 	".code64\n");
 
-static g32 original_cull, candidate_cull;
-static atomic_uint checked, fallbacks;
-static atomic_bool mismatch;
-
-static void verify_cull(uint32_t *args, struct hres *r)
-{
-	if (!atomic_load_explicit(&mismatch, memory_order_relaxed)) {
-		uint32_t result = (uint32_t)gcallv(candidate_cull, 2, args, NULL);
-		r->rax = gcallv(original_cull, 2, args, NULL);
-		if (result == UINT32_MAX) {
-			atomic_fetch_add_explicit(&fallbacks, 1, memory_order_relaxed);
-			return;
-		}
-		if (result != (uint32_t)r->rax) {
-			if (!atomic_exchange_explicit(&mismatch, 1, memory_order_relaxed))
-				fprintf(stderr, "[world-cull] mismatch SSE=%u guest=%u; using guest culling\n",
-				        result, (unsigned)r->rax);
-			return;
-		}
-		unsigned count = atomic_fetch_add_explicit(&checked, 1, memory_order_relaxed) + 1;
-		if (count == 1 || !(count % 65536))
-			fprintf(stderr, "[world-cull] verified=%u fallbacks=%u mismatches=0\n",
-			        count, atomic_load_explicit(&fallbacks, memory_order_relaxed));
-		return;
-	}
-	r->rax = gcallv(original_cull, 2, args, NULL);
-}
-
-static struct hfn verify_entry = R("mac32_verify_world_cull", verify_cull);
-
 static size_t code_offset(const uint8_t *label)
 {
 	return (uintptr_t)label - (uintptr_t)world_cull_start;
@@ -161,16 +130,8 @@ static void branch(g32 from, uint8_t opcode, g32 to)
 	memcpy(bytes + 1, &displacement, sizeof displacement);
 }
 
-static int enabled(const char *name)
-{
-	const char *value = getenv(name);
-	return value && !strcmp(value, "1");
-}
-
 static int apply_cull(struct image *img)
 {
-	int verify = enabled("MAC32_WORLD_CULL_VERIFY");
-	if (!verify && !enabled("MAC32_WORLD_CULL")) return 0;
 	if (!__builtin_cpu_supports("sse4.1")) return 0;
 
 	g32 world = macho_local_sym(img, "_R_RecursiveWorldNode");
@@ -208,11 +169,8 @@ static int apply_cull(struct image *img)
 	memcpy(G2H(code + code_offset(world_cull_constants_pointer)), &table, sizeof table);
 	memcpy(G2H(code + code_offset(world_cull_frustum_pointer)), &frustum_slot, sizeof frustum_slot);
 
-	original_cull = cull;
-	candidate_cull = code;
-	if (!verify) branch(code + code_offset(world_cull_fallback), 0xe9, cull);
-	branch(site, 0xe8, verify ? hfn_stub(&verify_entry) : code);
-	fprintf(stderr, "[world-cull] %s enabled\n", verify ? "shadow verification" : "SSE4.1");
+	branch(code + code_offset(world_cull_fallback), 0xe9, cull);
+	branch(site, 0xe8, code);
 	return 1;
 }
 
@@ -227,8 +185,8 @@ static int apply(struct image *img)
 
 const struct guest_patch patch_goldsrc_world = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
 	.game = "GoldSrc",
-	.what = "SSE4.1 world frustum culling (MAC32_WORLD_CULL)",
+	.what = "SSE4.1 world frustum culling",
 	.apply = apply,
 };

@@ -13,8 +13,6 @@
 // R_GLStudioDrawPoints calls R_LightStrength for every point of a model, even
 // if no lamp is near, when there is nothing to do. That loop is now a function
 // too, exact to the last bit.
-//
-// Part of MAC32_X87SSE=1.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <string.h>
@@ -72,8 +70,6 @@ static g32 word(g32 at) { g32 v; memcpy(&v, G2H(at), 4); return v; }
 
 static int install(struct image *img)
 {
-	const char *enabled = getenv("MAC32_X87SSE");
-	if (!enabled || strcmp(enabled, "1")) return PATCH_OFF;
 	g32 point = macho_local_sym(img, "_RecursiveLightPoint"), surface = macho_local_sym(img, "_SurfaceAtPoint"),
 	    lighting = macho_local_sym(img, "_R_StudioDynamicLight"), strength = macho_local_sym(img, "_R_LightStrength"),
 	    draw = macho_local_sym(img, "_R_GLStudioDrawPoints");
@@ -128,8 +124,8 @@ static int install(struct image *img) { (void)img; return PATCH_OFF; }
 
 const struct guest_patch patch_goldsrc_light = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
 	.game = "GoldSrc",
-	.what = "light on models without x87 (MAC32_X87SSE)",
+	.what = "light on models without x87",
 	.apply = install,
 };

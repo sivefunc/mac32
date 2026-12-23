@@ -8,7 +8,6 @@
 // SDL_WaitEventTimeout, which does the same first unless SDL_PollEvent has not
 // yet said that the last events were all. The engine always waits for that, so
 // the first call goes.
-// MAC32_NO_EVENTS_PATCH=1 turns it off.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -38,7 +37,6 @@ static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_EVENTS_PATCH")) return PATCH_OFF;
 	enum { CALL = 0x14, STUB = 0x169014 };
 	static const uint8_t before[] = { 0x55, 0x89, 0xe5, 0x56, 0x50, 0xe8, 0, 0, 0, 0, 0x5e };
 	g32 extra = macho_local_sym(img, "_S_ExtraUpdate"), accumulate = macho_local_sym(img, "_ClientDLL_IN_Accumulate");

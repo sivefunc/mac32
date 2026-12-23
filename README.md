@@ -93,20 +93,14 @@ starts a local server, and `lo3` goes live. See
 
 ## Settings for troubleshooting
 
-All speed-ups are on by default. Turn one off to see whether it causes a problem.
+All speed-ups are always on. These are for finding out what causes a problem:
 
 | Setting | Effect |
 |---|---|
 | `MAC32_NOPATCH=1` | All in-memory game patches off |
-| `MAC32_GL_BATCH=0` | Pass every drawing call on by itself |
-| `MAC32_GL_MULTITHREAD=0` | Apple's threaded OpenGL off |
-| `MAC32_STUDIO_MESH=0` | The game's own drawing loop for player and weapon models |
-| `MAC32_X87SSE=0` | The game's own floating-point code for drawing |
 | `MAC32_FRAMESTATS=1` | Log FPS and frame-time percentiles every five seconds |
 | `mac32 run -v` | Detailed log; a system function mac32 lacks is named there |
-
-More are described next to the code that reads them, mostly in `bin/mac32` and
-`patches/`.
+| `mac32 run --trace name,name` | Log every call to system functions with these words in their names |
 
 ## How it works
 

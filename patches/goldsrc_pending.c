@@ -2,8 +2,7 @@
 // when the server has confirmed it, so at 100 ms no more than about 600 frames
 // a second fit. Past that the engine stops predicting: the view moves only
 // when the server answers. This spaces the frames so that it never gets there.
-// MAC32_NO_PENDING_PATCH=1 turns it off. With MAC32_FRAMESTATS it reports
-// how many commands were waiting.
+// With MAC32_FRAMESTATS it reports how many commands were waiting.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -16,7 +15,7 @@ enum { START = 40, WANTED = 54, STOPS = 63, REMEMBERED = 128 };
 
 static g32 cls, filter;
 static uint64_t sent[REMEMBERED], last, reported;
-static int off, stats;
+static int stats;
 static unsigned frames, stopped, waited, most;
 
 static uint64_t now(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
@@ -45,7 +44,7 @@ static void frame(uint32_t *a, struct hres *r)
 			reported = t, frames = stopped = waited = most = 0;
 		}
 	}
-	if (!off && pending >= START && pending < REMEMBERED) {
+	if (pending >= START && pending < REMEMBERED) {
 		uint64_t between = (t - sent[(confirmed + 1) % REMEMBERED]) / WANTED;	// the oldest one has waited this long
 		if (between > LONGEST) between = LONGEST;
 		if (last + between > t) waited++, wait_until(last + between), t = now();
@@ -55,8 +54,7 @@ static void frame(uint32_t *a, struct hres *r)
 
 static int install(struct image *img)
 {
-	off = getenv("MAC32_NO_PENDING_PATCH") != NULL, stats = getenv("MAC32_FRAMESTATS") != NULL;
-	if (off && !stats) return PATCH_OFF;
+	stats = getenv("MAC32_FRAMESTATS") != NULL;
 	enum { PREDICT_PIC = 0x0e, CLS_LOAD = 0x1d, PENDING = 0xa3 };		// in CL_PredictMove
 	g32 predict = macho_local_sym(img, "_CL_PredictMove"), host = macho_local_sym(img, "__Host_Frame");
 	filter = macho_local_sym(img, "_Host_FilterTime");

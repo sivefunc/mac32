@@ -7,7 +7,6 @@
 //
 // Walls with a moving or a detail texture, other texture units, a thread that is not
 // the queue's or a full queue: the engine's own loop draws those, as before.
-// MAC32_NO_WALL_PATCH=1 turns it off.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <string.h>
@@ -84,7 +83,6 @@ __asm__(
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_WALL_PATCH")) return PATCH_OFF;
 	struct gl_wall_queue q;
 	if (!gl_batch_wall_queue(&q)) return PATCH_OFF;
 	const g32 fn = macho_local_sym(img, "_R_DrawSequentialPoly");

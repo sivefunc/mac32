@@ -160,7 +160,6 @@ int main(int argc, char **argv)
 	// p = 0: the engine's own code at 53 bits. 1: the copies, at the game's 64 bits.
 	for (int patched = 0; patched < 2; patched++) {
 		if (patched) {
-			setenv("MAC32_X87SSE", "1", 1);
 			assert(patch_goldsrc_light.apply(&hw) == 1);
 		}
 		for (int p = 0; p < 2; p++) {

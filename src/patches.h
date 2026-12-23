@@ -11,8 +11,9 @@ struct guest_patch {
 	const char *game;	// who ships that build
 	const char *what;	// one line for the log
 	int (*apply)(struct image *img);	// nonzero when applied, or PATCH_OFF
+	int cs16_only;		// the library is shared, but the patch is only tested with Counter-Strike 1.6
 };
-enum { PATCH_OFF = -1 };		// an optional patch that is not turned on
+enum { PATCH_OFF = -1 };		// not wanted in this run
 
 // replace the function named fn (local symbols too) with a jump to host code
 int patch_jump(struct image *img, const char *fn, struct hfn *h);

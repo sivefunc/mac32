@@ -85,7 +85,6 @@ static g32 keep(g32 fn, const uint8_t *begins, unsigned n)
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_FILES_PATCH")) return PATCH_OFF;
 	static const char find_name[] = "__Z28findFileInDirCaseInsensitivePKc", stat_name[] = "__ZN17CFileSystem_Stdio7FS_statEPKcP4stat";
 	static const uint8_t find_begins[] = { 0x55, 0x89, 0xe5, 0x53, 0x57, 0x56 };			// push ebp; mov ebp,esp; push ebx, edi, esi
 	static const uint8_t stat_begins[] = { 0x55, 0x89, 0xe5, 0x57, 0x56, 0x83, 0xec, 0x10 };	// ...; sub esp,16

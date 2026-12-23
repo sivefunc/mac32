@@ -5,7 +5,6 @@
 // done with %xmm7, which neither library uses. Nothing else in the run changes.
 // The runs are listed by offset: no jump or call lands inside one, and each
 // must still hold the shipped bytes. tools/test-goldsrc-copies.c checks them.
-// MAC32_NO_EXACT=1 turns this off.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -272,7 +271,6 @@ static size_t convert(const uint8_t *in, uint32_t size, uint8_t *out)
 // where the library is loaded: a symbol's address less its place in the file
 static int apply_runs(struct image *img, const char *known, uint32_t known_at, const struct run *runs, size_t count)
 {
-	if (getenv("MAC32_NO_EXACT")) return PATCH_OFF;
 	size_t length;
 	const uint8_t *file = macho_file_bytes(img, &length);
 	g32 symbol = macho_local_sym(img, known), text = symbol - known_at;

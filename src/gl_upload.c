@@ -4,7 +4,7 @@
 // Reading the pixels from a buffer object makes the copy asynchronous; the
 // texture, its contents and the order of commands stay the same.
 // Changes of light maps go through the GL queue where they can (gl_lightmaps.c).
-// MAC32_GL_STREAM_UPLOADS=1 enables both.
+// Both are for Counter-Strike 1.6 only.
 #include "thunks.h"
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
@@ -17,13 +17,6 @@ static CGLContextObj known;		// the context the state below describes
 static GLint bound, alignment, other;	// other: any nonzero row length, skip or byte order
 static GLuint buffers[BUFFERS];
 static unsigned next;
-
-static int enabled(void)
-{
-	static int on = -1;
-	if (on < 0) { const char *e = getenv("MAC32_GL_STREAM_UPLOADS"); on = e && !strcmp(e, "1"); }
-	return on;
-}
 
 static void learn(CGLContextObj context)
 {
@@ -55,7 +48,7 @@ static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 	const void *pixels = G2H(A(8));
 	int texel = A(7) != GL_UNSIGNED_BYTE ? 0 : A(6) == GL_RGBA || A(6) == GL_BGRA ? 4 : A(6) == GL_RGB || A(6) == GL_BGR ? 3 : 0;
 	int stream = 0;
-	if (enabled() && texel && A(8) && on_main_thread() && width > 0 && height > 0 &&
+	if (playing_cs16 && texel && A(8) && on_main_thread() && width > 0 && height > 0 &&
 	    width <= 1024 && height <= 1024 && width * height * texel <= MAX_BYTES) {
 		CGLContextObj context = CGLGetCurrentContext();
 		if (context && context != known) learn(context);

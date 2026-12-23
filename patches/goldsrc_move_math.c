@@ -3,7 +3,7 @@
 // helpers, exact to the bit, without most of their x87 instructions:
 // AngleVectors in host code, VectorNormalize with only its length in x87, and
 // PM_CheckVelocity when there is nothing to clamp. Each steps aside when a
-// rounding could differ. MAC32_NO_EXACT=1 turns them off.
+// rounding could differ.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include "goldsrc_axes.h"
@@ -102,7 +102,6 @@ static g32 at(g32 code, const uint8_t *label) { return code + (uint32_t)(label -
 
 static int install(struct image *img)
 {
-	if (getenv("MAC32_NO_EXACT")) return PATCH_OFF;
 	g32 vectors = macho_local_sym(img, "_AngleVectors"), normalize = macho_local_sym(img, "_VectorNormalize"), velocity = macho_local_sym(img, "_PM_CheckVelocity");
 	g32 fast_normalize = fastlibc_code_for("_normalize", NULL), fast_velocity = fastlibc_code_for("_velocity_fine", NULL);
 	if (!vectors || !normalize || !velocity || !fast_normalize || !fast_velocity) return 0;

@@ -1477,7 +1477,6 @@ int main(int argc, char **argv)
 	load(&hw, argv[1], "hw.dylib");
 	load(&cl, argv[1], "cstrike/cl_dlls/client.dylib");
 	load(&pm, argv[1], "valve/cl_dlls/particleman.dylib");
-	setenv("MAC32_X87SSE", "1", 1);
 	patch_goldsrc_x87_engine.apply(&hw);
 	patch_goldsrc_x87_client.apply(&cl);
 	patch_goldsrc_x87_particles.apply(&pm);

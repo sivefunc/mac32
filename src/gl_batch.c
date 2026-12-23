@@ -1158,13 +1158,8 @@ static void flush(void)
 }
 
 // Called before every ordinary host call; also drains the queue when full.
-// Every hook below is a no-op unless MAC32_GL_BATCH=1: they run on every GL call.
-static int batch_on(void)
-{
-	static int on=-1;
-	if(on<0){const char *e=getenv("MAC32_GL_BATCH");on=e&&!strcmp(e,"1");}
-	return on;
-}
+// Every hook below is a no-op unless this is Counter-Strike 1.6: they run on every GL call.
+static int batch_on(void) { return playing_cs16; }
 
 void gl_batch_before(const char *name)
 {
@@ -1502,8 +1497,7 @@ void gl_batch_after(const struct hfn *h,const uint32_t *args,uint32_t result)
 // to the owner thread; vector data is copied now, before the caller can reuse it.
 g32 gl_batch_stub(const char *name,g32 fallback)
 {
-	const char *enabled=getenv("MAC32_GL_BATCH");
-	if(!enabled || strcmp(enabled,"1"))return fallback;
+	if(!batch_on())return fallback;
 	unsigned op;
 	for(op=0;op<NOPS;op++)if(!strcmp(name,ops[op].name))break;
 	if(op==NOPS)return fallback;
@@ -2164,7 +2158,6 @@ static int test_lightmaps(void)
 	const g32 upload = host_lookup("_glTexSubImage2D"), image = host_lookup("_glTexImage2D"), bind = host_lookup("_glBindTexture"), finish = host_lookup("_glFinish");
 	const g32 unit = host_lookup("_glActiveTexture"), enable = host_lookup("_glEnable"), remove = host_lookup("_glDeleteTextures");
 	const g32 source = gcalloc(1, MAP * MAP * 4);
-	const int streams = getenv("MAC32_GL_STREAM_UPLOADS") && !strcmp(getenv("MAC32_GL_STREAM_UPLOADS"), "1");
 	GLuint fb, target, base, lights[2][MAPS];
 	GLint old_fb;
 	uint32_t seed = 99, noise = 7;
@@ -2273,7 +2266,7 @@ static int test_lightmaps(void)
 	}
 	const unsigned long long sent = bstats_uploads - before, moved = bstats_uploads_ahead - ahead;
 	fprintf(stderr, "light maps: %llu of %llu changes went ahead of the walls\n", moved, sent);
-	if (streams) ok &= moved > sent / 4 && moved < sent;	// both kinds
+	ok &= moved > sent / 4 && moved < sent;	// both kinds
 	const g32 name = gcalloc(1, 4);
 	for (int m = 0; m < MAPS; m++) memcpy(G2H(name), &lights[1][m], 4), gcall(remove, 2, 1, name);
 	gcall(finish, 0);

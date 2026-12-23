@@ -14,9 +14,6 @@
 // Calls in the copies go through the patched entries, so those are still used.
 // tools/test-goldsrc-x87-exact.c runs movement, prediction and the server against the
 // shipped libraries, tools/test-x87-any.c every single function.
-//
-// MAC32_NO_EXACT=1 or MAC32_NO_X87_EXACT=1 turns this off. MAC32_X87_EXACT_ONLY=a,b,...
-// limits it to the named functions, to find one that misbehaves.
 #include "../src/patches.h"
 #include "../src/x87sse.h"
 #include <string.h>
@@ -220,17 +217,6 @@ static const struct function server[] = {
 
 #undef F
 
-// Is name in the comma-separated list (with or without its leading underscore)?
-static int listed(const char *list, const char *name)
-{
-	size_t n = strlen(name);
-	for (const char *p = list; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
-		size_t len = strcspn(p, ",");
-		if ((len == n && !strncmp(p, name, n)) || (len == n - 1 && !strncmp(p, name + 1, len))) return 1;
-	}
-	return 0;
-}
-
 static g32 target(const uint8_t *jump)		// of a jmp or call rel32
 {
 	uint32_t rel;
@@ -317,14 +303,11 @@ out:
 
 static int make_copies(struct image *img, const char *library, const struct function *list, size_t count)
 {
-	if (getenv("MAC32_NO_EXACT") || getenv("MAC32_NO_X87_EXACT")) return PATCH_OFF;
-	const char *only = getenv("MAC32_X87_EXACT_ONLY");
 	size_t length;
 	const uint8_t *file = macho_file_bytes(img, &length);		// __TEXT starts the file, and its code has no relocations
 	unsigned done = 0, refused = 0, x87 = 0, checks = 0, bytes = 0;
 	for (size_t i = 0; i < count; i++) {
 		const struct function *f = &list[i];
-		if (only && !listed(only, f->name)) continue;
 		struct x87sse_result r = { 0 };
 		g32 fn = macho_local_sym(img, f->name);
 		if (!fn) r.fail = "symbol not found";

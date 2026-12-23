@@ -1,6 +1,6 @@
 // Leaf libc functions the guest can call without leaving 32-bit mode. Crossing to
 // the host costs 130 ns or more, and Counter-Strike makes 1600 such calls a frame
-// for functions this small. MAC32_NO_FASTLIBC=1 sends them all to the host.
+// for functions this small.
 #include "thunks.h"
 #include <emmintrin.h>
 #include <ctype.h>
@@ -194,7 +194,6 @@ static g32 cached_sscanf(g32 fallback)
 
 g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
 {
-	if (getenv("MAC32_NO_FASTLIBC")) return 0;
 	if (!strcmp(name, "_sscanf") && fallback) return cached_sscanf(fallback);
 	return fastlibc_code_for(name, stub);
 }
@@ -202,7 +201,6 @@ g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
 // The guest code for a host function, or 0. stub makes a host stub; the caller holds its lock.
 g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 {
-	if (getenv("MAC32_NO_FASTLIBC")) return 0;
 	if (!strcmp(name, "_sin")) return cached_math(0, stub);
 	if (!strcmp(name, "_cos")) return cached_math(1, stub);
 	if (!strcmp(name, "___maskrune") && stub) return cached_maskrune(stub);

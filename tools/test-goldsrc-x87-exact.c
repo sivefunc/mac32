@@ -63,7 +63,6 @@ g32 hfn_stub(struct hfn *h);
 #define engine exact_engine
 #define client exact_client
 #define server exact_server
-#define listed exact_listed
 #define translate exact_translate
 #define apply_engine exact_apply_engine
 #define apply_client exact_apply_client
@@ -73,7 +72,6 @@ g32 hfn_stub(struct hfn *h);
 #undef engine
 #undef client
 #undef server
-#undef listed
 #undef translate
 #undef apply_engine
 #undef apply_client

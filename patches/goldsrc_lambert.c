@@ -1,29 +1,19 @@
-// Reuse exact Lambert outputs within one studio draw; original code handles misses.
+// Draw studio models natively: vertex transform, normal lighting, lamps (Lambert) and the draw itself.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
 #include <pthread.h>
-#include <time.h>
 #include <float.h>
 #include <math.h>
 #include <emmintrin.h>
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
-struct cached { uint32_t epoch,key[17],output[3],attenuation[3]; };
-static struct cached cache[1024];
-static uint32_t epoch;
-static g32 original_lambert,original_draw,numlights,radii,colors,linear_gamma,screen_gamma;
+static g32 original_lambert,numlights,radii,colors,linear_gamma,screen_gamma;
 static float gamma_scale;
-static uint64_t calls,hits,verified,mismatches,original_ns,original_calls;
-static int enable_lambert_double,verify_native_mesh;
 static void call_original(uint32_t *args,struct hres *r)
 {
- struct timespec before,after;
- int timing=getenv("MAC32_LAMBERT_TIME")!=NULL;
- if(timing)clock_gettime(CLOCK_MONOTONIC,&before);
  r->rax=gcallv(original_lambert,4,args,NULL);
- if(timing){clock_gettime(CLOCK_MONOTONIC,&after);original_ns+=(after.tv_sec-before.tv_sec)*1000000000ull+after.tv_nsec-before.tv_nsec;original_calls++;}
 }
 static int lambert_rounding_supported(void)
 {
@@ -129,79 +119,13 @@ static int lambert_double(uint32_t *args,int n)
  return 1;
 }
 
-static int native_lambert(uint32_t *args,int n,int use_double)
+static void native_lambert(uint32_t *args,int n,int use_double)
 {
- if(use_double && lambert_double(args,n))return 1;
- lambert_extended(args,n);
- return 0;
+ if(!use_double || !lambert_double(args,n))lambert_extended(args,n);
 }
 
-static int verify_lambert(uint32_t *args,int n,int use_double,struct hres *r,
-                          uint64_t *checks,uint64_t *failures,const char *label)
-{
- uint32_t saved[3],candidate[3],rgb[3];
- for(int i=0;i<n;i++)memcpy(&saved[i],G2H(args[0]+16*i+12),4);
- int used_double=native_lambert(args,n,use_double);
- memcpy(rgb,G2H(args[3]),sizeof rgb);
- for(int i=0;i<n;i++) {
-  void *scratch=G2H(args[0]+16*i+12);
-  memcpy(&candidate[i],scratch,4);
-  memcpy(scratch,&saved[i],4);
- }
- call_original(args,r);
- ++*checks;
- int different=memcmp(rgb,G2H(args[3]),sizeof rgb)!=0;
- for(int i=0;i<n;i++)if(memcmp(&candidate[i],G2H(args[0]+16*i+12),4))different=1;
- if(different && !(*failures)++)fprintf(stderr,"[%s] NATIVE OUTPUT MISMATCH\n",label);
- return used_double;
-}
-static void lambert(uint32_t *args,struct hres *r)
-{
- int n=*(int *)G2H(numlights);
- if(!on_main_thread() || n<1 || n>3){call_original(args,r);return;}
- const char *native=getenv("MAC32_LAMBERT_NATIVE");
- if(native && !strcmp(native,"1")) {
-  int use_double=enable_lambert_double && lambert_rounding_supported();
-  calls++;
-  if(getenv("MAC32_LAMBERT_VERIFY")) {
-   verify_lambert(args,n,use_double,r,&verified,&mismatches,"lambert-cache");
-  } else native_lambert(args,n,use_double);
-  return;
- }
- uint32_t key[17]={args[0],(uint32_t)n};
- memcpy(key+2,G2H(args[1]),12);memcpy(key+5,G2H(args[2]),12);
- for(int i=0;i<n;i++)memcpy(key+8+i*3,G2H(args[0]+i*16),12);
- uint32_t hash=2166136261u;for(unsigned i=0;i<17;i++)hash=(hash^key[i])*16777619;
- struct cached *entry=&cache[hash%1024];calls++;
- if(epoch && entry->epoch==epoch && !memcmp(entry->key,key,sizeof key)) {
-  hits++;
-  if(getenv("MAC32_LAMBERT_VERIFY")) {
-   call_original(args,r);verified++;
-   if(memcmp(G2H(args[3]),entry->output,12)) {
-    if(!mismatches++)fprintf(stderr,"[lambert-cache] OUTPUT MISMATCH\n");
-    return;
-   }
-  }
-  memcpy(G2H(args[3]),entry->output,12);
-  for(int i=0;i<n;i++)memcpy(G2H(args[0]+i*16+12),&entry->attenuation[i],4);
-  return;
- }
- call_original(args,r);
- entry->epoch=epoch;memcpy(entry->key,key,sizeof key);memcpy(entry->output,G2H(args[3]),12);
- for(int i=0;i<n;i++)memcpy(&entry->attenuation[i],G2H(args[0]+i*16+12),4);
-}
-static void draw(uint32_t *args,struct hres *r)
-{
- if(on_main_thread()) {if(!++epoch){memset(cache,0,sizeof cache);epoch=1;}}
- r->rax=gcallv(original_draw,0,args,NULL);
- static unsigned draws;
- if(on_main_thread() && !(++draws%200))fprintf(stderr,"[lambert-cache] calls=%llu hits=%llu verified=%llu mismatches=%llu original_calls=%llu original_ms=%.3f\n",(unsigned long long)calls,(unsigned long long)hits,(unsigned long long)verified,(unsigned long long)mismatches,(unsigned long long)original_calls,original_ns/1e6);
-}
-static uint64_t mesh_calls,mesh_vertices;
-static uint64_t mesh_lambert_verified,mesh_lambert_double,mesh_lambert_mismatches;
 static uint64_t array_meshes,array_vertices;
-static int use_mesh_arrays;
-static int mesh_stats;
+static int use_mesh_arrays=1;	// the test turns it off to compare with glBegin
 enum { MESH_ARRAY_CAPACITY=32768 };
 struct mesh_vertex {
  GLfloat texcoord[2],color[4],position[3];
@@ -389,7 +313,7 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
  uint32_t *regs=G2H(args[0]);
  g32 pic=regs[4],frame=regs[2];
  const int16_t *commands=G2H(regs[6]+regs[5]);
- int count=*commands++;mesh_calls++;
+ int count=*commands++;
  if(!count)return;
  float scale_s=*(float *)G2H(frame-0x4c),scale_t=*(float *)G2H(frame-0x50);
  g32 normals=*(g32 *)G2H(frame-0x54);
@@ -402,8 +326,7 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
  g32 positions=*(g32 *)G2H(*(g32 *)G2H(pic+0x148a13));
  int nlights=*(int *)G2H(numlights);
  int native_lights=nlights>0 && nlights<=3;
- int use_double=native_lights && enable_lambert_double && lambert_rounding_supported();
- uint64_t previous_verified=mesh_lambert_verified;
+ int use_double=native_lights && lambert_rounding_supported();
  int used=0,nindices=0;
  struct mesh_vertex *out=NULL,last;
  if(use_mesh_arrays && on_main_thread() && nlights>=0 && nlights<=3 && mesh_array_state()) {
@@ -418,7 +341,7 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
    nindices=mesh_triangles(nindices,buffer_used+used,length,count<0);
    unlit_vertices(out+used,commands,length,scale_s,scale_t,base,alpha,G2H(positions),
                   kind==MESH_SHINY?G2H(pic+0x1c4a9f):NULL);
-   commands+=4*length;used+=length;mesh_vertices+=length;
+   commands+=4*length;used+=length;
    normal=commands[-3];
    count=*commands++;
   }while(count);
@@ -451,7 +374,7 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
      last=(struct mesh_vertex){{s,t},{0},{v[0],v[1],v[2]}};
      out[used++]=last;
     } else glVertex3f(v[0],v[1],v[2]);
-    commands+=4;remaining--;mesh_vertices++;
+    commands+=4;remaining--;
     continue;
    }
    g32 normal_ptr=normals+12*normal;
@@ -465,8 +388,6 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
    else {
     uint32_t values[]={pic+0x1aca9f+48*vertex,normal_ptr,base,frame-0x1c};
     if(!native_lights)call_original(values,r);
-    else if(verify_native_mesh)
-     mesh_lambert_double+=verify_lambert(values,nlights,use_double,r,&mesh_lambert_verified,&mesh_lambert_mismatches,"studio-mesh-lambert");
     else native_lambert(values,nlights,use_double);
    }
    float *rgb=G2H(frame-0x1c);
@@ -478,20 +399,14 @@ static void draw_mesh(uint32_t *args,struct hres *r,enum mesh_kind kind)
    } else {
     glVertex3f(v[0],v[1],v[2]);
    }
-   commands+=4;remaining--;mesh_vertices++;
+   commands+=4;remaining--;
   }
   if(!out)glEnd();
   count=*commands++;
  }while(count);
  if(out)end_mesh_arrays(used,nindices,&last,kind==MESH_GLOW);
- if(verify_native_mesh && mesh_lambert_verified &&
-    (!previous_verified || (previous_verified>>18)!=(mesh_lambert_verified>>18)))
-  fprintf(stderr,"[studio-mesh-lambert] verified=%llu double=%llu mismatches=%llu\n",
-          (unsigned long long)mesh_lambert_verified,(unsigned long long)mesh_lambert_double,
-          (unsigned long long)mesh_lambert_mismatches);
  // esi and edi are the two loop-carried registers on exit.
  regs[1]=H2G(commands);regs[0]=remaining;
- if(mesh_stats && !(mesh_calls%200))fprintf(stderr,"[studio-mesh] calls=%llu vertices=%llu array_meshes=%llu array_vertices=%llu\n",(unsigned long long)mesh_calls,(unsigned long long)mesh_vertices,(unsigned long long)array_meshes,(unsigned long long)array_vertices);
 }
 static void mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_PLAIN); }
 static void shiny_mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_SHINY); }
@@ -499,11 +414,7 @@ static void glow_mesh(uint32_t *args,struct hres *r) { draw_mesh(args,r,MESH_GLO
 static struct hfn mesh_entry=R("mac32_native_studio_mesh",mesh);
 static struct hfn shiny_entry=R("mac32_native_studio_shiny_mesh",shiny_mesh);
 static struct hfn glow_entry=R("mac32_native_studio_glow_mesh",glow_mesh);
-/* The engine's vertex loop applies three rows of a 3x4 matrix per vertex.
-   Keep this opt-in: the x87 reference remains the default. */
-static uint64_t transform_vertices;
-static uint64_t transform_verified,transform_mismatches;
-static double transform_max_error;
+/* The engine's vertex loop applies three rows of a 3x4 matrix per vertex. */
 static void transform(uint32_t *args,struct hres *r)
 {
  uint32_t *regs=G2H(args[0]);
@@ -525,38 +436,9 @@ static void transform(uint32_t *args,struct hres *r)
  }
  regs[0]=count; regs[5]=H2G(dst); regs[6]=H2G(src);
  regs[7]=studio;
- transform_vertices+=(uint32_t)(count-edi);
  (void)r;
 }
 static struct hfn transform_entry=R("mac32_native_studio_transform",transform);
-static void verify_transform(uint32_t *args,struct hres *r)
-{
- uint32_t *regs=G2H(args[0]);
- int count=(int)regs[0];
- float *src=(float *)G2H(regs[6])-3*count;
- float *dst=(float *)G2H(regs[5])-3*count,*mat=G2H(regs[1]);
- uint8_t *frame=G2H(regs[2]);
- uint8_t *indices=G2H(*(g32 *)(frame-0x4c));
- uint64_t bad=0; double maximum=0;
- for(int i=0;i<count;i++) {
-  float *m=mat+12*indices[i];
-  for(int row=0;row<3;row++) {
-   double value=(double)src[0]*m[0]+(double)src[1]*m[1]+(double)src[2]*m[2]+m[3];
-   double error=fabs((double)dst[row]-(double)(float)value);
-   if(error>maximum)maximum=error;
-   if(error!=0)bad++;
-   m+=4;
-  }
-  src+=3;dst+=3;
- }
- uint64_t previous=transform_verified;
- transform_verified+=count;transform_mismatches+=bad;
- if(maximum>transform_max_error)transform_max_error=maximum;
- if(previous==0 || (previous>>20)!=(transform_verified>>20))
-  fprintf(stderr,"[studio-transform] verify vertices=%llu mismatches=%llu max_abs_error=%.9g\n",(unsigned long long)transform_verified,(unsigned long long)transform_mismatches,transform_max_error);
- (void)r;
-}
-static struct hfn verify_transform_entry=R("mac32_verify_studio_transform",verify_transform);
 enum { STUDIO_LIGHT_BONES=128 };
 static void studio_branch(g32 at,uint8_t opcode,g32 target)
 {
@@ -595,7 +477,7 @@ static struct normal_handoff normal_expected;
 static float normal_rgb[STUDIO_NORMAL_CAPACITY][3];
 static g32 normal_output,normal_frame,normal_pending,normal_chrome_batch,normal_chrome_calls;
 static unsigned normal_count;
-static int normal_verify,normal_disabled;
+static int normal_disabled;
 static enum normal_mode normal_pending_mode;
 static uint64_t normal_checks[NORMAL_MODE_COUNT],normal_applied[NORMAL_MODE_COUNT],normal_fallbacks;
 static const char *const normal_mode_names[NORMAL_MODE_COUNT]={
@@ -869,7 +751,7 @@ static void studio_normal_loop(uint32_t *args,struct hres *r)
   mode=constant_color ? NORMAL_CHROME_BLEND : NORMAL_CHROME_LIT;
  else if(chrome_count)
   mode=constant_color ? NORMAL_MIXED_BLEND : NORMAL_MIXED_LIT;
- if(normal_verify || normal_checks[mode]<STUDIO_NORMAL_WARMUP) {
+ if(normal_checks[mode]<STUDIO_NORMAL_WARMUP) {
   normal_pending_mode=mode;
   normal_output=output;
   normal_count=written;
@@ -935,8 +817,7 @@ static int normal_calls_chrome(g32 call,g32 chrome)
 
 static void install_normal_chrome(g32 batch,g32 render,g32 chrome)
 {
- const char *enabled=getenv("MAC32_STUDIO_NORMALS_CHROME");
- if((enabled && !strcmp(enabled,"0")) || !chrome || chrome!=render-0x4210 ||
+ if(!chrome || chrome!=render-0x4210 ||
     !normal_calls_chrome(render+0x3e6,chrome) || !normal_calls_chrome(render+0x499,chrome))return;
 
  // cdecl batch(start,end): reserve aligned outgoing arguments and call Chrome in order.
@@ -958,7 +839,7 @@ static void install_normal_chrome(g32 batch,g32 render,g32 chrome)
  normal_chrome_batch=batch;
 }
 
-static int install_normal_loop(g32 render,g32 lighting,g32 chrome,int verify)
+static int install_normal_loop(g32 render,g32 lighting,g32 chrome)
 {
  const uint8_t begin[]={0x8b,0xb3,0x97,0xca,0x1a,0x00};
  const uint8_t end[]={0x8b,0x83,0x6f,0x89,0x14,0x00};
@@ -971,7 +852,6 @@ static int install_normal_loop(g32 render,g32 lighting,g32 chrome,int verify)
  g32 verify_wrapper=wrapper+0x40,continue_draw=verify_wrapper+20;
  normal_pending=wrapper+0x80;
  install_normal_chrome(wrapper+0x90,render,chrome);
- normal_verify=verify;
  *(uint32_t *)G2H(normal_pending)=0;
 
  const uint8_t push_regs[]={0x60,0x54};
@@ -997,12 +877,9 @@ static int install_normal_loop(g32 render,g32 lighting,g32 chrome,int verify)
  studio_branch(continue_draw+sizeof end,0xe9,resume+sizeof end);
  studio_branch(resume,0xe9,verify_wrapper);
  studio_branch(at,0xe9,wrapper);
- fprintf(stderr,"[studio-normals] %s enabled%s\n",verify ? "shadow verification" : "native lighting with shadow warmup",
-         normal_chrome_batch ? " for chrome and non-chrome draws" : "");
  return 1;
 }
 
-static struct hfn light_entry=R("mac32_cached_lambert",lambert),draw_entry=R("mac32_lambert_epoch",draw);
 static g32 copy_prologue(g32 at,unsigned n)
 {
  g32 copy=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);uint8_t *p=G2H(copy);
@@ -1010,26 +887,6 @@ static g32 copy_prologue(g32 at,unsigned n)
 }
 static int apply(struct image *img)
 {
- const char *enabled=getenv("MAC32_LAMBERT_CACHE"),*mesh_enabled=getenv("MAC32_STUDIO_MESH");
- const char *transform_enabled=getenv("MAC32_STUDIO_TRANSFORM");
- const char *arrays_enabled=getenv("MAC32_STUDIO_MESH_ARRAYS");
- use_mesh_arrays=arrays_enabled&&!strcmp(arrays_enabled,"1");
- const char *stats_enabled=getenv("MAC32_STUDIO_MESH_STATS");
- mesh_stats=stats_enabled&&!strcmp(stats_enabled,"1");
- int use_cache=enabled&&!strcmp(enabled,"1");
- int use_mesh=use_mesh_arrays || (mesh_enabled&&!strcmp(mesh_enabled,"1"));
- const char *double_enabled=getenv("MAC32_LAMBERT_DOUBLE");
- enable_lambert_double=!double_enabled || strcmp(double_enabled,"0");
- verify_native_mesh=use_mesh && getenv("MAC32_LAMBERT_VERIFY")!=NULL;
- int use_transform=transform_enabled&&!strcmp(transform_enabled,"1");
- const char *verify_enabled=getenv("MAC32_STUDIO_TRANSFORM_VERIFY");
- int verify_transform_mode=verify_enabled&&!strcmp(verify_enabled,"1");
- use_transform|=verify_transform_mode;
- const char *normal_enabled=getenv("MAC32_STUDIO_NORMALS");
- const char *normal_verify_enabled=getenv("MAC32_STUDIO_NORMALS_VERIFY");
- int verify_normal_mode=normal_verify_enabled&&!strcmp(normal_verify_enabled,"1");
- int use_normals=verify_normal_mode || (normal_enabled&&!strcmp(normal_enabled,"1"));
- if(!use_cache&&!use_mesh&&!use_transform&&!use_normals)return PATCH_OFF;
  g32 light=macho_local_sym(img,"_R_LightLambert"),render=macho_local_sym(img,"_R_GLStudioDrawPoints");
  if(!light||!render)return 0;
  const uint8_t a[]={0x55,0x53,0x57,0x56,0x83,0xec,0x5c};
@@ -1038,20 +895,16 @@ static int apply(struct image *img)
  int installed=0;
  /* Each optional loop validates its own complete site before writing. A failed
   * validation should skip that feature, not make apply() report failure after
-  * another requested feature has already been installed. */
- if(use_normals) {
-  if(install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),
-                         macho_local_sym(img,"_R_StudioChrome"),verify_normal_mode))installed++;
-  else fprintf(stderr,"[studio-normals] skipped (site validation failed)\n");
- }
- if(!use_cache&&!use_mesh&&!use_transform)return installed!=0;
+  * another feature has already been installed. */
+ if(install_normal_loop(render,macho_local_sym(img,"_R_StudioLighting"),macho_local_sym(img,"_R_StudioChrome")))installed++;
+ else fprintf(stderr,"[studio-normals] skipped (site validation failed)\n");
  numlights=light+12+0x187c64;
  radii=macho_local_sym(img,"_locallightR2");colors=radii+12;
  linear_gamma=macho_local_sym(img,"_lineargammatable");screen_gamma=macho_local_sym(img,"_screengammatable");
  gamma_scale=*(float *)G2H(light-0x39450+0x16aa58);
  if(!radii||!linear_gamma||!screen_gamma)return installed!=0;
- original_lambert=copy_prologue(light,sizeof a);original_draw=copy_prologue(render,sizeof b);
- if(use_mesh) {
+ original_lambert=copy_prologue(light,sizeof a);
+ {
   // Each loop starts with the commands' address in ecx+edx and the first count in ax
   // or yet to be read, and all go on at the same place.
   static const struct { unsigned at; uint8_t expected[9]; struct hfn *entry; } loops[]={
@@ -1076,7 +929,7 @@ static int apply(struct image *img)
   }
   installed++;
  }
- if(use_transform) {
+ {
   g32 at=render+0x210, resume=render+0x287;
   const uint8_t actual[]={
    0x8b,0x45,0xb4,0x0f,0xb6,0x04,0x38,0xd9,0x01,0x6b,0xc0,0x30,0xd8,0x0c,0x06,0xd9,
@@ -1091,33 +944,14 @@ static int apply(struct image *img)
   const uint8_t continuation[]={0x83,0x78,0x50,0x00,0x7e};
   if(memcmp(G2H(at),actual,sizeof actual)||memcmp(G2H(resume),continuation,sizeof continuation))return installed!=0;
   g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);uint8_t *p=G2H(wrapper);int32_t rel;
-  if(verify_transform_mode) {
-   /* Preserve the original short backward branch by keeping the whole loop contiguous. */
-   g32 reference=wrapper+0x100;uint8_t *q=G2H(reference);memcpy(q,G2H(at),sizeof actual);
-   g32 verify=wrapper+0x200,stub=hfn_stub(&verify_transform_entry);q=G2H(verify);
-   q[0]=0x60;q[1]=0x54;q[2]=0xe8;rel=stub-(verify+7);memcpy(q+3,&rel,4);
-   const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(q+7,tail,5);rel=resume-(verify+16);memcpy(q+12,&rel,4);
-   q=G2H(reference+sizeof actual);q[0]=0xe9;rel=verify-(reference+sizeof actual+5);memcpy(q+1,&rel,4);
-   p[0]=0xe9;rel=reference-wrapper-5;memcpy(p+1,&rel,4);
-   fprintf(stderr,"[studio-transform] shadow verification enabled\n");
-  } else {
-   g32 stub=hfn_stub(&transform_entry);p[0]=0x60;p[1]=0x54;p[2]=0xe8;rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
-   const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
-   fprintf(stderr,"[studio-transform] native transform enabled\n");
-  }
+  g32 stub=hfn_stub(&transform_entry);p[0]=0x60;p[1]=0x54;p[2]=0xe8;rel=stub-(wrapper+7);memcpy(p+3,&rel,4);
+  const uint8_t tail[]={0x83,0xc4,4,0x61,0xe9};memcpy(p+7,tail,5);rel=resume-(wrapper+16);memcpy(p+12,&rel,4);
   p=G2H(at);p[0]=0xe9;rel=wrapper-(at+5);memcpy(p+1,&rel,4);
   installed++;
  }
- if(!use_cache)return installed!=0;
- if(!patch_jump(img,"_R_GLStudioDrawPoints",&draw_entry))return installed!=0;
- // A zero-light call stays entirely in guest mode, as its original body is tiny.
- g32 wrapper=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC),stub=hfn_stub(&light_entry);
- uint8_t *p=G2H(wrapper);p[0]=0x83;p[1]=0x3d;memcpy(p+2,&numlights,4);p[6]=0;
- p[7]=0x0f;p[8]=0x84;int32_t rel=original_lambert-(wrapper+13);memcpy(p+9,&rel,4);
- p[13]=0xe9;rel=stub-(wrapper+18);memcpy(p+14,&rel,4);
- p=G2H(light);p[0]=0xe9;rel=wrapper-(light+5);memcpy(p+1,&rel,4);return 1;
+ return installed!=0;
 }
 const struct guest_patch patch_goldsrc_lambert={
- .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
- .game="GoldSrc",.what="optional Lambert cache/native studio mesh, vertex transform and normal lighting",.apply=apply,
+ .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
+ .game="GoldSrc",.what="native studio mesh, vertex transform and normal lighting",.apply=apply,
 };

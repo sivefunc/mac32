@@ -269,7 +269,6 @@ static struct layout *layout_for(const struct siface *in)
 		}
 		if (idx < 0 && probed == 0 && m->slot < 0) idx = k;	// no wrappers in this game: JSON order
 		if (idx < 0 || idx >= PROBE_SLOTS) continue;
-		if (getenv("MAC32_STEAMDUMP")) fprintf(stderr, "[steamdump] %s %d %s\n", in->version, idx, m->name);
 		if (!slot[idx]) slot[idx] = m;
 		if (idx + 1 > n) n = idx + 1;
 	}
@@ -284,7 +283,6 @@ static struct layout *layout_for(const struct siface *in)
 		if ((k > 0 && slot[k - 1] == &in->m[k - 1]) || (k + 1 < in->n && slot[k + 1] == &in->m[k + 1])) {
 			slot[k] = m;
 			if (k + 1 > n) n = k + 1;
-			if (getenv("MAC32_STEAMDUMP")) fprintf(stderr, "[steamdump] %s %d %s (by order)\n", in->version, k, m->name);
 		}
 	}
 	if (flat && !probed)
@@ -774,10 +772,6 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 	void *fn = (*(void ***)self)[h->size];
 	if (strstr(h->name, "SteamMatchMakingServers") && server_browser(m, fn, self, args, r)) return;
 	if (strchr(m->sig, 'X')) die("Steam method %s is not bridged yet (signature %s)", h->name, m->sig);
-	static const char *shown_args;
-	if (!shown_args) shown_args = getenv("MAC32_STEAMARGS") ?: "";
-	if (*shown_args && strstr(m->name, shown_args))
-		fprintf(stderr, "[steamargs] %s: %08x %08x %08x %08x %08x %08x\n", m->name, args[1], args[2], args[3], args[4], args[5], args[6]);
 	if (m->sig[0] == 'I') {
 		const char *ver = m->ver_arg ? G2H(args[slot_of(m->sig, m->ver_arg)]) : "?";
 		int generic = !strcmp(m->name, "GetISteamGenericInterface");

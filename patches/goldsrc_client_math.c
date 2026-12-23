@@ -5,8 +5,6 @@
 // leaf functions (Half-Life SDK mathlib and StudioModelRenderer) are pure, so
 // each runs on the host with SSE for about the price of one bridge crossing.
 // The rotation and blending loops run for the entire model in one crossing.
-// MAC32_CLIENT_MATH=0 disables the patch; MAC32_CLIENT_MATH_VERIFY=1 runs the
-// original guest code too, keeps its results and reports any native mismatch.
 #include "../src/patches.h"
 #include "bone_math.h"
 #include <math.h>
@@ -20,12 +18,7 @@ static inline float fl(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
 
 struct sdk_fn {
 	const char *symbol;
-	unsigned prologue;			// bytes copied for the original; 0 means the call/pop PIC form
-	unsigned nargs;
 	void (*native)(uint32_t *args);
-	void (*outputs)(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb);
-	g32 original;
-	uint64_t calls, mismatches;
 	struct hfn entry;
 };
 
@@ -41,22 +34,10 @@ static void quaternion_slerp(uint32_t *args)
 {
 	slerp_math(G2H(args[0]), G2H(args[1]), fl(args[2]), G2H(args[3]));
 }
-static void slerp_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[3]); *na = 4; *b = G2H(args[1]); *nb = 4;
-}
 
 static void angle_quaternion(uint32_t *args) { angle_quaternion_math(G2H(args[0]), G2H(args[1])); }
-static void angle_quaternion_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[1]); *na = 4; *b = NULL; *nb = 0;
-}
 
 static void quaternion_matrix(uint32_t *args) { quaternion_matrix_math(G2H(args[0]), G2H(args[1])); }
-static void matrix_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[1]); *na = 12; *b = NULL; *nb = 0;
-}
 
 static void angle_matrix(uint32_t *args) { angle_matrix_math(G2H(args[0]), G2H(args[1])); }
 
@@ -64,10 +45,6 @@ static void concat_transforms(uint32_t *args)
 {
 	const struct wide_matrix b = widen(G2H(args[1]));
 	concat_math(G2H(args[0]), &b, G2H(args[2]));
-}
-static void concat_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[2]); *na = 12; *b = NULL; *nb = 0;
 }
 
 // ---- StudioModelRenderer ----------------------------------------------------
@@ -192,10 +169,6 @@ static void calc_bone_quaternion(uint32_t *args)
 {
 	bone_quaternions(G2H(args[3]), args[4], (int)args[1], fl(args[2]), args[5], G2H(args[6]), 1);
 }
-static void bone_quaternion_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[6]); *na = 4; *b = NULL; *nb = 0;
-}
 
 // StudioCalcBonePosition(this, frame, s, pbone, panim, adj, pos)
 static inline void calc_bone_position(uint32_t *args)
@@ -236,10 +209,6 @@ static inline void calc_bone_position(uint32_t *args)
 		if (bone->controller[j] != -1 && adj) pos[j] += adj[bone->controller[j]];
 	}
 }
-static void bone_position_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	*a = G2H(args[6]); *na = 3; *b = NULL; *nb = 0;
-}
 
 // StudioSlerpBones(this, q1, pos1, q2, pos2, s): blends the second pose into the first
 static unsigned bone_count(uint32_t *args)
@@ -264,32 +233,25 @@ static void slerp_bones(uint32_t *args)
 	}
 	blend(pos1[0], s1, pos2[0], s, 3 * count);
 }
-static void slerp_bones_outputs(uint32_t *args, float **a, unsigned *na, float **b, unsigned *nb)
-{
-	unsigned count = bone_count(args);
-	if (count > MAX_BONES) count = MAX_BONES;
-	*a = G2H(args[1]); *na = 4 * count; *b = G2H(args[2]); *nb = 3 * count;
-}
 
 // ---- patch machinery ------------------------------------------------------------
 
-#define FN(sym, pro, n, nat, out) { .symbol = sym, .prologue = pro, .nargs = n, .native = nat, .outputs = out }
+#define FN(sym, nat) { .symbol = sym, .native = nat }
 static const char bone_quaternion_symbol[] =
 	"__ZN20CStudioModelRenderer23StudioCalcBoneQuaterionEifP13mstudiobone_tP13mstudioanim_tPfS4_";
 static const char bone_position_symbol[] =
 	"__ZN20CStudioModelRenderer22StudioCalcBonePositionEifP13mstudiobone_tP13mstudioanim_tPfS4_";
 static struct sdk_fn fns[] = {
-	FN("__Z15QuaternionSlerpPfS_fS_", 5, 4, quaternion_slerp, slerp_outputs),
-	FN("__Z15AngleQuaternionPfS_", 5, 2, angle_quaternion, angle_quaternion_outputs),
-	FN("__Z16QuaternionMatrixPfPA4_f", 0, 2, quaternion_matrix, matrix_outputs),
-	FN("__Z11AngleMatrixPKfPA4_f", 5, 2, angle_matrix, matrix_outputs),
-	FN("__Z16ConcatTransformsPA4_fS0_S0_", 8, 3, concat_transforms, concat_outputs),
-	FN(bone_quaternion_symbol, 5, 7, calc_bone_quaternion, bone_quaternion_outputs),
-	FN(bone_position_symbol, 7, 7, calc_bone_position, bone_position_outputs),
-	FN("__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", 6, 6, slerp_bones, slerp_bones_outputs),
+	FN("__Z15QuaternionSlerpPfS_fS_", quaternion_slerp),
+	FN("__Z15AngleQuaternionPfS_", angle_quaternion),
+	FN("__Z16QuaternionMatrixPfPA4_f", quaternion_matrix),
+	FN("__Z11AngleMatrixPKfPA4_f", angle_matrix),
+	FN("__Z16ConcatTransformsPA4_fS0_S0_", concat_transforms),
+	FN(bone_quaternion_symbol, calc_bone_quaternion),
+	FN(bone_position_symbol, calc_bone_position),
+	FN("__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", slerp_bones),
 };
 enum { NFNS = sizeof fns / sizeof fns[0] };
-static int verify;
 
 #if defined(__x86_64__)
 _Static_assert(sizeof(struct bone) == 112, "client bone stride");
@@ -403,9 +365,6 @@ static void rotation_relative(g32 at, g32 target)
 }
 
 static const char matrix_setup_symbol[] = "__ZN24CGameStudioModelRenderer16StudioSetupBonesEv";
-#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
-static g32 child_quaternion_leaf, child_concat_leaf;
-#endif
 
 static void matrix_translation(g32 position, g32 matrix)
 {
@@ -431,27 +390,6 @@ static void child_matrices(uint32_t *args, struct hres *r)
 		const struct wide_matrix own = widen(G2H(matrix));
 		concat_math(G2H(bone_args[0]), &own, G2H(bone_args[2]));
 		concat_math(G2H(light_args[0]), &own, G2H(light_args[2]));
-#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
-		{
-			static _Thread_local unsigned verified, mismatches;
-			uint8_t result[3][48];
-			memcpy(result[0], G2H(matrix), 48);
-			memcpy(result[1], G2H(bone_args[2]), 48);
-			memcpy(result[2], G2H(light_args[2]), 48);
-			gcallv(child_quaternion_leaf, 2, (uint32_t[]){quaternion, matrix}, NULL);
-			matrix_translation(position, matrix);
-			gcallv(child_concat_leaf, 3, bone_args, NULL);
-			gcallv(child_concat_leaf, 3, light_args, NULL);
-			if (memcmp(result[0], G2H(matrix), 48) ||
-			    memcmp(result[1], G2H(bone_args[2]), 48) ||
-			    memcmp(result[2], G2H(light_args[2]), 48)) {
-				if (mismatches++ < 10)
-					fprintf(stderr, "[client-child-matrix] mismatch at child %u\n", index);
-			}
-			if (++verified == 1 || !(verified % 32768))
-				fprintf(stderr, "[client-child-matrix] verified=%u mismatches=%u\n", verified, mismatches);
-		}
-#endif
 		quaternion += 16;
 		position += 12;
 		parent_slot += sizeof(struct bone);
@@ -551,10 +489,6 @@ static int install_child_matrices(struct image *img)
 	}
 	g32 stub = hfn_stub(&entry);
 	if (!stub) return 0;
-#if defined(MAC32_CLIENT_CHILD_MATRIX_TEST)
-	child_quaternion_leaf = quaternion_leaf;
-	child_concat_leaf = concat_leaf;
-#endif
 	size_t size = (uintptr_t)child_matrix_end - (uintptr_t)child_matrix_start;
 	g32 code = low_pages((uint32_t)size, PROT_READ | PROT_WRITE | PROT_EXEC);
 	memcpy(G2H(code), child_matrix_start, size);
@@ -602,84 +536,23 @@ static int install_rotations(struct image *img)
 }
 #endif
 
-static int close_enough(const float *a, const float *b, unsigned n)
-{
-	for (unsigned i = 0; i < n; i++) {
-		float d = fabsf(a[i] - b[i]);
-		if (!(d <= 1e-3f + 1e-4f * fabsf(b[i]))) return 0;
-	}
-	return 1;
-}
-
 static void run(struct hfn *h, uint32_t *args, struct hres *r)
 {
 	(void)r;
-	struct sdk_fn *f = (struct sdk_fn *)h->ctx;
-	if (!verify) { f->native(args); return; }
-	float *oa, *ob; unsigned na, nb;
-	f->outputs(args, &oa, &na, &ob, &nb);
-	float saved_a[4 * MAX_BONES], saved_b[4 * MAX_BONES], native_a[4 * MAX_BONES], native_b[4 * MAX_BONES];
-	if (na) memcpy(saved_a, oa, na * 4);
-	if (nb) memcpy(saved_b, ob, nb * 4);
-	f->native(args);
-	if (na) { memcpy(native_a, oa, na * 4); memcpy(oa, saved_a, na * 4); }
-	if (nb) { memcpy(native_b, ob, nb * 4); memcpy(ob, saved_b, nb * 4); }
-	gcallv(f->original, f->nargs, args, NULL);
-	f->calls++;
-	if ((na && !close_enough(native_a, oa, na)) || (nb && !close_enough(native_b, ob, nb))) {
-		if (f->mismatches++ < 5) {
-			fprintf(stderr, "[client-math] MISMATCH %s\n", f->symbol);
-			for (unsigned i = 0; i < na; i++) fprintf(stderr, "  out0[%u] native=%g original=%g\n", i, native_a[i], oa[i]);
-			for (unsigned i = 0; i < nb; i++) fprintf(stderr, "  out1[%u] native=%g original=%g\n", i, native_b[i], ob[i]);
-		}
-	}
-	if (on_main_thread() && !(f->calls % 200000)) {
-		fprintf(stderr, "[client-math] verify:");
-		for (unsigned i = 0; i < NFNS; i++) fprintf(stderr, " %llu/%llu", (unsigned long long)fns[i].mismatches, (unsigned long long)fns[i].calls);
-		fprintf(stderr, " (mismatches/calls)\n");
-	}
-}
-
-// The original's first bytes, relocated, then a jump to the rest of the function.
-static g32 original_copy(g32 at, unsigned n)
-{
-	g32 copy = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-	uint8_t *p = G2H(copy);
-	unsigned len = n;
-	if (n == 0) {			// call next; pop edx  ->  mov edx, at+5; nop
-		const uint8_t pic[] = { 0xe8, 0, 0, 0, 0, 0x5a };
-		if (memcmp(G2H(at), pic, sizeof pic)) return 0;
-		p[0] = 0xba;
-		uint32_t value = at + 5;
-		memcpy(p + 1, &value, 4);
-		p[5] = 0x90;
-		len = 6;
-	} else {
-		memcpy(p, G2H(at), n);
-	}
-	p[len] = 0xe9;
-	int32_t rel = (int32_t)(at + len - (copy + len + 5));
-	memcpy(p + len + 1, &rel, 4);
-	return copy;
+	((const struct sdk_fn *)h->ctx)->native(args);
 }
 
 static int apply(struct image *img)
 {
-	const char *enabled = getenv("MAC32_CLIENT_MATH");
-	if (!enabled || strcmp(enabled, "1")) return PATCH_OFF;
-	const char *v = getenv("MAC32_CLIENT_MATH_VERIFY");
-	verify = v && !strcmp(v, "1");
 	g32 at[NFNS];
 	for (unsigned i = 0; i < NFNS; i++) {
 		at[i] = macho_local_sym(img, fns[i].symbol);
 		if (!at[i]) { fprintf(stderr, "[client-math] missing %s\n", fns[i].symbol); return 0; }
-		fns[i].original = original_copy(at[i], fns[i].prologue);
-		if (!fns[i].original) return 0;
 	}
 	for (unsigned i = 0; i < NFNS; i++) {
 		// These two are called on their own about 100 times a frame, for less work than reaching the host takes.
 		const char *name = fns[i].native == concat_transforms ? "_concat_transforms" : fns[i].native == quaternion_matrix ? "_quaternion_matrix" : NULL;
-		g32 leaf = name && !verify ? fastlibc_code_for(name, NULL) : 0;
+		g32 leaf = name ? fastlibc_code_for(name, NULL) : 0;
 		if (leaf) {
 			uint8_t jump[] = { 0xe9, 0, 0, 0, 0 };
 			uint32_t rel = leaf - (at[i] + 5);
@@ -691,16 +564,13 @@ static int apply(struct image *img)
 		if (!patch_jump(img, fns[i].symbol, &fns[i].entry)) return 0;
 	}
 #if defined(__x86_64__)
-	if (!verify) {
-		if (install_rotations(img)) fprintf(stderr, "[client-rotations] enabled\n");
-		else fprintf(stderr, "[client-rotations] loop guard failed\n");
-		if (install_child_matrices(img)) fprintf(stderr, "[client-child-matrix] enabled\n");
-	}
+	if (!install_rotations(img)) fprintf(stderr, "[client-rotations] loop guard failed\n");
+	if (!install_child_matrices(img)) fprintf(stderr, "[client-child-matrix] loop guard failed\n");
 #endif
 	return 1;
 }
 
 const struct guest_patch patch_goldsrc_client_math = {
 	.library = "client.dylib", .sha256 = "f52ffe4e1058f08f3cc21e73a16ed3b9f3afb1fada4df05c260adb6e4242836b",
-	.game = "Counter-Strike 1.6", .what = "native skeletal animation math (MAC32_CLIENT_MATH)", .apply = apply,
+	.game = "Counter-Strike 1.6", .what = "native skeletal animation math", .apply = apply,
 };

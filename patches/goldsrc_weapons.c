@@ -111,7 +111,6 @@ static void patch_leave(g32 at, g32 to)
 
 static int install(struct image *img)
 {
-	if (getenv("MAC32_NO_EXACT")) return PATCH_OFF;
 	g32 fn = macho_local_sym(img, "__Z20HUD_WeaponsPostThinkP13local_state_sS0_P9usercmd_sdj");
 	if (!fn) return 0;
 	static const uint8_t in[] = { 0x31, 0xd2, 0x8b, 0x31, 0x85, 0xf6 }, in_end[] = { 0xd9, 0x87, 0x24, 0x03, 0, 0 };

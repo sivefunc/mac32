@@ -2,7 +2,6 @@
 // Cocoa for the window's frame and screen, which takes nine calls to the host.
 // This keeps the answer while SDL's record of the window stays the same, and
 // asks again at least every 64 frames for what that record does not show.
-// MAC32_NO_WINDOW_CACHE=1 turns it off.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -74,7 +73,6 @@ __asm__(
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_WINDOW_CACHE")) return PATCH_OFF;
 	static const uint8_t begin[] = { 0x55, 0x89, 0xe5, 0x56, 0x81, 0xec, 0x94, 0, 0, 0 };
 	g32 at = macho_local_sym(img, "_Cocoa_GetWindowDisplayIndex");
 	if (!at || memcmp(G2H(at), begin, sizeof begin)) return 0;

@@ -24,9 +24,6 @@
 //
 // Helpers that both sides use (VectorMA, QuaternionSlerp...) are not hooked: their translated
 // copies are reached only from the drawing functions that call them.
-//
-// MAC32_X87SSE=1 enables the patch. MAC32_X87SSE_ONLY=a,b,... limits it to the
-// named functions, to find one that misbehaves.
 #include "../src/patches.h"
 #include "../src/x87sse.h"
 #include <string.h>
@@ -247,17 +244,6 @@ static const struct function particles[] = {
 	{ "__ZN8CMiniMem10ProcessAllEv", 0x2b60, 0x250, 0 },
 };
 
-// Is name in the comma-separated list (with or without its leading underscore)?
-static int listed(const char *list, const char *name)
-{
-	size_t n = strlen(name);
-	for (const char *p = list; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
-		size_t len = strcspn(p, ",");
-		if ((len == n && !strncmp(p, name, n)) || (len == n - 1 && !strncmp(p, name + 1, len))) return 1;
-	}
-	return 0;
-}
-
 static int translate(struct image *img, const struct function *f, g32 fn, struct x87sse_result *r)
 {
 	if (!(f->flags & FROM_FILE)) return x87sse_translate_extended(fn, f->size, r);
@@ -281,12 +267,9 @@ static int translate(struct image *img, const struct function *f, g32 fn, struct
 
 static int apply(struct image *img, const struct function *list, size_t count)
 {
-	const char *enabled = getenv("MAC32_X87SSE"), *only = getenv("MAC32_X87SSE_ONLY");
-	if (!enabled || strcmp(enabled, "1")) return PATCH_OFF;
 	unsigned hooked = 0, helpers = 0, refused = 0, x87 = 0, bytes = 0;
 	for (size_t i = 0; i < count; i++) {
 		const struct function *f = &list[i];
-		if (only && !listed(only, f->name)) continue;
 		struct x87sse_result r = { 0 };
 		g32 fn = macho_local_sym(img, f->name);
 		if (!fn) r.fail = "symbol not found";
@@ -334,7 +317,6 @@ static void give_particles_copies(uint32_t *a, struct hres *r)
 static int apply_particles(struct image *img)
 {
 	int ok = apply(img, particles, sizeof particles / sizeof particles[0]);
-	if (ok == PATCH_OFF) return ok;
 	static const uint8_t before[] = { 0xc7, 0x44, 0x24, 0x08, 0x1c, 0x02, 0x00, 0x00, 0xe8 };	// movl $0x21c, 8(%esp); call memcpy
 	static struct hfn hook = R("particleman_setup_copy", give_particles_copies);
 	g32 setup = macho_local_sym(img, "__ZN19IParticleMan_Active5SetUpEP16cl_enginefuncs_s"), at = setup + SETUP_COPIES - 0x15e0;
@@ -346,22 +328,22 @@ static int apply_particles(struct image *img)
 
 const struct guest_patch patch_goldsrc_x87_engine = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
 	.game = "GoldSrc",
-	.what = "x87 drawing code as SSE2 (MAC32_X87SSE)",
+	.what = "x87 drawing code as SSE2",
 	.apply = apply_engine,
 };
 const struct guest_patch patch_goldsrc_x87_client = {
 	.library = "client.dylib",
 	.sha256 = "f52ffe4e1058f08f3cc21e73a16ed3b9f3afb1fada4df05c260adb6e4242836b",
 	.game = "Counter-Strike 1.6",
-	.what = "x87 drawing code as SSE2 (MAC32_X87SSE)",
+	.what = "x87 drawing code as SSE2",
 	.apply = apply_client,
 };
 const struct guest_patch patch_goldsrc_x87_particles = {
 	.library = "particleman.dylib",
-	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc",
+	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc", .cs16_only = 1,
 	.game = "Half-Life",
-	.what = "x87 smoke and particle code as SSE2 (MAC32_X87SSE)",
+	.what = "x87 smoke and particle code as SSE2",
 	.apply = apply_particles,
 };

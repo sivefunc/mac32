@@ -255,12 +255,8 @@ void objc_image_loaded(struct image *img)
 				Class hc = objc_getClass(n);
 				if (!hc) LOG("objc: class %s not found\n", n);
 				U32(a + i) = hc ? objc_wrap(hc) : 0;
-				if (getenv("MAC32_CLSREFS")) LOG("cls_ref %#x (%s) -> %#x\n", a + i, n, U32(a + i));
 			}
 		}
-	// MAC32_CLSREFS_RO=1: make __cls_refs read-only, to catch whoever overwrites it
-	if (getenv("MAC32_CLSREFS_RO") && macho_section(img, "__OBJC", "__cls_refs", &a, &sz))
-		mprotect(G2H(a & ~0xfffu), ((a + sz + 0xfff) & ~0xfffu) - (a & ~0xfffu), PROT_READ);
 	pthread_mutex_unlock(&lk);
 }
 
@@ -569,8 +565,7 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
 		gl_last_context = CGLGetCurrentContext();
-		const char *multithread = getenv("MAC32_GL_MULTITHREAD");
-		if (gl_last_context && multithread && !strcmp(multithread, "1")) {
+		if (gl_last_context && playing_cs16) {
 			GLint enabled = 0;
 			if (CGLIsEnabled(gl_last_context, kCGLCEMPEngine, &enabled) == kCGLNoError && !enabled) {
 				CGLError error = CGLEnable(gl_last_context, kCGLCEMPEngine);

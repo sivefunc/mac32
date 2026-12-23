@@ -92,7 +92,7 @@ PRIVATE = {
                        34: ('Set_SteamAPI_CCheckCallbackRegisteredInProcess', 'v:oF', 0),
                        41: ('DestroyAllInterfaces', 'v:o', 0)},
     # 021 (SDK 1.58+) dropped GameSearch/AppList/MusicRemote from the public list;
-    # slots measured with MAC32_STEAMDUMP from Portal's 2024 libsteam_api
+    # slots measured from Portal's 2024 libsteam_api
     'SteamClient021': {19: ('DEPRECATED_GetISteamGameSearch', 'I:oiip', 3), 20: ('RunFrame', 'v:o', 0),
                        30: ('DEPRECATED_Set_SteamAPI_CPostAPIResultInProcess', 'v:oF', 0),
                        31: ('DEPRECATED_Remove_SteamAPI_CPostAPIResultInProcess', 'v:oF', 0),

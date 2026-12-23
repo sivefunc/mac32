@@ -3,7 +3,6 @@
 // again: a string freed, all of the engine's memory blocks checked, a string made.
 // This leaves that out when the setting already has the text and the number that
 // setting it to the same text gave the last time.
-// MAC32_NO_GAMMA_PATCH=1 turns it off.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <string.h>
@@ -27,7 +26,6 @@ static void set_gamma(uint32_t *a, struct hres *r)
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_GAMMA_PATCH")) return PATCH_OFF;
 	static const uint16_t calls[] = { 0x2b, 0x43, 0x7d, 0xc1, 0x101, 0x141, 0x17d };
 	static struct hfn hook = R("set_gamma", set_gamma);
 	g32 filter = macho_local_sym(img, "_FilterLightParams");

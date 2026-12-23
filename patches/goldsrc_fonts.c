@@ -99,7 +99,6 @@ static void jump(g32 at, g32 to)
 
 static int apply(struct image *img)
 {
-	if (getenv("MAC32_NO_FONT_CACHE")) return PATCH_OFF;
 	g32 find_width = macho_local_sym(img, "__ZNK10CUtlRBTreeIN8COSXFont11abc_cache_tEtE4FindERKS1_");
 	g32 find_glyph = macho_local_sym(img, "__ZNK10CUtlRBTreeIN17CFontTextureCache12cacheentry_tEtE4FindERKS1_");
 	g32 info = macho_local_sym(img, "_VGUI2_MessageFontInfo");

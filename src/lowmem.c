@@ -100,19 +100,6 @@ static void low_stats(const char *why)
 		why, page_next, live_n, live_bytes >> 20, nfr, freeb >> 20, big >> 10);
 }
 
-// MAC32_MEMSTATS=<seconds>: log address space use that often
-static void *stats_loop(void *arg)
-{
-	unsigned secs = (unsigned)(uintptr_t)arg;
-	for (;;) {
-		sleep(secs);
-		os_unfair_lock_lock(&page_lock);
-		low_stats("now");
-		os_unfair_lock_unlock(&page_lock);
-	}
-	return NULL;
-}
-
 // reserve.s puts a __RESERVE segment over [LOW_START, LOW_END); check it is there
 void low_init(void)
 {
@@ -129,12 +116,6 @@ void low_init(void)
 		    a != want || info.protection != VM_PROT_NONE)
 			die("low memory is not reserved at %#llx (next region %#llx+%#llx)", want, a, sz);
 		want = a + sz;
-	}
-	const char *ms = getenv("MAC32_MEMSTATS");
-	if (ms && atoi(ms) > 0) {
-		pthread_t t;
-		pthread_create(&t, NULL, stats_loop, (void *)(uintptr_t)atoi(ms));
-		pthread_detach(t);
 	}
 }
 
@@ -167,8 +148,6 @@ g32 low_pages(uint32_t len, int prot)
 		}
 		a = page_next;
 		page_next += total;
-		static g32 mark = 0x10000000;		// say when the top passes each 256 MB
-		if (page_next > mark && getenv("MAC32_MEMSTATS")) { low_stats("grew"); mark += 0x10000000; }
 	}
 	live_put(a, total);
 	os_unfair_lock_unlock(&page_lock);
@@ -278,26 +257,6 @@ static uint32_t class_size(uint32_t c) { return c <= NSMALL ? c * 16 : med_size[
 
 static struct hdr *H(g32 p) { return (struct hdr *)G2H(p - 16); }
 
-// MAC32_HEAPCHECK=1: poison freed blocks and verify the poison on reuse, so a
-// write after free shows up with its address instead of a corrupt free list
-static int heapcheck = -1;
-static int checking(void)
-{
-	if (heapcheck < 0) heapcheck = getenv("MAC32_HEAPCHECK") != NULL;
-	return heapcheck;
-}
-static void verify_poison(g32 p, uint32_t size)
-{
-	uint8_t *b = G2H(p);
-	for (uint32_t i = 4; i < size; i++)
-		if (b[i] != 0xdd) {
-			g32 off;
-			const char *who = macho_addr_name(*(g32 *)G2H(p - 8), &off);	// freed-by return address
-			die("heap: block %#x (%u bytes) written after free at +%u (byte %#x); freed from %s+%#x",
-			    p, size, i, b[i], who ? who : "?", off);
-		}
-}
-
 g32 gmalloc(uint32_t n)
 {
 	if (n == 0) n = 1;
@@ -314,7 +273,6 @@ g32 gmalloc(uint32_t n)
 	os_unfair_lock_lock(&heap_lock);
 	g32 p = freelist[cls];
 	if (p) {
-		if (checking()) verify_poison(p, csz);
 		freelist[cls] = *(g32 *)G2H(p);
 	} else if (cls <= NSMALL) {
 		if (slab_cur + bsz > slab_end) {
@@ -348,7 +306,6 @@ void gfree(g32 p)
 	h->magic = 0;
 	if (h->cls == PAGE_BLOCK) { low_free(p - 16); return; }
 	if (h->cls == ALIGN_BLOCK) { low_free(h->pad); return; }
-	if (checking()) memset(G2H(p), 0xdd, h->size);
 	os_unfair_lock_lock(&heap_lock);
 	*(g32 *)G2H(p) = freelist[h->cls];
 	freelist[h->cls] = p;

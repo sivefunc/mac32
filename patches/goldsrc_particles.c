@@ -1,4 +1,4 @@
-// Opt-in SSE2 billboard geometry for GoldSrc.
+// SSE2 billboard geometry for GoldSrc.
 #include "../src/patches.h"
 #include <string.h>
 
@@ -354,9 +354,6 @@ static int install_geometry(g32 fn)
 
 static int apply(struct image *img)
 {
-	const char *geometry = getenv("MAC32_PARTICLES_SSE2");
-	int use_geometry = geometry && !strcmp(geometry, "1");
-	if (!use_geometry) return PATCH_OFF;
 	g32 fn = macho_local_sym(img, "_R_DrawParticles");
 	if (!fn || memcmp(G2H(fn), "\x55\x89\xe5\x53\x57\x56", 6)) return 0;
 	int applied = 0;
@@ -368,8 +365,8 @@ static int apply(struct image *img)
 
 const struct guest_patch patch_goldsrc_particles = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
 	.game = "GoldSrc",
-	.what = "optional particle geometry (MAC32_PARTICLES_SSE2)",
+	.what = "particle geometry as SSE2",
 	.apply = apply,
 };

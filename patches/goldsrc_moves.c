@@ -8,8 +8,6 @@
 // matter if, before and after, it was nowhere near what the command looked at.
 // Commands that did anything besides moving (a sound, a random number, being
 // stuck) are always run.
-// MAC32_NO_EXACT=1 turns this off. MAC32_CHECK_MOVES=1 runs the commands
-// anyway and compares all of the client's memory with what was kept.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <math.h>
@@ -43,8 +41,8 @@ static struct move *moves, *running;
 static g32 base, spies[FUNCTION_COUNT];
 static struct box *box;
 static uint32_t *originals;
-static int checking, stats;
-static struct { unsigned runs, same, unsafe, unlike[6], wrong; } count;
+static int stats;
+static struct { unsigned runs, same, unsafe, unlike[6]; } count;
 
 static uint32_t word(const uint8_t *p) { uint32_t v; memcpy(&v, p, 4); return v; }
 
@@ -79,12 +77,6 @@ static int same_things(const struct move *m, const uint8_t *pmove)
 	}
 	return 1;
 }
-static void axes_and_time(uint8_t *to, const uint8_t *from)	// written before they are read, or never read
-{
-	memcpy(to + TIME, from + TIME, 4);
-	memcpy(to + AXES, from + AXES, AXES_END - AXES);
-}
-
 static struct move *place(const uint8_t *head, const uint8_t *cmd)
 {
 	uint64_t sum = 0, v;
@@ -93,9 +85,6 @@ static struct move *place(const uint8_t *head, const uint8_t *cmd)
 	return &moves[(sum >> 32) % MOVES];
 }
 
-// checking: the whole playermove_t and all of client.dylib's data as they should be after the command
-static uint8_t *expected_move, *expected_data;
-static const struct move *expected;
 static void apply(const struct move *m, uint8_t *pmove, uint8_t *data)
 {
 	uint8_t time[4];
@@ -112,7 +101,7 @@ static void apply(const struct move *m, uint8_t *pmove, uint8_t *data)
 static void before(uint32_t *a, struct hres *r)
 {
 	uint8_t *pmove = G2H(a[0]), *data = G2H(base + DATA_START), head[HEAD];
-	r->rax = 0, running = NULL, expected = NULL;
+	r->rax = 0, running = NULL;
 	count.runs++;
 	uint32_t things = word(pmove + THINGS), ladders = word(pmove + LADDERS);
 	if (things > MOST_THINGS || ladders > MOST_THINGS || (things + ladders) * THING + 4 > sizeof moves->things
@@ -126,10 +115,8 @@ static void before(uint32_t *a, struct hres *r)
 			   : !same_info(m->info, pmove + INFO) ? 3 : memcmp(m->settings, settings, SETTINGS) ? 4 : !same_things(m, pmove) ? 5 : -1;
 		if (unlike < 0 && !word(pmove + RUNFUNCS)) {
 			count.same++;
-			if (!checking) { apply(m, pmove, data); r->rax = 1; return; }
-			memcpy(expected_move, pmove, PMOVE_SIZE), memcpy(expected_data, data, DATA_END - DATA_START);
-			apply(m, expected_move, expected_data);
-			expected = m;
+			apply(m, pmove, data);
+			r->rax = 1;
 			return;
 		}
 		if (unlike >= 0) count.unlike[unlike]++;
@@ -149,21 +136,10 @@ static void before(uint32_t *a, struct hres *r)
 		if (spies[i] && (FUNCTIONS + 4 * i != PLAY_SOUND || word(pmove + RUNFUNCS))) memcpy(pmove + FUNCTIONS + 4 * i, &spies[i], 4);
 }
 
-static void compare(const char *what, const uint8_t *want, const uint8_t *got, uint32_t size)
-{
-	for (uint32_t i = 0; i < size; i += 4)
-		if (word(want + i) != word(got + i)) fprintf(stderr, "[mac32] moves: %s+%#x is %#x, kept %#x\n", what, i, word(got + i), word(want + i));
-}
 static void after(uint32_t *a, struct hres *r)
 {
 	uint8_t *pmove = G2H(a[0]), *data = G2H(base + DATA_START);
 	r->rax = 0;
-	if (expected) {
-		axes_and_time(expected_move, pmove);
-		if (memcmp(expected_move, pmove, PMOVE_SIZE) || memcmp(expected_data, data, DATA_END - DATA_START)) {
-			if (count.wrong++ < 20) compare("playermove", expected_move, pmove, PMOVE_SIZE), compare("client data", expected_data, data, DATA_END - DATA_START);
-		}
-	}
 	struct move *m = running;
 	if (m) {
 		memcpy(pmove + FUNCTIONS, originals, FUNCTIONS_END - FUNCTIONS);
@@ -178,9 +154,9 @@ static void after(uint32_t *a, struct hres *r)
 			m->box = *box, m->kept = 1;
 		}
 	}
-	if ((checking || stats) && count.runs % 20000 == 0)
-		fprintf(stderr, "[mac32] moves: %u commands, %u kept before (%u of them wrong), %u did more than move; changed: state %u, command %u, own %u, info %u, settings %u, things %u\n",
-			count.runs, count.same, count.wrong, count.unsafe, count.unlike[0], count.unlike[1], count.unlike[2], count.unlike[3], count.unlike[4], count.unlike[5]);
+	if (stats && count.runs % 20000 == 0)
+		fprintf(stderr, "[mac32] moves: %u commands, %u kept before, %u did more than move; changed: state %u, command %u, own %u, info %u, settings %u, things %u\n",
+			count.runs, count.same, count.unsafe, count.unlike[0], count.unlike[1], count.unlike[2], count.unlike[3], count.unlike[4], count.unlike[5]);
 }
 
 // a new map: models may have been replaced in place
@@ -201,7 +177,6 @@ static uint8_t *bytes(uint8_t *p, const void *from, size_t n) { memcpy(p, from, 
 
 static int install(struct image *img)
 {
-	if (getenv("MAC32_NO_EXACT")) return PATCH_OFF;
 	g32 player_move = macho_local_sym(img, "_HUD_PlayerMove"), move = macho_local_sym(img, "_PM_Move"), start = macho_local_sym(img, "_HUD_VidInit");
 	g32 grow = fastlibc_code_for("_moves_box", NULL);
 	if (!player_move || !move || !start || !grow) return 0;
@@ -217,7 +192,6 @@ static int install(struct image *img)
 	moves = mmap(NULL, MOVES * sizeof *moves, PROT_READ | PROT_WRITE, MAP_ANON | MAP_PRIVATE, -1, 0);
 	if (moves == MAP_FAILED) return 0;
 	stats = getenv("MAC32_FRAMESTATS") != NULL;
-	if ((checking = getenv("MAC32_CHECK_MOVES") != NULL)) expected_move = malloc(PMOVE_SIZE), expected_data = malloc(DATA_END - DATA_START);
 	g32 state = low_pages(4096, PROT_READ | PROT_WRITE), code = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
 	box = G2H(state), box->pmove = base + 0x1661a8;
 	originals = G2H(state + 256);

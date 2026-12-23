@@ -1,7 +1,6 @@
 // Shortcuts in the engine that give exactly the result the original gives, so
 // they may also be used by code that movement and prediction depend on. Each
 // old floating-point (x87) instruction costs about 20 ns under Rosetta.
-// MAC32_NO_EXACT=1 turns them off.
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include "goldsrc_axes.h"
@@ -196,7 +195,6 @@ static void branch(g32 at, uint8_t op, g32 to)
 
 static int install(struct image *img)
 {
-	if (getenv("MAC32_NO_EXACT")) return PATCH_OFF;
 	g32 angles = macho_local_sym(img, "_COM_NormalizeAngles");
 	if (!angles) return 0;
 	enum { PIC = 0x0d };

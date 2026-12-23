@@ -629,10 +629,6 @@ static struct image *load_file(const char *path)
 		memcpy(G2H(sg->vmaddr + (g32)img->slide), img->f + sg->fileoff,
 		       sg->filesize < sg->vmsize ? sg->filesize : sg->vmsize);
 	}
-	if (getenv("MAC32_IMAGE_MAP") && strcmp(getenv("MAC32_IMAGE_MAP"), "0"))
-		fprintf(stderr, "[mac32] guest image %#x-%#x slide=%#x %s\n",
-		        img->lo + (g32)img->slide, img->hi + (g32)img->slide,
-		        (g32)img->slide, img->path);
 	if (img->entry) img->entry += (g32)img->slide;
 	if (img->main_off) {		// entryoff is from the start of the file = __TEXT
 		for (int i = 0; i < img->nseg; i++)
@@ -773,14 +769,13 @@ struct image *macho_dlopen(const char *path)
 g32 macho_entry(struct image *img) { return img->entry; }
 g32 macho_main(struct image *img) { return img->main_fn; }
 
-// Images whose static initializers we do not run yet (MAC32_SKIP_INIT, comma
-// separated leaf names). Default: libcef.dylib, Chromium for the in-game web
+// Images whose static initializers we do not run yet
+// (comma-separated leaf names): libcef.dylib, Chromium for the in-game web
 // pages, whose initializers need a full 32-bit GNU libstdc++ (iostreams, COW
 // strings) that mac32 does not have yet.
 static int skip_init(struct image *img)
 {
-	const char *list = getenv("MAC32_SKIP_INIT");
-	if (!list) list = "libcef.dylib";
+	static const char list[] = "libcef.dylib";
 	const char *leaf = strrchr(img->path, '/') + 1;
 	size_t n = strlen(leaf);
 	for (const char *p = list; (p = strstr(p, leaf)); p += n)
@@ -793,7 +788,7 @@ void macho_run_initializers(struct image *img)
 	if (img->inited) return;
 	img->inited = 1;
 	if (skip_init(img)) {
-		fprintf(stderr, "[mac32] not running static initializers of %s (MAC32_SKIP_INIT)\n", img->path);
+		fprintf(stderr, "[mac32] not running static initializers of %s\n", img->path);
 		for (int i = 0; i < img->ndeps; i++)
 			if (img->dep[i]) macho_run_initializers(img->dep[i]);
 		return;

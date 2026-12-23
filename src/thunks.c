@@ -272,17 +272,17 @@ void call_sig(void *fn, const char *sig, const char *name, uint32_t *a, struct h
 }
 
 int trace_calls;
+const char *trace_only;
 
-// MAC32_TRACE=sub1,sub2: with -t, only trace calls whose name contains one of them
+// --trace sub1,sub2: only trace calls whose name contains one of them
 int trace_match(const char *name)
 {
 	static char *filters[16];
 	static int nf = -1;
 	if (nf < 0) {
 		nf = 0;
-		const char *e = getenv("MAC32_TRACE");
-		if (e) {
-			char *c = strdup(e), *t;
+		if (trace_only) {
+			char *c = strdup(trace_only), *t;
 			while ((t = strsep(&c, ",")) && nf < 16) if (*t) filters[nf++] = t;
 		}
 	}
@@ -317,34 +317,9 @@ static void gl_adopt_context(const char *name)
 	CGLSetCurrentContext(gl_last_context);
 }
 
-static int profile_calls;
-static __thread uint64_t profile_count[MAX_HFN], profile_ns[MAX_HFN], profile_start;
-static uint64_t profile_now(void)
-{
- struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t);
- return (uint64_t)t.tv_sec * 1000000000 + t.tv_nsec;
-}
-static void profile_report(uint64_t now)
-{
- if (!profile_start) profile_start = now;
- if (now - profile_start < 5000000000ULL) return;
- for (int rank = 0; rank < 12; rank++) {
-  unsigned best = 0;
-  for (unsigned j = 1; j < nhfn; j++) if (profile_ns[j] > profile_ns[best]) best = j;
-  if (!profile_ns[best]) break;
-  fprintf(stderr, "[host-profile] %s: %llu calls, %.2f ms inclusive\n", table[best]->name,
-          (unsigned long long)profile_count[best], profile_ns[best] / 1e6);
-  profile_ns[best] = 0;
- }
- memset(profile_count, 0, sizeof profile_count);
- memset(profile_ns, 0, sizeof profile_ns);
- profile_start = now;
-}
-
 void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 {
 	struct hfn *h = table[idx];
-	uint64_t before = profile_calls ? profile_now() : 0;
 	const char *outer = guestprof_enter("(dispatch)");
 	if (__builtin_expect(guestprof_on, 0)) guestprof_from(args[-1]);	// the return address
 	if (h->gl && gl_last_context && !CGLGetCurrentContext()) gl_adopt_context(h->name);
@@ -369,16 +344,10 @@ void hostcall_dispatch(uint32_t idx, uint32_t *args, struct hres *r)
 		gl_batch_after(h, args, r->rax);
 	}
 	guestprof_enter(outer);
-	if (profile_calls) {
-		uint64_t after = profile_now();
-		profile_count[idx]++; profile_ns[idx] += after - before;
-		if (!(c->n & 4095)) profile_report(after);
-	}
 }
 
 void thunks_init(void)
 {
-	profile_calls = getenv("MAC32_PROFILE_CALLS") != NULL;
 	thunks_libc_init();
 	thunks_pthread_init();
 	thunks_cxx_init();

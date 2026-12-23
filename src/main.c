@@ -1,6 +1,6 @@
 #include <pthread.h>
 // mac32 — run 32-bit i386 Mac programs on Apple Silicon.
-//   mac32 [-v] [-t] [-L dir]... program [args...]
+//   mac32 [-v] [--trace name,name] [--as path] [-L dir]... program [args...]
 //   mac32 [-v] -L dir --tier0-test dylib
 #include "mac32.h"
 #include <pthread/qos.h>
@@ -14,8 +14,9 @@
 #include <mach-o/dyld.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-int verbose;
+int verbose, playing_cs16;
 extern int trace_calls, unresolved_count;
+extern const char *trace_only;
 g32 g_argv, g_envp, g_apple, g_progname;
 int g_argc;
 extern char **environ;
@@ -39,15 +40,15 @@ static g32 guest_strv(char **v, int n)
 	return arr;
 }
 
+static const char *as;
 static void setup_process(int argc, char **argv)
 {
 	char rp[PATH_MAX];
 	if (!realpath(argv[0], rp)) snprintf(rp, sizeof rp, "%s", argv[0]);
-	// MAC32_EXE_AS=<path>: where the program is told it was started from.
+	// --as <path>: where the program is told it was started from.
 	// A game whose depot lost its launcher stub can run another game's
 	// identical stub (hl2_osx) while finding its own folder.
-	const char *as = getenv("MAC32_EXE_AS");
-	if (as && *as) {
+	if (as) {
 		snprintf(rp, sizeof rp, "%s", as);
 		LOG("the program is told it is %s\n", rp);
 	}
@@ -56,7 +57,7 @@ static void setup_process(int argc, char **argv)
 	while (environ[ne]) ne++;
 	g_argc = argc;
 	g_argv = guest_strv(argv, argc);
-	if (as && *as) ((g32 *)G2H(g_argv))[0] = gstrdup(rp);	// the program's argv[0] only
+	if (as) ((g32 *)G2H(g_argv))[0] = gstrdup(rp);	// the program's argv[0] only
 	g_envp = guest_strv(environ, ne);
 	char ex[PATH_MAX + 20];
 	snprintf(ex, sizeof ex, "executable_path=%s", rp);
@@ -167,19 +168,33 @@ static void run_entry(g32 entry)
 
 static void *churn_thread(void *fn) { gcall((g32)(uintptr_t)fn, 1, 1); return NULL; }
 
+// The drawing changes in src/ are made for and tested with this one game.
+static int is_cs16(int n, char **v)
+{
+	if (n < 1) return 0;
+	const char *leaf = strrchr(v[0], '/');
+	if (strcmp(leaf ? leaf + 1 : v[0], "hl_osx")) return 0;
+	for (int k = 1; k + 1 < n; k++) if (!strcmp(v[k], "-game")) return !strcmp(v[k + 1], "cstrike");
+	return 0;
+}
+extern int mac32_fast_present __attribute__((weak_import));	// present.c, a library of its own
+
 int main(int argc, char **argv)
 {
 	// Game threads need the performance cores; the default class lets them drift to efficiency cores.
-	if (!getenv("MAC32_NO_QOS")) pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
+	pthread_set_qos_class_self_np(QOS_CLASS_USER_INTERACTIVE, 0);
 	int i = 1;
 	const char *t0 = NULL, *deps = NULL, *selftest = NULL;
+	int selftest_gl = 0;
 	for (; i < argc && argv[i][0] == '-'; i++) {
 		if (!strcmp(argv[i], "-v")) verbose = 1;
-		else if (!strcmp(argv[i], "-t")) trace_calls = 1;
+		else if (!strcmp(argv[i], "--trace") && i + 1 < argc) trace_calls = 1, trace_only = argv[++i];
+		else if (!strcmp(argv[i], "--as") && i + 1 < argc) as = argv[++i];
 		else if (!strcmp(argv[i], "-L") && i + 1 < argc) macho_add_search_dir(argv[++i]);
 		else if (!strcmp(argv[i], "--tier0-test") && i + 1 < argc) t0 = argv[++i];
 		else if (!strcmp(argv[i], "--deps") && i + 1 < argc) deps = argv[++i];
 		else if (!strcmp(argv[i], "--selftest") && i + 1 < argc) selftest = argv[++i];
+		else if (!strcmp(argv[i], "--selftest-gl")) selftest_gl = 1;
 		else if (!strncmp(argv[i], "-psn_", 5)) break;
 		else die("unknown option %s", argv[i]);
 	}
@@ -190,6 +205,8 @@ int main(int argc, char **argv)
 		launcher_main();	// returns only if nothing was chosen
 		return 0;
 	}
+	playing_cs16 = selftest_gl || is_cs16(argc - i, argv + i);
+	if (&mac32_fast_present) mac32_fast_present = playing_cs16;
 	low_init();
 	cpu_init();
 	thunks_init();
@@ -249,7 +266,8 @@ int main(int argc, char **argv)
 		if (!(e1 == 7 && e2 == 42 && e3 == 5 && e4 == 1)) return 1;
 		if (!fastlibc_test()) return 1;
 		fprintf(stderr, "libc functions in guest code: ok\n");
-		if (getenv("MAC32_GL_BATCH_TEST") && !gl_batch_test(img)) return 1;
+		if (!selftest_gl) fprintf(stderr, "OpenGL: not tested (mac32 selftest gl does that)\n");
+		else if (!gl_batch_test(img)) return 1;
 		return !(f == 6 && n == 13 && d == 104);
 	}
 	if (deps) {	// load the tree, report what is missing, run nothing
@@ -259,7 +277,7 @@ int main(int argc, char **argv)
 		fprintf(stderr, "[mac32] %d unresolved imports\n", unresolved_count);
 		return 0;
 	}
-	if (i >= argc) die("usage: mac32 [-v] [-t] [-L dir] program-or-App.app [args...]");
+	if (i >= argc) die("usage: mac32 [-v] [--trace names] [-L dir] program-or-App.app [args...]");
 
 	// an .app bundle: run its CFBundleExecutable, look for libraries in its
 	// Frameworks folder, and make it the guest's main bundle

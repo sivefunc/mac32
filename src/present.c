@@ -13,11 +13,9 @@
 // here. Everything else gets the original calls.
 //
 // dyld only honours __interpose in a library loaded at launch, so this is a
-// library of its own. MAC32_FAST_PRESENT=1 turns it on.
+// library of its own. main.c turns it on for Counter-Strike 1.6.
 #include <os/lock.h>
-#include <stdatomic.h>
 #include <stdint.h>
-#include <stdlib.h>
 #include <string.h>
 
 typedef int32_t CGError;
@@ -30,16 +28,7 @@ static struct surface known[8];		// surfaces AppKit shows
 static unsigned next;
 static os_unfair_lock lock = OS_UNFAIR_LOCK_INIT;
 
-static int on(void)
-{
-	static _Atomic int state;	// 0: not looked up yet
-	int s = atomic_load(&state);
-	if (!s) {
-		const char *e = getenv("MAC32_FAST_PRESENT");
-		atomic_store(&state, s = e && !strcmp(e, "1") ? 1 : 2);
-	}
-	return s == 1;
-}
+int mac32_fast_present;		// set by main.c before the game starts
 
 // with the lock held
 static struct surface *find(uint32_t connection, uint32_t window, uint32_t id)
@@ -51,7 +40,7 @@ static struct surface *find(uint32_t connection, uint32_t window, uint32_t id)
 
 static CGError flush(uint64_t connection, uint64_t window, uint64_t surface, uint64_t d, uint64_t e, uint64_t index)
 {
-	if (on()) {
+	if (mac32_fast_present) {
 		os_unfair_lock_lock(&lock);
 		struct surface *s = find((uint32_t)connection, (uint32_t)window, (uint32_t)surface);
 		os_unfair_lock_unlock(&lock);
@@ -62,7 +51,7 @@ static CGError flush(uint64_t connection, uint64_t window, uint64_t surface, uin
 
 static CGError get_opacity(uint32_t connection, uint32_t window, uint32_t surface, uint32_t *opaque)
 {
-	if (!on()) return SLSGetSurfaceOpacity(connection, window, surface, opaque);
+	if (!mac32_fast_present) return SLSGetSurfaceOpacity(connection, window, surface, opaque);
 	os_unfair_lock_lock(&lock);
 	struct surface *s = find(connection, window, surface);
 	if (s) *opaque = s->opaque;

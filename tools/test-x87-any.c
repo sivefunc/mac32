@@ -36,12 +36,22 @@
 #undef N_ABS
 #define N_ABS 0x2
 
+// Is name in the comma-separated list (with or without its leading underscore)?
+static int listed(const char *list, const char *name)
+{
+	size_t n = strlen(name);
+	for (const char *p = list; p && *p; p = strchr(p, ','), p = p ? p + 1 : NULL) {
+		size_t len = strcspn(p, ",");
+		if ((len == n && !strncmp(p, name, n)) || (len == n - 1 && !strncmp(p, name + 1, len))) return 1;
+	}
+	return 0;
+}
+
 // the lists, under names of their own
 #define function sse_function
 #define engine sse_engine
 #define client sse_client
 #define particles sse_particles
-#define listed sse_listed
 #define translate sse_translate
 #define apply_engine sse_apply_engine
 #define apply_client sse_apply_client
@@ -50,7 +60,6 @@
 #undef engine
 #undef client
 #undef particles
-#undef listed
 #undef translate
 #undef apply_engine
 #undef apply_client
@@ -59,7 +68,6 @@
 #define engine exact_engine
 #define client exact_client
 #define server exact_server
-#define listed exact_listed
 #define translate exact_translate
 #define target exact_target
 #include "../patches/goldsrc_x87_exact.c"
@@ -67,7 +75,6 @@
 #undef engine
 #undef client
 #undef server
-#undef listed
 #undef translate
 #undef target
 
@@ -1170,7 +1177,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(argv[i], "-v")) detailed = 1;
 	}
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	#define ADD(list, img, e) for (size_t i = 0; i < sizeof list / sizeof *list; i++) if (!only || sse_listed(only, list[i].name)) add_test(&images[img], list[i].name, list[i].at, list[i].size, e)
+	#define ADD(list, img, e) for (size_t i = 0; i < sizeof list / sizeof *list; i++) if (!only || listed(only, list[i].name)) add_test(&images[img], list[i].name, list[i].at, list[i].size, e)
 	ADD(sse_engine, 0, 0);
 	ADD(sse_client, 1, 0);
 	ADD(sse_particles, 2, 0);

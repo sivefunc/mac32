@@ -8,7 +8,7 @@
 #   mac32 config <app> [show | set k=v | unset k | edit]
 #   mac32 wrap <app> [--name N]            make a double-clickable launcher
 #   mac32 logs [app]                       follow a program's log
-#   mac32 selftest                         check mac32 itself
+#   mac32 selftest [gl]                    check mac32 itself; gl: its OpenGL code too
 
 # follow symlinks (make install links this script into a bin folder)
 src=${BASH_SOURCE[0]}
@@ -41,7 +41,7 @@ usage() {
 plist_get() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
 resolve() {
 	t=$1
-	kind= path= exe= key= name=
+	kind= path= exe= key= name= as=
 	if [ -d "$t" ] && [ -f "$t/Contents/Info.plist" ]; then
 		kind=app; path="$(cd "$t" && pwd)"
 		exe="$path/Contents/MacOS/$(plist_get "$path" CFBundleExecutable)"
@@ -63,7 +63,7 @@ resolve() {
 				[ -x "$steam/steamapps/common/$other/hl2_osx" ] && { exe="$steam/steamapps/common/$other/hl2_osx"; break; }
 			done
 			[ -n "$exe" ] || die "$t has no Mac launcher (hl2_osx), and no other Source game is installed to borrow one from"
-			export MAC32_EXE_AS="$path/hl2_osx"
+			as="$path/hl2_osx"
 		else
 			die "$t has no Mac launcher (*_osx); is it a Mac Source/GoldSrc game?"
 		fi
@@ -126,32 +126,6 @@ cmd_run() {
 		hl_osx:dod) appid=30 ;; hl_osx:dmc) appid=40 ;; hl_osx:gearbox) appid=50 ;;
 		hl_osx:ricochet) appid=60 ;; hl_osx:bshift) appid=130 ;; hl_osx:czero) appid=80 ;;
 		esac
-		if [ "$(basename "$exe"):${mod:-valve}" = hl_osx:cstrike ]; then
-			export MAC32_GL_MULTITHREAD=${MAC32_GL_MULTITHREAD:-1}
-			export MAC32_GL_BATCH=${MAC32_GL_BATCH:-1}
-			# Hand frames over without waiting for the window server (src/present.c).
-			export MAC32_FAST_PRESENT=${MAC32_FAST_PRESENT:-1}
-			# Dynamic lightmap updates without waiting for the GPU (src/gl_upload.c).
-			export MAC32_GL_STREAM_UPLOADS=${MAC32_GL_STREAM_UPLOADS:-1}
-			# Native studio vertex submission + lighting for the viewmodel and
-			# player models; MAC32_STUDIO_MESH=0 falls back to the engine loop.
-			export MAC32_STUDIO_MESH=${MAC32_STUDIO_MESH:-1}
-			# Hand each part to GL as one buffered draw; 0 falls back to glBegin.
-			export MAC32_STUDIO_MESH_ARRAYS=${MAC32_STUDIO_MESH_ARRAYS:-1}
-			# Native 3x4 studio vertex transform; MAC32_STUDIO_TRANSFORM=0 falls back to x87.
-			export MAC32_STUDIO_TRANSFORM=${MAC32_STUDIO_TRANSFORM:-1}
-			export MAC32_STUDIO_NORMALS=${MAC32_STUDIO_NORMALS:-1}
-			export MAC32_PARTICLES_SSE2=${MAC32_PARTICLES_SSE2:-1}
-			export MAC32_LAMBERT_NATIVE=${MAC32_LAMBERT_NATIVE:-1}
-			# Native SSE4.1 world frustum culling; shadow-verified against the
-			# guest path (0 mismatches). MAC32_WORLD_CULL=0 falls back to x87.
-			export MAC32_WORLD_CULL=${MAC32_WORLD_CULL:-1}
-			# x87 code is ~20 ns per instruction under Rosetta: run the client's bone math natively
-			export MAC32_CLIENT_MATH=${MAC32_CLIENT_MATH:-1}
-			# and its other drawing code as SSE2, rounding to double instead of
-			# extended precision (patches/goldsrc_x87.c); MAC32_X87SSE=0 falls back to x87.
-			export MAC32_X87SSE=${MAC32_X87SSE:-1}
-		fi
 		appid=${STEAM_APPID:-$appid}		# STEAM_APPID=<id> by hand
 		[ -n "$appid" ] && export SteamAppId=$appid SteamGameId=$appid
 		pgrep -x steam_osx >/dev/null || echo "mac32: Steam is not running; the game will refuse to start" >&2
@@ -160,14 +134,14 @@ cmd_run() {
 	local c
 	c=$(conf_get cwd); [ -n "$c" ] && cwd=$c
 	while IFS= read -r e; do [ -n "$e" ] && export "$e"; done < <(conf_envs)
-	[ -n "$trace" ] && export MAC32_TRACE=$trace
 
 	local target=$path
 	[ $kind = steam ] && target="./$(basename "$exe")"
-	[ $kind = steam ] && [ -n "${MAC32_EXE_AS:-}" ] && target=$exe	# a borrowed launcher
+	[ $kind = steam ] && [ -n "$as" ] && target=$exe	# a borrowed launcher
 	local cmdline=("$engine")
 	[ -n "$verbose" ] && cmdline+=(-v)
-	[ -n "$trace" ] && cmdline+=(-t)
+	[ -n "$trace" ] && cmdline+=(--trace "$trace")
+	[ -n "$as" ] && cmdline+=(--as "$as")
 	[ -n "$lib" ] && cmdline+=(-L "$lib")
 	cmdline+=("$target")
 	[ -n "$mod" ] && cmdline+=(-game "$mod")
@@ -324,7 +298,11 @@ cmd_selftest() {
 	g=$(dirname "$engine")/guest/selftest.dylib
 	[ -f "$g" ] || g="$here/../guest/selftest.dylib"
 	[ -f "$g" ] || die "selftest.dylib not found (it is built in the repo's guest/ folder)"
-	"$engine" --selftest "$g"
+	case ${1:-} in
+	"") "$engine" --selftest "$g" ;;
+	gl) "$engine" --selftest-gl --selftest "$g" ;;	# drawing too: needs a GPU
+	*) die "selftest: only gl can follow" ;;
+	esac
 }
 
 case ${1:-} in
@@ -334,7 +312,7 @@ scan) shift; cmd_scan "$@" ;;
 config) shift; cmd_config "$@" ;;
 wrap) shift; cmd_wrap "$@" ;;
 logs) shift; cmd_logs "$@" ;;
-selftest) shift; cmd_selftest ;;
+selftest) shift; cmd_selftest "$@" ;;
 -h|--help|help|"") usage ;;
 *)
 	# like `wine program.exe`: mac32 <app> runs it
