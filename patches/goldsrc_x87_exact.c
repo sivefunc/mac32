@@ -59,6 +59,23 @@ static const struct function engine[] = {
 	F("_CL_AddVisibleEntity", 0xa1540, 0x100),
 	F("_CL_LinkPacketEntities", 0x83940, 0x870),
 	F("_CL_SetSolidEntities", 0x849a0, 0x3d0),
+	// where a shot meets a model: its skeleton and the planes around its hit boxes
+	F("_QuaternionSlerp", 0x33740, 0x2a3),
+	F("_QuaternionMatrix", 0x339f0, 0xd7),
+	F("_R_ConcatTransforms", 0x259a0, 0x13a),
+	F("_AngleMatrix", 0x24f00, 0x140),
+	F("_R_StudioCalcBoneAdj", 0x33ad0, 0x201),
+	F("_R_StudioCalcBoneQuaterion", 0x33ce0, 0x5ae),
+	F("_R_StudioCalcBonePosition", 0x34290, 0x26a),
+	F("_R_StudioSlerpBones", 0x34500, 0x125),
+	F("_SV_StudioSetupBones", 0x34700, 0x6fb),
+	F("_R_StudioHull", 0x34e60, 0x824),
+	// a level's walls and water when it is loaded
+	F("_CalcSurfaceExtents", 0xaf030, 0x370),
+	F("_BoundPoly", 0xd2940, 0xb0),
+	F("_SubdividePolygon", 0xd29f0, 0x580),
+	F("_GL_SubdivideSurface", 0xd2f70, 0x120),
+	F("_BuildSurfaceDisplayList", 0xd9530, 0x3b0),
 	// the frame, the network, time, sound and the view
 	F("_MSG_ReadBitAngle", 0x5730, 0x50),
 	F("_Host_FilterTime", 0x18250, 0x250),

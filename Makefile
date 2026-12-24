@@ -118,6 +118,15 @@ test-goldsrc-water:
 	arch -x86_64 $(WATER_TEST) "$(HALF_LIFE)" $(WATER_ARGS)
 .PHONY: test-goldsrc-water
 
+# patches/goldsrc_hulls.c and the exact copies it calls, on the game's models: not one bit may differ.
+HULLS_TEST = /private/tmp/mac32-test-goldsrc-hulls
+test-goldsrc-hulls:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-hulls.c src/x87sse.c src/tramp.s -o $(HULLS_TEST)
+	codesign --force --sign - $(HULLS_TEST)
+	arch -x86_64 $(HULLS_TEST) "$(HALF_LIFE)" $(HULLS_ARGS)
+.PHONY: test-goldsrc-hulls
+
 # patches/goldsrc_weapons.c against the client's own code: not one bit may differ.
 WEAPONS_TEST = /private/tmp/mac32-test-goldsrc-weapons
 test-goldsrc-weapons:
