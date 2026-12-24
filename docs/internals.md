@@ -173,6 +173,19 @@ neighbors overlap by one pixel.
   queue holds. The restart takes longer than that, so `src/audio.c` does not let
   the game wait for it.
 
+- Servers compare the version in `cstrike/steam.inf` as text and refuse any other than
+  their own, so the older set needs today's number there (11345315 in December 2026, in
+  the lines for the patch, client and server version).
+- They also refuse a client whose network tables have another checksum. Client and server
+  each hold a list of the fields sent for every kind of object, and the client takes it
+  from its own `server.dylib`. `patches/css2017_network.c` brings that list up to date and
+  lets the game pass over fields it does not know. After an update of the servers, compare
+  the tables again: every demo contains them, also one recorded by today's dedicated
+  server (app 232330, which Steam gives to anyone) under Docker. With
+  `+net_usesocketsforloopback 1` the game can join that server on the same Mac.
+- The launcher adds `-insecure` unless it is started with `-steam`, as Steam does. Without
+  `-steam` it cannot join secured servers.
+
 ## Half-Life 2 and its episodes
 
 - Half-Life 2, Episode One and Two and Lost Coast share one folder and the

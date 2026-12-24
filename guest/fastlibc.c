@@ -1211,3 +1211,18 @@ void mac32_fast_sort_particles(struct particle *first, struct particle *last)
 		first[at] = top;
 	}
 }
+
+// Source's network fields: what a field that this server does not have sends, and the
+// number of the entity a handle stands for (patches/css2017_network.c).
+struct sent { unsigned value[4]; };
+void mac32_fast_send_nothing(const int *prop, const void *object, const void *data, struct sent *out)
+{
+	(void)object, (void)data;
+	out->value[0] = prop[2] == 4 ? (unsigned)(prop + 4) : 0;	// a string: the field's lowest value, 0, is an empty one
+	out->value[1] = out->value[2] = 0;
+}
+void mac32_fast_send_entity_index(const int *prop, const void *object, const unsigned *data, struct sent *out)
+{
+	(void)prop, (void)object;
+	out->value[0] = *data == ~0u ? 0 : *data & 0xfff;
+}
