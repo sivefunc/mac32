@@ -1,5 +1,6 @@
 #include <smmintrin.h>
 #include "../patches/bone_math.h"
+#include "../third_party/arm/pow.h"
 typedef __SIZE_TYPE__ size;
 
 // Leaf libc routines run as guest code, avoiding ~130 ns of bridge crossing per
@@ -148,6 +149,13 @@ char *mac32_fast_strcat(char *d, const char *s)
 	return d;
 }
 
+char *mac32_fast_strncat(char *d, const char *s, size n)
+{
+	char *end = d + mac32_fast_strlen(d);
+	while (n-- && *s) *end++ = *s++;
+	*end = 0;
+	return d;
+}
 // Copies up to the end of s, which may have no room for the terminator, and clears the rest.
 char *mac32_fast_strncpy(char *d, const char *s, size n)
 {
@@ -1080,3 +1088,12 @@ BONE_INLINE double angle_of(double y, double x)
 }
 double mac32_fast_atan2(double y, double x) { return angle_of(y, x); }
 float mac32_fast_atan2f(float y, float x) { return (float)angle_of(y, x); }
+
+double mac32_fast_pow(double x, double y) { return arm_pow(x, y); }
+float mac32_fast_powf(float x, float y) { return (float)arm_pow(x, y); }
+double mac32_fast_exp(double x) { return arm_exp(x); }
+float mac32_fast_expf(float x) { return (float)arm_exp(x); }
+double mac32_fast_log(double x) { return arm_log(x); }
+float mac32_fast_logf(float x) { return (float)arm_log(x); }
+double mac32_fast_log10(double x) { return arm_log10(x); }
+float mac32_fast_log10f(float x) { return (float)arm_log10(x); }

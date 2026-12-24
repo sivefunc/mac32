@@ -194,7 +194,7 @@ neighbors overlap by one pixel.
 - The library Source plays MP3 files with loads its decoder,
   `bin/osx32/mssmp3.asi`, by itself. `patches/miles_mp3.c` runs its transforms as
   SSE2.
-- Sines, angles and the like come from `guest/fastlibc.c`. They are rounded more
+- Sines, angles, powers and logarithms come from `guest/fastlibc.c`. They are rounded more
   exactly than the host's, so the last bit of a float can differ. Counter-Strike
   1.6 gets the host's.
 
@@ -205,6 +205,10 @@ neighbors overlap by one pixel.
   boxes. Files of 2018 fit, from depot 241, manifest 6310444888016651523 (see
   Counter-Strike: Source). They are not part of Mac32: put its `shaders` folder in
   a folder of any name in `tf/custom`.
+- It has the names of all players filtered by Steam every frame. `src/steam.c`
+  keeps the answers for about ten seconds.
+- Its options for more threads (`r_threaded_renderables`, `snd_mix_async` and
+  others) do not make it faster, and `cl_threaded_bone_setup` is not available.
 - With `-insecure` it starts without contacting VAC-secured servers.
 
 ## Finding problems

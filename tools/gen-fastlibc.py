@@ -35,6 +35,9 @@ assert addr == 0
 # need the address the code is loaded at added to them; nothing else is allowed.
 fixups = []
 for at, info in relocs:
+    if at >> 24 == 0xa0:  # "scattered": a constant's address with an offset, 4 bytes, absolute
+        fixups.append(at & 0xffffff)
+        continue
     assert at < 1 << 31 and info >> 24 in (0b0101, 0b0100), 'fast libc code may only use itself and constants'
     if info >> 24 == 0b0101: assert info & 0xffffff == textno, 'call out of the file'
     else: fixups.append(at)

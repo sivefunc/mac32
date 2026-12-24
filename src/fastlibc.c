@@ -213,7 +213,8 @@ static g32 guest_or_host(const char *name, int nargs, int pointer, g32 host)
 // The guest's own math where it is not the host's to the last bit
 static int is_rounded_math(const char *name)
 {
-	static const char *const names[] = { "_sin", "_cos", "_sinf", "_cosf", "_asin", "_acos", "_asinf", "_acosf", "_atan2", "_atan2f" };
+	static const char *const names[] = { "_sin", "_cos", "_sinf", "_cosf", "_asin", "_acos", "_asinf", "_acosf", "_atan2", "_atan2f",
+		"_pow", "_powf", "_exp", "_expf", "_log", "_logf", "_log10", "_log10f" };
 	for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(name, names[i])) return 1;
 	return 0;
 }
@@ -445,6 +446,7 @@ int fastlibc_test(void)
 	static const struct { const char *name; float (*one)(float), (*two)(float, float); int exact; } math[] = {
 		{ "_floorf", floorf, NULL, 1 }, { "_ceilf", ceilf, NULL, 1 }, { "_fmodf", NULL, fmodf, 1 }, { "_fminf", NULL, fminf, 1 }, { "_fmaxf", NULL, fmaxf, 1 },
 		{ "_sinf", sinf, NULL, 0 }, { "_cosf", cosf, NULL, 0 }, { "_asinf", asinf, NULL, 0 }, { "_acosf", acosf, NULL, 0 }, { "_atan2f", NULL, atan2f, 0 },
+		{ "_powf", NULL, powf, 0 }, { "_expf", expf, NULL, 0 }, { "_logf", logf, NULL, 0 }, { "_log10f", log10f, NULL, 0 },
 	};
 	for (int i = 0; i < RUNS; i++) {
 		static g32 fn[sizeof math / sizeof *math];
@@ -465,6 +467,26 @@ int fastlibc_test(void)
 		memcpy(&g, &got, 4), memcpy(&w, &want, 4);
 		if (g != w && !(got != got && want != want) && (math[k].exact || playing_cs16 || g - w > 1 || w - g > 1))
 			BAD("%s(%a, %a) is %a, not %a", math[k].name, x, z, got, want);
+	}
+	static const struct { const char *name; double (*one)(double), (*two)(double, double); } doubles[] = {
+		{ "_pow", NULL, pow }, { "_exp", exp, NULL }, { "_log", log, NULL }, { "_log10", log10, NULL },
+	};
+	for (int i = 0; i < RUNS; i++) {
+		static const double known[] = { 0, -0., 1, -1, 2, 3, 0.5, 10, 100, 1000, -7, INFINITY, -INFINITY, NAN, 0x1p-1074, 0x1p1023 };
+		const int k = (int)RND(4);
+		double v[2], got;
+		for (int j = 0; j < 2; j++) {
+			const uint64_t bits = random_bits(&s);
+			if (!RND(6)) memcpy(&v[j], &bits, 8);
+			else v[j] = RND(6) ? (double)(int64_t)bits * (RND(2) ? 0x1p-60 : 0x1p-53) : known[RND(16)];
+		}
+		uint32_t words[4];
+		memcpy(words, v, 16);
+		gcallv(host_lookup(doubles[k].name), 4, words, &got);
+		const double want = doubles[k].one ? doubles[k].one(v[0]) : doubles[k].two(v[0], v[1]);
+		int64_t a, b;
+		memcpy(&a, &got, 8), memcpy(&b, &want, 8);
+		if (a != b && !(got != got && want != want) && (playing_cs16 || a - b > 2 || b - a > 2)) BAD("%s(%a, %a) is %a, not %a", doubles[k].name, v[0], v[1], got, want);
 	}
 	// Names that mostly agree, in both cases and with any other bytes, up to the page's end.
 	g32 no_case = host_lookup("_strcasecmp"), no_case_n = host_lookup("_strncasecmp");
@@ -505,7 +527,9 @@ int fastlibc_test(void)
 		if (k == 1) g[b + 40] = host[b + 40] = 0;
 		switch (k) {
 		case 0: strcpy((char *)host + b, (char *)host + a), want = at + b, got = (g32)gcall(f[0], 2, at + b, at + a); break;
-		case 1: strcat((char *)host + b, (char *)host + a), want = at + b, got = (g32)gcall(f[1], 2, at + b, at + a); break;
+		case 1:
+			if (n & 1) { strncat((char *)host + b, (char *)host + a, n), want = at + b, got = (g32)gcall(host_lookup("_strncat"), 3, at + b, at + a, n); break; }
+			strcat((char *)host + b, (char *)host + a), want = at + b, got = (g32)gcall(f[1], 2, at + b, at + a); break;
 		case 2: strncpy((char *)host + b, (char *)host + a, n), want = at + b, got = (g32)gcall(f[2], 3, at + b, at + a, n); break;
 		case 3: {
 			int w, x;

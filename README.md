@@ -174,6 +174,7 @@ later](COPYING); see [NOTICE](NOTICE).
 - Steam interface descriptions in `third_party/` come from
   [Steamworks.NET](https://github.com/rlabrecque/Steamworks.NET) (MIT); see
   `third_party/README.md`.
+- `third_party/arm/` comes from Arm's optimized-routines (MIT).
 - The guest C++ runtime is built from LLVM libunwind and libc++abi
   (Apache-2.0 with LLVM exception).
 

@@ -11,3 +11,7 @@
 - `guest/cxxrt/build.sh` builds LLVM's libunwind and libc++abi (llvmorg-17.0.6,
   Apache-2.0 WITH LLVM-exception) for i386 from a checkout you provide; no LLVM
   source is kept in this repository.
+
+- `arm/` holds `pow` of [Arm's optimized-routines](https://github.com/ARM-software/optimized-routines)
+  at 6af9c3f (MIT OR Apache-2.0 WITH LLVM-exception), adapted. `guest/fastlibc.c`
+  uses it for `pow`, `exp`, `log` and `log10` of 32-bit programs.
