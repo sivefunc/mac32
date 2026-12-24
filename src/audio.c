@@ -152,21 +152,42 @@ static void t_AudioQueueRemovePropertyListener(uint32_t *args, struct hres *r)
 	RET(0);
 }
 
+// Starting a queue takes 100 ms or more, waiting for the sound device. Source stops and
+// starts its queue again when that has run dry, which holds 93 ms: waiting for it here
+// made the next frame late as well, and so on without end. So only the first start of
+// a queue is waited for.
+static AudioQueueRef started;
+static dispatch_queue_t starts(void)
+{
+	static dispatch_once_t once;
+	static dispatch_queue_t line;
+	dispatch_once(&once, ^{ line = dispatch_queue_create("audio queue starts", NULL); });
+	return line;
+}
+static void after_starts(void) { dispatch_sync(starts(), ^{}); }
+
 static int w_AudioQueueStart(AudioQueueRef q, const AudioTimeStamp *t)
 {
+	if (q == started && !t) {
+		dispatch_async(starts(), ^{ AudioQueueStart(q, NULL); });
+		return 0;
+	}
+	after_starts();
+	started = q;
 	int rc = AudioQueueStart(q, t);
 	LOG("audio: AudioQueueStart -> %d\n", rc);
 	return rc;
 }
 static int w_AudioQueueStop(AudioQueueRef q, uint32_t imm)
 {
+	after_starts();
 	LOG("audio: AudioQueueStop(%u)...\n", imm & 0xff);
 	int rc = AudioQueueStop(q, imm & 0xff);
 	LOG("audio: AudioQueueStop -> %d\n", rc);
 	return rc;
 }
-static int w_AudioQueuePause(AudioQueueRef q) { return AudioQueuePause(q); }
-static int w_AudioQueueDispose(AudioQueueRef q, uint32_t imm) { return AudioQueueDispose(q, imm & 0xff); }
+static int w_AudioQueuePause(AudioQueueRef q) { after_starts(); return AudioQueuePause(q); }
+static int w_AudioQueueDispose(AudioQueueRef q, uint32_t imm) { after_starts(); if (q == started) started = NULL; return AudioQueueDispose(q, imm & 0xff); }
 static int w_AudioQueueReset(AudioQueueRef q) { return AudioQueueReset(q); }
 static int w_AudioQueueFlush(AudioQueueRef q) { return AudioQueueFlush(q); }
 static int w_AudioQueueSetParameter(AudioQueueRef q, uint32_t id, float v) { return AudioQueueSetParameter(q, id, v); }
