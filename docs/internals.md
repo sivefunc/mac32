@@ -108,6 +108,9 @@ the overview.
 
 ### C++
 
+- `dlclose` unloads nothing. What a closed library left with `atexit` or
+  `__cxa_atexit` does not run at the end either: on a Mac it runs at the close,
+  while the libraries it needs still work.
 - Exceptions and RTTI are LLVM's libunwind and libc++abi built for i386
   (`guest/cxxrt/build.sh`). `guest/rtstring.c` and `guest/iostream.cpp` match the
   memory layout of GCC 4's strings and streams, which programs partly inline.

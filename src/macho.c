@@ -154,6 +154,8 @@ static struct image *image_at(g32 a)
 	return NULL;
 }
 
+struct image *macho_image_at(g32 a) { return image_at(a); }
+
 // _dyld_find_unwind_sections for the guest's libunwind. i386 struct:
 // {mh, dwarf_section, dwarf_section_length, compact_unwind_section, compact_unwind_section_length}
 int macho_find_unwind(g32 addr, g32 out)

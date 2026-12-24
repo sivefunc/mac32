@@ -107,6 +107,7 @@ g32 macho_sym(struct image *img, const char *name);	// exported symbol, 0 if non
 g32 macho_find_any(const char *name);
 g32 macho_local_sym(struct image *img, const char *name);
 const char *macho_path_of(struct image *img);
+struct image *macho_image_at(g32 a);		// the one that holds this address
 const uint8_t *macho_file_bytes(struct image *img, size_t *n);	// its i386 slice	// local symbols too
 uint32_t macho_image_count(void);			// dyld's image list, main program first
 const char *macho_image_name(uint32_t i);

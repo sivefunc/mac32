@@ -370,6 +370,7 @@ static void t_sysctlbyname(uint32_t *args, struct hres *r)
 struct image *macho_dlopen(const char *path);
 g32 macho_dlsym(struct image *img, const char *name);
 static struct image *handles[1024];
+static int opens[1024];		// dlopen calls less dlclose calls
 static uint32_t nhandles = 3;	// 1 and 2 (handles 16, 32): SYS_HANDLE, STEAM_HANDLE
 static char dlerr[512];
 static g32 dlerr_g;
@@ -394,8 +395,9 @@ static void t_dlopen(uint32_t *args, struct hres *r)
 		RET(0);
 		return;
 	}
-	for (uint32_t i = 1; i < nhandles; i++) if (handles[i] == img) { RET(i * 16); return; }
+	for (uint32_t i = 1; i < nhandles; i++) if (handles[i] == img) { opens[i]++; RET(i * 16); return; }
 	handles[nhandles] = img;
+	opens[nhandles] = 1;
 	RET(nhandles++ * 16);
 }
 static void t_dlsym(uint32_t *args, struct hres *r)
@@ -420,7 +422,19 @@ static void t_dlsym(uint32_t *args, struct hres *r)
 	if (!a) snprintf(dlerr, sizeof dlerr, "dlsym: symbol %s not found", nm + 1);
 	RET(a);
 }
-static void t_dlclose(uint32_t *args, struct hres *r) { (void)args; RET(0); }
+// Nothing is unloaded, but see library_closed.
+static void t_dlclose(uint32_t *args, struct hres *r)
+{
+	uint32_t i = A(0) / 16;
+	if (i > 2 && i < nhandles && !(A(0) % 16) && opens[i] > 0 && !--opens[i]) LOG("dlclose(%s)\n", macho_path_of(handles[i]));
+	RET(0);
+}
+int library_closed(g32 code)	// the library with this code was opened by the game and closed for good
+{
+	struct image *img = macho_image_at(code);
+	for (uint32_t i = 3; img && i < nhandles; i++) if (handles[i] == img) return !opens[i];
+	return 0;
+}
 static void t_dlerror(uint32_t *args, struct hres *r)
 {
 	(void)args;

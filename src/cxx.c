@@ -22,10 +22,15 @@ static void add_atexit(g32 fn, g32 arg, int cxa)
 	ax[nax++] = (struct atexit_ent){ fn, arg, cxa };
 	pthread_mutex_unlock(&ax_lock);
 }
+// On a Mac, closing a library runs what it left here, while the libraries it uses
+// still work. At the end they may not (Source's client.dylib gives its materials
+// back to a material system that is gone), and nobody needs it any more.
 void run_guest_atexit(void)
 {
+	extern int library_closed(g32 code);
 	while (nax > 0) {
 		struct atexit_ent e = ax[--nax];
+		if (library_closed(e.fn)) continue;
 		if (e.cxa) gcall(e.fn, 1, e.arg);
 		else gcall(e.fn, 0);
 	}
