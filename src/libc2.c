@@ -315,6 +315,20 @@ static int32_t w_wcstol(const wchar_t *s, uint32_t endp, int base)
 	if (endp) *(g32 *)G2H(endp) = H2G(e);
 	return (int32_t)v;
 }
+static uint32_t w_wcstoul(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long v = wcstoul(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	return (long)v > UINT32_MAX ? UINT32_MAX : (uint32_t)v;
+}
+static int64_t w_wcstoull(const wchar_t *s, uint32_t endp, int base)
+{
+	wchar_t *e;
+	unsigned long long v = wcstoull(s, &e, base);
+	if (endp) *(g32 *)G2H(endp) = H2G(e);
+	return (int64_t)v;
+}
 static void w_memset_pattern16(void *b, const void *pat, uint32_t n) { memset_pattern16(b, pat, n); }
 static void w_memset_pattern4(void *b, const void *pat, uint32_t n) { memset_pattern4(b, pat, n); }
 static void w_memset_pattern8(void *b, const void *pat, uint32_t n) { memset_pattern8(b, pat, n); }
@@ -467,6 +481,7 @@ static struct hfn libc2[] = {
 	G("_rindex", rindex, "p:pi"), G("_index", index, "p:pi"),
 	R("_strerror_r", t_strerror_r), R("_strerror", t_strerror),
 	G("_strdup", gstrdup, "p:p"),
+	G("_wcstoul", w_wcstoul, "u:pui"), G("_wcstoull", w_wcstoull, "l:pui"), G("_erf", erf, "d:d"),
 	G("_wcstol", w_wcstol, "i:ppi"), G("_wcstoll", w_wcstoll, "l:ppi"),
 	G("_fminf", fminf, "f:ff"), G("_fmaxf", fmaxf, "f:ff"), G("___isnanf", w_isnanf, "i:f"),
 	G("_getloadavg", getloadavg, "i:pi"), G("_wcscat", wcscat, "p:pp"), G("_wcsncmp", wcsncmp, "i:ppu"),

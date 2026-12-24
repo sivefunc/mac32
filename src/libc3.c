@@ -370,22 +370,24 @@ static double w_difftime(int32_t a, int32_t b) { return difftime(a, b); }
 static int w_finite(double d) { return isfinite(d); }
 // struct lconv (i386): 10 char pointers, then 14 chars
 static g32 lconv_buf;
-static void t_localeconv(uint32_t *args, struct hres *r)
+g32 guest_lconv(const struct lconv *l)
 {
-	(void)args;
-	struct lconv *l = localeconv();
 	if (!lconv_buf) lconv_buf = gcalloc(1, 56);
 	g32 *p = G2H(lconv_buf);
 	char *s[10] = { l->decimal_point, l->thousands_sep, l->grouping, l->int_curr_symbol, l->currency_symbol,
 			l->mon_decimal_point, l->mon_thousands_sep, l->mon_grouping, l->positive_sign, l->negative_sign };
-	for (int i = 0; i < 10; i++) p[i] = gstrdup(s[i] ? s[i] : "");
+	for (int i = 0; i < 10; i++) {
+		if (!s[i]) s[i] = "";
+		if (!p[i] || strcmp(G2H(p[i]), s[i])) p[i] = gstrdup(s[i]);
+	}
 	char *c = (char *)(p + 10);
 	char v[14] = { l->int_frac_digits, l->frac_digits, l->p_cs_precedes, l->p_sep_by_space, l->n_cs_precedes,
 		       l->n_sep_by_space, l->p_sign_posn, l->n_sign_posn, l->int_p_cs_precedes, l->int_n_cs_precedes,
 		       l->int_p_sep_by_space, l->int_n_sep_by_space, l->int_p_sign_posn, l->int_n_sign_posn };
 	memcpy(c, v, 14);
-	RET(lconv_buf);
+	return lconv_buf;
 }
+static void t_localeconv(uint32_t *args, struct hres *r) { (void)args; RET(guest_lconv(localeconv())); }
 
 // ---- OSAtomic / OSSpinLock (guest pointers are 32-bit, so Ptr ops are 32-bit ops)
 #include <libkern/OSAtomic.h>

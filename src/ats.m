@@ -252,7 +252,7 @@ static void draw_all(void *ctx)
 		struct style *s = ctx;
 		CTFontRef f = new_style_font(s);
 		CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-		CGContextRef c = CGBitmapContextCreate(NULL, 128, 128, 8, 512, space, kCGImageAlphaPremultipliedLast);
+		CGContextRef c = CGBitmapContextCreate(NULL, 128, 128, 8, 512, space, (CGBitmapInfo)kCGImageAlphaPremultipliedLast);
 		CGColorRef color = CGColorCreateGenericRGB(s->rgb[0], s->rgb[1], s->rgb[2], 1);
 		NSDictionary *at = @{ (id)kCTFontAttributeName: (id)f, (id)kCTForegroundColorAttributeName: (id)color };
 		for (UniChar ch = '!'; c && ch <= 0xff; ch++) {

@@ -427,6 +427,14 @@ static void t_strcoll_l(uint32_t *args, struct hres *r) { RET(strcoll_l(G2H(A(0)
 static void t_strxfrm_l(uint32_t *args, struct hres *r) { RET(strxfrm_l(A(0) ? G2H(A(0)) : NULL, G2H(A(1)), A(2), loc_in(A(3)))); }
 static void t_wcscoll_l(uint32_t *args, struct hres *r) { RET(wcscoll_l(G2H(A(0)), G2H(A(1)), loc_in(A(2)))); }
 static void t_wcsxfrm_l(uint32_t *args, struct hres *r) { RET(wcsxfrm_l(A(0) ? G2H(A(0)) : NULL, G2H(A(1)), A(2), loc_in(A(3)))); }
+static void t_localeconv_l(uint32_t *args, struct hres *r) { RET(guest_lconv(localeconv_l(loc_in(A(0))))); }
+static void t_strftime_l(uint32_t *args, struct hres *r)
+{
+	struct tm tm;
+	tm_from_guest(&tm, A(3));
+	RET(strftime_l(G2H(A(0)), A(1), G2H(A(2)), &tm, loc_in(A(4))));
+}
+static void t_sscanf_l(uint32_t *args, struct hres *r) { RET(mac32_sscanf(G2H(A(0)), G2H(A(2)), &args[3])); }	// numbers and names only
 // snprintf_l(buf, size, locale, fmt, ...): mac32's printf only knows the C locale
 static void t_snprintf_l(uint32_t *args, struct hres *r)
 {
@@ -724,6 +732,7 @@ static struct hfn legacy_fns[] = {
 	R("_mbtowc_l", t_mbtowc_l), R("_wcrtomb_l", t_wcrtomb_l), R("_mbsnrtowcs_l", t_mbsnrtowcs_l),
 	R("_mbsrtowcs_l", t_mbsrtowcs_l), R("_wcsnrtombs_l", t_wcsnrtombs_l), R("_strcoll_l", t_strcoll_l),
 	R("_strxfrm_l", t_strxfrm_l), R("_wcscoll_l", t_wcscoll_l), R("_wcsxfrm_l", t_wcsxfrm_l),
+	R("_localeconv_l", t_localeconv_l), R("_strftime_l", t_strftime_l), R("_sscanf_l", t_sscanf_l),
 	R("_snprintf_l", t_snprintf_l), R("_asprintf_l", t_asprintf_l),
 	R("_clock_gettime", t_clock_gettime), R("_clock_getres", t_clock_getres),
 	G("_clock_gettime_nsec_np", w_clock_gettime_nsec_np, "l:u"),

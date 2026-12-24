@@ -32,6 +32,13 @@ g32 hfn_stub(struct hfn *f);				// a stub for a dynamically made entry
 g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *));	// leaf libc calls as guest code (fastlibc.c)
 g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback);
 int fastlibc_test(void);
+const char *fastlibc_name(g32 at, g32 *offset);
+int pthread_test(void);
+struct tm;
+struct lconv;
+void tm_from_guest(struct tm *t, g32 src);
+g32 guest_lconv(const struct lconv *l);
+int mac32_sscanf(const char *s, const char *fmt, const uint32_t *ap);
 #define REGISTER(list) thunk_register(list, sizeof list / sizeof list[0])
 
 void thunks_libc_init(void);

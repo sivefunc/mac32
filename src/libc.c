@@ -245,7 +245,7 @@ static g32 tm_to_guest(const struct tm *t, g32 dst)
 	g[10] = t->tm_zone ? gstrdup(t->tm_zone) : 0;	// leaks a few bytes per call
 	return dst;
 }
-static void tm_from_guest(struct tm *t, g32 src)
+void tm_from_guest(struct tm *t, g32 src)
 {
 	int32_t *g = G2H(src);
 	memset(t, 0, sizeof *t);
