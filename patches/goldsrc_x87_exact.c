@@ -101,6 +101,12 @@ static const struct function engine[] = {
 	F("_SCR_CalcRefdef", 0xc3e90, 0x150),
 	F("_R_ForceCVars", 0xc79e0, 0x2e0),
 	F("_R_DecalNode", 0xda300, 0x640),
+	// what a hit sets off, in the frame that shows it
+	F("_VectorScale", 0x25650, 0x30),
+	F("_R_AllocParticle", 0xe5430, 0xb0),
+	F("_R_BloodStream", 0xdf020, 0x3f0),
+	F("_R_BloodSprite", 0x9ce80, 0x400),
+	F("_R_DecalShoot_", 0xdb000, 0x330),
 	F("_S_Update_", 0xebf70, 0x120),
 	F("_S_LoadSound", 0xf0a00, 0x5d0),
 	F("_S_MixChannelsToPaintbuffer", 0xecbb0, 0x800),

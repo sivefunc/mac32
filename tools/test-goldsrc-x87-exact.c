@@ -1211,6 +1211,19 @@ static void m_solid_things(int any)
 	GIVE(0), ngiven = 0;
 	watch(move + 0x24c, 0x24754 - 0x24c + 4 + 30 * 0xe0), watch(move + 0x20f50, 4 + 30 * 0xe0);
 }
+// (origin, direction, color, speed): takes a hundred particles from the free ones, and more for a fast stream
+static void m_blood(int any)
+{
+	enum { PARTICLE = 0x40, NEXT = 0x10 };
+	const g32 p = sym(&hw, "_R_BloodStream") + 0x11, unused = *U(p + 0xa762b), used = *U(p + 0xa7607), now = *U(p + 0xa6fdb);
+	const uint32_t n = calm || below(3) ? 500 : below(300);
+	vectors(6, any);
+	for (uint32_t i = 0; i < n; i++) U(ROOM_FOR + i * PARTICLE)[NEXT / 4] = i + 1 < n ? ROOM_FOR + (i + 1) * PARTICLE : 0;
+	U(unused)[0] = n ? ROOM_FOR : 0, U(used)[0] = 0;
+	D(now + 0x2af94)[0] = clock_now(any);
+	GIVE(INPUT, INPUT + 12, below(256), calm ? 200 : below(8) ? below(400) : (uint32_t)-(int)below(50));
+	watch(ROOM_FOR, 500 * PARTICLE), watch(unused, 4), watch(used, 4);
+}
 static void m_transform(int any) { vectors(15, any), GIVE(INPUT, INPUT + 12, INPUT + 80); }
 
 static struct trial { const char *name; int library, returns, stands; void (*setup)(int any); unsigned hits; } trials[] = {
@@ -1237,7 +1250,7 @@ static struct trial { const char *name; int library, returns, stands; void (*set
 	{ "_SV_Physics", 0, VOID, ANY, m_physics, 0 }, { "_SV_Physics_Pusher", 0, VOID, ANY, m_pusher, 0 }, { "_SV_SetupMove", 0, VOID, ANY, m_setup_move, 0 },
 	{ "_CL_RunUsercmd", 0, VOID, ANY, m_run_cmd, 0 }, { "_CL_PredictMove", 0, VOID, ANY, m_predict, 0 },
 	{ "_SV_AddToFatPVS", 0, VOID, ANY, m_fat_pvs, 0 }, { "_SV_AddToFatPAS", 0, VOID, ANY, m_fat_pas, 0 }, { "_Mod_PointInLeaf", 0, NUMBER, ANY, m_leaf, 0 },
-	{ "_DELTA_MarkSendFields", 0, VOID, ANY, m_mark, 0 }, { "_DELTA_ParseDelta", 0, NUMBER, ANY, m_parse, 0 }, { "_SPR_Set", 0, VOID, ANY, m_sprite, 0 }, { "_Draw_FillRGBABlend", 0, VOID, ANY, m_blend, 0 },
+	{ "_DELTA_MarkSendFields", 0, VOID, ANY, m_mark, 0 }, { "_DELTA_ParseDelta", 0, NUMBER, ANY, m_parse, 0 }, { "_SPR_Set", 0, VOID, ANY, m_sprite, 0 }, { "_R_BloodStream", 0, VOID, ANY, m_blood, 0 }, { "_VectorScale", 0, VOID, ANY, m_scale, 0 }, { "_Draw_FillRGBABlend", 0, VOID, ANY, m_blend, 0 },
 	{ "_SND_Spatialize", 0, VOID, ANY, m_spatialize, 0 }, { "_CL_DecayLights", 0, VOID, ANY, m_lights, 0 }, { "_SV_QueryMovevarsChanged", 0, VOID, ANY, m_movevars, 0 },
 	{ "_Length", 0, REAL, ANY, m_length, 0 }, { "_VectorNormalize", 0, REAL, ANY, m_length, 0 }, { "_InterpolateAngles", 0, VOID, ANY, m_interpolate, 0 }, { "_CL_PureOrigin", 0, VOID, ANY, m_pure_origin, 0 },
 	{ "_CL_ComputePlayerOrigin", 0, VOID, ANY, m_player_origin, 0 }, { "_CL_LinkPlayers", 0, VOID, ANY, m_link_players, 0 },
