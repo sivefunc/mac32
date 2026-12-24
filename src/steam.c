@@ -828,11 +828,14 @@ static int filtered(const struct smethod *m, void *fn, void *self, const char *n
 	for (size_t i = 0; i < n; i++) hash = (hash ^ (uint8_t)in[i]) * 16777619u;
 	for (int i = 0; i < 4; i++) hash = (hash ^ about[i]) * 16777619u;
 	hash ^= hash >> 15;
-	struct kept *k = &kept[hash % 256];
 	uint64_t now = nanoseconds();
-	if (k->self == self && now < k->until && !memcmp(k->about, about, sizeof about) && !strcmp(k->in, in)) {
-		strcpy(out, k->out);
-		r->rax = k->result;
+	struct kept *k = &kept[hash % 256];
+	for (unsigned i = 0; i < 8; i++) {
+		struct kept *other = &kept[(hash + i) % 256];
+		if (other->until < k->until) k = other;			// the one to replace
+		if (other->self != self || now >= other->until || memcmp(other->about, about, sizeof about) || strcmp(other->in, in)) continue;
+		strcpy(out, other->out);
+		r->rax = other->result;
 		return 1;
 	}
 	struct kept made = { .self = self, .until = now + (8000 + hash / 256 % 4000) * 1000000ull };
