@@ -10,7 +10,7 @@
 //   steps, and CTransitionTable looks for the same steps in every list made
 //   before, up to 18 ms.
 #include "../src/patches.h"
-#include <emmintrin.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
 
@@ -121,42 +121,94 @@ static int apply_font_page(struct image *img)
 }
 
 // ---- FindIdenticalTransitionList(this, first, count, look here first) --------
-// The steps are bytes in one long array. The lists in it are sorted by length,
-// longest first, each as (length << 24 | start). The answer is where the same
-// steps stand inside a list, the first such place, or 0xffffff.
+// The steps are bytes in one long array, the lists are parts of it, each as
+// (length << 24 | start). The answer is a place where the same steps stand
+// inside a list, or 0xffffff; the caller then adds them as a new list. Lists
+// never change once added.
 //   this+0x260: the lists, +0x26c: how many, +0x27c: the steps
+//
+// Every run of steps in every list is kept in a hash table by its bytes. The
+// original searches the lists one by one and may name another of several places
+// with the same steps.
 enum { NOT_FOUND = 0xffffff };
 
-static const uint8_t *find_steps(const uint8_t *in, const uint8_t *last, const uint8_t *what, size_t n)
+static struct run { uint32_t hash, at; } *runs;	// at: length << 24 | start, 0 for a free place
+static uint32_t runs_size, runs_used;
+static g32 runs_of;				// the table they belong to
+static int runs_lists;				// how many of its lists are in here
+
+static inline uint64_t hash_step(uint64_t h, uint8_t step) { return (h ^ (step + 1u)) * 0x100000001b3ull; }
+static inline uint32_t hash_end(uint64_t h) { return (uint32_t)((h ^ h >> 32) * 0x9e3779b1u); }
+enum { HASH_START = 0x1505 };
+
+// where the same steps are, or the free place for them
+static struct run *run_find(const uint8_t *steps, const uint8_t *what, uint32_t n, uint32_t hash)
 {
-	__m128i first = _mm_set1_epi8((char)what[0]), end = _mm_set1_epi8((char)what[n - 1]);
-	for (; last - in >= 16; in += 16) {		// places in .. in + 15, all allowed
-		unsigned hit = (unsigned)_mm_movemask_epi8(_mm_and_si128(
-			_mm_cmpeq_epi8(first, _mm_loadu_si128((const void *)in)),
-			_mm_cmpeq_epi8(end, _mm_loadu_si128((const void *)(in + n - 1)))));
-		for (; hit; hit &= hit - 1) {
-			const uint8_t *at = in + __builtin_ctz(hit);
-			if (!memcmp(at, what, n)) return at;
+	for (uint32_t i = hash; ; i++) {
+		struct run *e = &runs[i & (runs_size - 1)];
+		if (!e->at || (e->hash == hash && e->at >> 24 == n && !memcmp(steps + (e->at & 0xffffff), what, n))) return e;
+	}
+}
+static int runs_grow(void)
+{
+	uint32_t size = runs_size ? 2 * runs_size : 1 << 16;
+	struct run *bigger = calloc(size, sizeof *bigger);
+	if (!bigger) return 0;
+	for (uint32_t i = 0; i < runs_size; i++) {
+		if (!runs[i].at) continue;
+		uint32_t k = runs[i].hash;
+		while (bigger[k & (size - 1)].at) k++;
+		bigger[k & (size - 1)] = runs[i];
+	}
+	free(runs);
+	runs = bigger;
+	runs_size = size;
+	return 1;
+}
+static int runs_add(const uint8_t *steps, uint32_t start, uint32_t n)
+{
+	for (uint32_t i = 0; i < n; i++) {
+		uint64_t h = HASH_START;
+		if (2 * (runs_used + n) > runs_size && !runs_grow()) return 0;
+		for (uint32_t len = 1; i + len <= n; len++) {
+			h = hash_step(h, steps[start + i + len - 1]);
+			struct run *e = run_find(steps, steps + start + i, len, hash_end(h));
+			if (e->at) continue;
+			*e = (struct run){ hash_end(h), len << 24 | (start + i) };
+			runs_used++;
 		}
 	}
-	for (; in <= last; in++) if (*in == *what && !memcmp(in, what, n)) return in;
-	return NULL;
+	runs_lists++;
+	return 1;
 }
+
 static g32 list_was;
 static void t_find_list(uint32_t *args, struct hres *r)
 {
 	g32 self = A(0);
-	uint32_t n = A(2) & 0xffff, near = A(3);
-	if (!n) { RET(gcall(list_was, 4, A(0), A(1), A(2), A(3))); return; }
-	const uint8_t *steps = G2H(U32(self + 0x27c)), *what = steps + A(1);
-	if (near != NOT_FOUND && !memcmp(what, steps + near, n)) { RET(near); return; }
+	uint32_t start = A(1), n = A(2) & 0xffff, near = A(3);
+	const uint8_t *steps = G2H(U32(self + 0x27c)), *what = steps + start;
+	if (n && near != NOT_FOUND && !memcmp(what, steps + near, n)) { RET(near); return; }
 	const uint32_t *lists = G2H(U32(self + 0x260));
-	int count = (int)U32(self + 0x26c);
-	for (int i = 0; i < count && lists[i] >> 24 >= n; i++) {
-		const uint8_t *in = steps + (lists[i] & 0xffffff);
-		const uint8_t *at = find_steps(in, in + (lists[i] >> 24) - n, what, n);
-		if (at) { RET((uint32_t)(at - steps)); return; }
+	int count = (int)U32(self + 0x26c), ok = n && n < 256;
+	if (ok && (self != runs_of || count != runs_lists)) {	// the game began anew
+		if (runs) memset(runs, 0, runs_size * sizeof *runs);
+		runs_used = 0;
+		runs_lists = 0;
+		runs_of = self;
+		for (int i = 0; i < count && ok; i++) ok = runs_add(steps, lists[i] & 0xffffff, lists[i] >> 24);
 	}
+	if (ok && !runs_size) ok = runs_grow();
+	if (!ok) {
+		runs_of = 0;
+		RET(gcall(list_was, 4, A(0), A(1), A(2), A(3)));
+		return;
+	}
+	uint64_t h = HASH_START;
+	for (uint32_t i = 0; i < n; i++) h = hash_step(h, what[i]);
+	const struct run *e = run_find(steps, what, n, hash_end(h));
+	if (e->at) { RET(e->at & 0xffffff); return; }
+	if (!runs_add(steps, start, n)) runs_of = 0;
 	RET(NOT_FOUND);
 }
 static struct hfn h_list = R("CTransitionTable::FindIdenticalTransitionList (mac32 patch)", t_find_list);
