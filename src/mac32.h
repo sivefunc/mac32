@@ -52,6 +52,7 @@ void guestprof_start(void);	// diagnostic: MAC32_GUEST_PROFILE
 extern int guestprof_on;
 const char *guestprof_note(const char *call);
 void guestprof_from(g32 ret);
+void guestprof_frame(void);
 // names the host work in progress for the profile; returns what it replaces
 static inline const char *guestprof_enter(const char *call) { return __builtin_expect(guestprof_on, 0) ? guestprof_note(call) : 0; }
 

@@ -19,6 +19,7 @@ void frame_shown(void)
 		const char *path = getenv("MAC32_FRAMECSV");
 		if (on && path) csv = fopen(path, "w");
 	}
+	if (guestprof_on) guestprof_frame();
 	if (!on) return;
 	double t = now();
 	if (csv && last) {
