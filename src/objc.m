@@ -569,7 +569,11 @@ static void cursor_rect(NSView *view, NSCursor *c)
 {
 	if (strcmp(object_getClassName(view), "SDLView")) return;
 	NSView *was = clear_view;
-	clear_view = see_through(c) ? [view retain] : nil;
+	// asked at every event, and drawing a cursor to look at it is slow: each one remembers the answer
+	static const char key;
+	NSNumber *clear = c ? objc_getAssociatedObject(c, &key) : nil;
+	if (c && !clear) objc_setAssociatedObject(c, &key, clear = @(see_through(c)), OBJC_ASSOCIATION_RETAIN);
+	clear_view = clear.boolValue ? [view retain] : nil;
 	[was release];
 	follow_pointer();
 }
