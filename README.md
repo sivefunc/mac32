@@ -1,7 +1,7 @@
 # mac32
 
-Play the original 32-bit Mac version of **Counter-Strike 1.6** on current macOS,
-Apple Silicon included.
+Play the original 32-bit Mac versions of **Counter-Strike 1.6** and **Half-Life**
+on current macOS, Apple Silicon included.
 
 macOS stopped running 32-bit apps with Catalina in 2019, and Apple Silicon Macs
 never could. mac32 loads the game into a 64-bit process, runs its code under
@@ -12,7 +12,7 @@ slowest parts of the game's drawing code are replaced in memory with faster ones
 
 ## Status
 
-Counter-Strike 1.6 is the only game this version is developed and tested for.
+This version is developed mainly for Counter-Strike 1.6.
 
 - Plays online and on servers you host yourself, with sound, raw mouse
   input and Steam avatars on the scoreboard.
@@ -37,7 +37,12 @@ Counter-Strike 1.6 is the only game this version is developed and tested for.
   17 ms: the first mouse click in the window. Other busy programs can slow the
   game down and cause more long frames.
 
-Other 32-bit Mac games and apps, such as Half-Life and Portal 2, may still start.
+Half-Life's single player runs too. The libraries Steam ships for it crash on most
+maps within seconds, and mac32 repairs them in memory. In three recorded fights
+it draws about 240 to 340 FPS with V-Sync off, and 99% of frames take less than
+8 ms. The game's own settings hold it lower: V-Sync, and `fps_max` in its console.
+
+Other 32-bit Mac games and apps, such as Portal 2, may still start.
 They are not tested here and may be looked at in the future.
 
 ## Read this before playing on VAC servers
@@ -73,7 +78,8 @@ does not touch that check.
 MOD=cstrike mac32 run Half-Life -fullscreen -nomsaa +maxplayers 16
 ```
 
-`Half-Life` is the Steam folder Counter-Strike lives in. `mac32 wrap` makes a
+`Half-Life` is the Steam folder Counter-Strike lives in. With `MOD=valve`
+it starts Half-Life itself. `mac32 wrap` makes a
 launcher you can keep in the Dock, and `mac32 logs` follows the game's log.
 
 ## Game settings and server modes
