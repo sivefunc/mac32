@@ -16,13 +16,13 @@ Counter-Strike 1.6 is the only game this version is developed and tested for.
 
 - Plays online and on servers you host yourself, with sound, raw mouse
   input and Steam avatars on the scoreboard.
-- On an M1 Pro, in a 1024x768 window, it runs at about 805 to 830 FPS in live play
-  on a local server and 820 to 960 FPS in recorded matches. 99% of frames take
-  about 2.2 ms or less. A busy online match with many players and a lot of text
-  on screen runs at about 540 FPS, with 99% of frames within 3 ms.
+- On an M1 Pro, in a 1024x768 window, it usually runs at about 790 to 860 FPS in
+  live play on a local server and 650 to 960 FPS in recorded matches. 99% of
+  frames take about 3 ms or less.
 - Online, the game moves the player again for every command the server has not
   yet confirmed, so ping costs speed. With simulated delay and 100 updates a
-  second, as real servers send them:
+  second, as real servers send them (not measured again since the latest small
+  speedups):
 
   | Ping the game shows | FPS | 99% of frames within |
   | --- | --- | --- |
@@ -33,9 +33,9 @@ Counter-Strike 1.6 is the only game this version is developed and tested for.
 
   The game can predict at most 63 waiting commands, so at high ping the frame
   rate is held just below that limit instead of letting prediction stop.
-- In short undisturbed tests, after loading, one single frame still takes 9 to
-  13 ms: the first mouse click in the window. Other busy programs can cause
-  longer ones.
+- In short undisturbed tests, after loading, one single frame still takes 11 to
+  17 ms: the first mouse click in the window. Other busy programs can slow the
+  game down and cause more long frames.
 
 Other 32-bit Mac games and apps, such as Half-Life and Portal 2, may still start.
 They are not tested here and may be looked at in the future.
@@ -58,7 +58,7 @@ git clone https://github.com/vakesz/mac32.git
 cd mac32
 tools/get-llvm.sh     # LLVM's libunwind and libc++abi sources, about 40 MB
 make
-bin/mac32 selftest
+bin/mac32 selftest gl
 ```
 
 `make` builds the `mac32` engine, the 32-bit runtime libraries in `guest/`, and
@@ -119,7 +119,7 @@ All speed-ups are always on. These are for finding out what causes a problem:
   are covered: libc, pthreads, CoreFoundation, CoreGraphics, Carbon, IOKit,
   OpenGL, OpenAL, AudioQueue, AudioUnit, Sound Manager, zlib and more. Much of
   CoreGraphics, CoreFoundation and Carbon is generated from the SDK headers by
-  `tools/gen_api.py`. A call costs about 55 ns.
+  `tools/gen_api.py`. A call costs about a tenth of a microsecond.
 - **Objective-C.** The old i386 runtime differs from the 64-bit one. Classes the
   program defines become real 64-bit subclasses whose methods call back into
   32-bit code; messages to system objects go through `NSInvocation` with their
@@ -136,10 +136,10 @@ All speed-ups are always on. These are for finding out what causes a problem:
   drawing calls are recorded in 32-bit code and handed over in groups, and small
   library functions run without leaving 32-bit mode. Movement, prediction, hit
   detection and network code keep the game's own arithmetic, or a shortcut tested
-  to give the same result to the last bit (`make test-goldsrc-exact`).
+  to give the same result to the last bit (`make test-goldsrc-x87-exact`).
 
-For the full story of how each part was built, see the
-[development journal](docs/journal.md).
+[docs/internals.md](docs/internals.md) has the details that matter when changing
+the engine.
 
 ## Project layout
 
@@ -152,9 +152,10 @@ For the full story of how each part was built, see the
 | `configs/cs16` | Counter-Strike settings, server modes and menu layouts |
 | `tools/` | Generators, tests and benchmarks |
 | `third_party/` | Steamworks interface descriptions (MIT) |
-| `docs/` | The development journal and a screenshot |
+| `docs/` | How the engine works inside, and a screenshot |
 
-`make test-x87-any` compares every translated function with the original, and
+`bin/mac32 selftest gl` checks the engine and its OpenGL code, `make test-x87-any`
+compares every translated function with the original, and
 [configs/cs16/README.md](configs/cs16/README.md) explains the benchmarks.
 
 ## Known limitations

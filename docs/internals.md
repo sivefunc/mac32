@@ -1,0 +1,137 @@
+# How mac32 works inside
+
+What someone changing the engine needs to know. The [README](../README.md) has
+the overview.
+
+## Rosetta and the mode switch
+
+- The host is an x86_64 program under Rosetta 2. Rosetta runs 32-bit code once
+  the process has a 32-bit code segment in its local descriptor table.
+- Set it with an explicit index: `i386_set_ldt(16, &desc, 1)` gives selector
+  0x87. `LDT_AUTO_ALLOC` and more than one selector per call are refused, and
+  so is the 32-bit selector of the GDT (0x1b).
+- Enter 32-bit mode with `iretq` and a frame {rip, cs=0x87, rflags, rsp, ss}.
+  `ljmp` does not switch modes. Leave with `push $0x2b; push eip; lret`.
+- `%gs`-relative reads of thread data in 64-bit mode still work after a trip
+  through 32-bit mode. A nonzero GS selector is refused.
+- x87 `st(0)` survives the switch, so a `double` can be returned in it.
+- `src/tramp.s` holds the switches and is copied into a low page: `t_call32`
+  goes from 64 to 32 bits and can nest, `t_hostcall32` goes back. An import
+  stub is `push index; jmp t_hostcall32`, and the host function runs on the
+  guest's stack.
+- Arguments of a nested guest call go well below the real `rsp`, not below
+  `__builtin_frame_address`.
+- A host `pthread_exit` inside a 32-bit call hangs Rosetta; the guest's version
+  jumps back to the start of its thread.
+
+## Memory below 4 GB
+
+- The host is linked at 0x200000000 with a zero page of 0x1000, and a
+  `__RESERVE` segment covers the space below 4 GB from the start of the process.
+  Without it the kernel puts the host's own early allocations there.
+- `low_pages` (`src/lowmem.c`) hands out page blocks, first fit, and takes freed
+  ones back. The guest's `malloc` and thread stacks come from it. Host AppKit
+  code runs on guest stacks, so they are at least 8 MB.
+- Code pages may be writable and executable at once.
+
+## Loader
+
+- `src/macho.c` handles classic relocations, indirect symbols, 5-byte
+  `__jump_table` stubs and `LC_DYLD_INFO`, binds everything at load, and runs the
+  initializers. The addresses in classic relocations count from segment 0.
+- Weak imports that do not exist bind to 0. A data import that is an object of
+  the host is looked up with `dlsym`.
+- A host function whose name starts with `!` wins over every guest library.
+
+## Bridges
+
+- A signature string describes how a plain function's arguments and result are
+  converted. Functions whose i386 layout differs, or that take variable
+  arguments, have code of their own in `src/`.
+- `long`, `size_t` and pointers are 4 bytes and `CGFloat` is a `float`. Some
+  layouts to watch: `stat$INODE64` has 108 bytes, an `AudioBufferList` entry 12,
+  `ATSLayoutRecord` and `TMTask` are packed to 2 bytes, Steam's callbacks to 4.
+- `tools/gen_gl.py`, `tools/gen_api.py` and `tools/gen_steam.py` generate the
+  OpenGL, CoreGraphics/CoreFoundation/Carbon and Steam tables. A function
+  written by hand wins over a generated one. `tools/wanted.txt` lists the names
+  `gen_api.py` looks for.
+- `src/libc3.c` answers for parts that are not bridged, such as curl, with an
+  ordinary failure instead of stopping the program.
+
+### Objective-C
+
+- Each guest class becomes a real host subclass. Its methods are forwarded to the
+  32-bit code, and messages to host objects go through `NSInvocation`.
+- `NSRect` comes back through `objc_msgSend_stret`, `NSPoint` and `NSSize` in
+  `edx:eax`, floating point in `st(0)`.
+- Do not wrap a forwarded message in `@autoreleasepool`: what it returns belongs
+  to the guest's own pools. Retain the invocation while it runs, since the
+  message may release the pool that owns it.
+- `.cxx_destruct` and `.cxx_construct` are called without a selector, so they
+  need real implementations, not forwarding stubs.
+- Nib outlets use setters, which guest instance variables get if they have none.
+
+### Windows
+
+- `NSApp` exists, with a regular activation policy, before the program runs.
+  Carbon's `TransformProcessType` and `SetFrontProcess` are answered through
+  AppKit: called for real before `NSApp` exists, they leave the process unable to
+  show windows.
+
+### Steam
+
+- The game's own 32-bit `libsteam_api` opens `steamclient.dylib` and gets a
+  handle whose functions call the running 64-bit Steam client. Steam makes every
+  check itself, ownership included. Never fake an answer.
+- An interface reaches the guest as a block with a table of host stubs. The
+  position of a method is read from the wrappers in the game's `libsteam_api`,
+  because Valve's published description leaves out private methods.
+- Programs that ask for `SteamGameServer()` without a version get
+  `SteamGameServer012`; later versions order their methods differently.
+
+### C++
+
+- Exceptions and RTTI are LLVM's libunwind and libc++abi built for i386
+  (`guest/cxxrt/build.sh`). `guest/rtstring.c` and `guest/iostream.cpp` match the
+  memory layout of GCC 4's strings and streams, which programs partly inline.
+
+## Counter-Strike 1.6
+
+Patches in `patches/` run only on the library build whose SHA-256 they name, and
+those marked `cs16_only` only when the engine is started with `-game cstrike`.
+`src/patches.c` lists them in the order they must be applied.
+
+- **Drawing** (`src/gl_batch.c`): immediate-mode calls are recorded by 32-bit
+  code and replayed in groups. State changes that change nothing are left out,
+  walls that follow each other become one draw, and so do letters and particles.
+  The recording is sent before any host call that could depend on it. Apple's
+  driver runs on a thread of its own, so asking OpenGL for a value makes the game
+  wait for it: answer from what is already known.
+- **Light maps** (`src/gl_lightmaps.c`): changed strips are sent ahead of the
+  walls where no earlier wall uses them.
+- **Models** (`patches/goldsrc_lambert.c`): meshes are lit and drawn from a
+  buffer by host code.
+- **Floating point:** x87 code is slow under Rosetta. `goldsrc_x87.c` turns
+  drawing code into SSE2 that may differ in the last bits. `goldsrc_x87_exact.c`
+  does it for everything that movement, prediction, the server or the network
+  depend on, and the results are identical to the bit.
+- **Library functions** (`guest/fastlibc.c`): small functions run in 32-bit code,
+  without a mode switch.
+- **Waiting for the server** (`patches/goldsrc_pending.c`): the engine remembers
+  64 unconfirmed commands and stops predicting beyond that, so frames are spaced
+  out before it gets there. It does nothing while a demo plays.
+
+Letters of a text cannot be sorted by font texture to join more of them:
+neighbors overlap by one pixel.
+
+## Finding problems
+
+| Setting | Effect |
+|---|---|
+| `MAC32_ENGINE=<path>` | `bin/mac32` starts this engine instead of the installed one |
+| `MAC32_FRAMECSV=<file>` | With `MAC32_FRAMESTATS=1`: the time of every frame |
+| `MAC32_GL_BATCH_STATS=1` | What was recorded, joined and sent, every two seconds |
+| `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name |
+
+A crash report shows the last 32 host calls of the thread and the guest's call
+chain. `lldb` works on the host process under Rosetta.

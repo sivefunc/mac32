@@ -36,9 +36,11 @@
 
 ## Build and install
 
-- Use `make app`, relevant parity tests, and signed GL/guest selftests. This machine cannot link i386, so `make` keeps the committed `guest/*.dylib` files and skips changes to their sources without an error. Disclose that when reporting installation. `guest/fastlibc.c` is the exception: run `python3 tools/gen-fastlibc.py` after editing it to regenerate `src/fastlibc.h`.
-- Install only verified work. Back up `/Applications/Mac32.app`, replace the tested bundle, verify signature and binary identity, and confirm the desktop CS launcher uses it. Never leave a copied executable unsigned.
+- Use `make app`, relevant parity tests, and `bin/mac32 selftest gl` on the signed build. This machine cannot link i386, so `make` keeps the committed `guest/*.dylib` files and skips changes to their sources without an error. Disclose that when reporting installation. `guest/fastlibc.c` is the exception: run `python3 tools/gen-fastlibc.py` after editing it to regenerate `src/fastlibc.h`.
+- Install only verified work. Replace `/Applications/Mac32.app` with the tested bundle and keep no backup copies of it on this Mac (git can rebuild any version), verify signature and binary identity, and confirm the desktop CS launcher uses it. Never leave a copied executable unsigned.
 
 ## Instructions
+
+`docs/internals.md` describes the engine and the patches. Documents say how things are now: update them with the change that makes them wrong, and leave history to git.
 
 `AGENTS.md` is canonical. Alternate agent filenames and `docs/optimization-index.md` are symlinks. Edit this file only to update the shared guide.
