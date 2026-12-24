@@ -630,6 +630,13 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		if (!had && NSApp) [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
 		return;
 	}
+	// The Source launcher raises its window at every frame in which the game set
+	// the mouse mode. For a window that is in front already that changes nothing
+	// and costs milliseconds.
+	if (NSApp.active && ((!strcmp(selname, "activateIgnoringOtherApps:") && target == NSApp) ||
+	    (!strcmp(selname, "makeKeyAndOrderFront:") && [target isKindOfClass:[NSWindow class]] &&
+	     [(NSWindow *)target isKeyWindow] && [(NSWindow *)target isVisible])))
+		return;
 	if (ui_on_main(target, selname)) {
 		// the drawing may be OpenGL done with this thread's context (the
 		// caller waits meanwhile, so the context is used by one thread)
