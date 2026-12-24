@@ -125,7 +125,9 @@ those marked `cs16_only` only when the engine is started with `-game cstrike`.
   does it for everything that movement, prediction, the server or the network
   depend on, and the results are identical to the bit.
 - **Library functions** (`guest/fastlibc.c`): small functions run in 32-bit code,
-  without a mode switch.
+  without a mode switch. A thread's own values (`pthread_getspecific`,
+  `pthread_self`) lie above its 32-bit stack, where that code finds them by the
+  stack pointer (`src/cpu.c`).
 - **Waiting for the server** (`patches/goldsrc_pending.c`): the engine remembers
   64 unconfirmed commands and stops predicting beyond that, so frames are spaced
   out before it gets there. It does nothing while a demo plays.
@@ -150,6 +152,13 @@ neighbors overlap by one pixel.
   `.vcs` file, and another version of the file has another order: letters get
   black boxes and walls vanish.
 - Its font code gives one ATSUI layout each character in turn (`src/ats.m`).
+- Source turns angles into matrices with `fsincos`, which Rosetta emulates.
+  `src/sincos.c` finds those places in any game's libraries, except in
+  Counter-Strike 1.6, and jumps to SSE2 code that stores the same floats to the
+  last bit.
+- Source restarts its sound queue when a frame takes longer than the 93 ms the
+  queue holds. The restart takes longer than that, so `src/audio.c` does not let
+  the game wait for it.
 
 ## Finding problems
 

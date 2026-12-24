@@ -15,6 +15,7 @@ struct guest_patch {
 };
 enum { PATCH_OFF = -1 };		// not wanted in this run
 
+int patch_sincos(g32 start, uint32_t size);	// faster fsincos in this code (sincos.c); returns how many
 // replace the function named fn (local symbols too) with a jump to host code
 int patch_jump(struct image *img, const char *fn, struct hfn *h);
 int goldsrc_patch_background_scale(g32 at, const uint8_t call[5]);

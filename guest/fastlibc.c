@@ -870,3 +870,57 @@ int mac32_fast_sscanf_3i(const char *s, const char *fmt, int *a, int *b, int *c)
 	*c = out[2];
 	return 3;
 }
+
+// Of two zeros the first, as the host has it.
+float mac32_fast_fminf(float a, float b) { return a != a ? b : b != b ? a : b < a ? b : a; }
+float mac32_fast_fmaxf(float a, float b) { return a != a ? b : b != b ? a : b > a ? b : a; }
+
+// From 2^52 up every double is whole; below, adding that rounds to a whole number.
+static inline double whole(double x, int up)
+{
+	double a = without_sign(x);
+	if (!(a < 0x1p52)) return x;
+	__m128d sign = _mm_and_pd(_mm_set_sd(-0.0), _mm_set_sd(x));
+	double big = _mm_cvtsd_f64(_mm_or_pd(_mm_set_sd(0x1p52), sign)), r = (x + big) - big;
+	if (up ? r < x : r > x) r += up ? 1 : -1;
+	return _mm_cvtsd_f64(_mm_or_pd(_mm_set_sd(r), sign));		// -0.5 goes up to -0
+}
+double mac32_fast_floor(double x) { return whole(x, 0); }
+double mac32_fast_ceil(double x) { return whole(x, 1); }
+float mac32_fast_floorf(float x) { return (float)whole(x, 0); }
+float mac32_fast_ceilf(float x) { return (float)whole(x, 1); }
+
+// What fsincos and two stores as float leave behind, for src/sincos.c. In double, with
+// the polynomials of FreeBSD's k_sin.c and k_cos.c (Copyright (C) 1993 by Sun
+// Microsystems, Inc.; "Permission to use, copy, modify, and distribute this software is
+// freely granted, provided that this notice is preserved."). Where the last bit of the
+// float is not certain, fsincos itself decides. Every register is kept.
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wexcessive-regsave"	// all it calls is inlined
+__attribute__((no_caller_saved_registers)) void mac32_fast_sincos(const double *at, float *sine, float *cosine)
+{
+	double x = *at;
+	if (x == 0) { *sine = (float)x, *cosine = 1; return; }
+	if (without_sign(x) < 0x1p19) {
+		double turns = x * 6.36619772367581382433e-01;
+		int n = _mm_cvtsd_si32(_mm_set_sd(turns));		// to the nearest
+		double q = n, a = x - q * 1.57079632673412561417e+00, b = q * 6.07710050650619224932e-11;
+		double y = a - b, tail = (a - y) - b, z = y * y;
+		double r = 8.33333333332248946124e-03 + z * (-1.98412698298579493134e-04 + z * (2.75573137070700676789e-06 + z * (-2.50507602534068634195e-08 + z * 1.58969099521155010221e-10)));
+		double s = y - ((z * (0.5 * tail - z * y * r) - tail) - z * y * -1.66666666666666324348e-01);
+		double c = z * (4.16666666666666019037e-02 + z * (-1.38888888888741095749e-03 + z * (2.48015872894767294178e-05 + z * (-2.75573143513906633035e-07 + z * (2.08757232129817482790e-09 + z * -1.13596475577881948265e-11)))));
+		double half = 0.5 * z, w = 1 - half;
+		c = w + (((1 - w) - half) + (z * c - y * tail));
+		// fsincos divides by a pi of 66 bits, which shows where the result is near 0
+		double lost = without_sign(q) * 0x1p-64;
+		float fs, fc;
+		if (same_float(s, without_sign(s) * 0x1p-51 + lost, &fs) & same_float(c, without_sign(c) * 0x1p-51 + lost, &fc)) {
+			float first = n & 1 ? fc : fs, second = n & 1 ? fs : fc;
+			*sine = n & 2 ? -first : first;
+			*cosine = (n + 1) & 2 ? -second : second;
+			return;
+		}
+	}
+	__asm__ volatile("fldl %2\n\tfsincos\n\tfstps %1\n\tfstps %0" : "=m"(*sine), "=m"(*cosine) : "m"(*at) : "st", "st(1)");
+}
+#pragma clang diagnostic pop

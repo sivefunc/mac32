@@ -1,7 +1,7 @@
 // Leaf libc functions the guest can call without leaving 32-bit mode. Crossing to
 // the host costs 130 ns or more, and Counter-Strike makes 1600 such calls a frame
 // for functions this small.
-#include "thunks.h"
+#include "patches.h"
 #include <emmintrin.h>
 #include <ctype.h>
 #include <math.h>
@@ -192,8 +192,53 @@ static g32 cached_sscanf(g32 fallback)
 	return at;
 }
 
+// The words of the running thread, found by its stack pointer (src/cpu.c). host answers
+// on a stack Mac32 did not make, and for the first pthread_self of a thread.
+static g32 thread_word(const char *name, g32 host)
+{
+	enum { GET, SET, SELF };
+	int which = !strcmp(name, "_pthread_getspecific") ? GET : !strcmp(name, "_pthread_setspecific") ? SET : SELF;
+	static g32 page;
+	if (!page) page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
+	g32 at = page + 128 * (g32)which, map = cpu_stack_words(), last = GUEST_KEYS - 1;
+	uint8_t code[80] = {
+		0x89, 0xe0,					// mov %esp, %eax
+		0xc1, 0xe8, 0x0c,				// shr $12, %eax
+		0x8b, 0x04, 0x85, 0, 0, 0, 0,			// mov map(,%eax,4), %eax
+		0x85, 0xc0,					// test %eax, %eax
+		0x74, 0,					// jz miss
+	}, *o = code + 16;
+	memcpy(code + 8, &map, 4);
+	uint8_t *miss[2] = { code + 15, NULL };
+#define PUT(...) do { const uint8_t b[] = { __VA_ARGS__ }; memcpy(o, b, sizeof b); o += sizeof b; } while (0)
+	if (which == SELF) {
+		PUT(0x8b, 0x00, 0x85, 0xc0, 0x74, 0);		// mov (%eax), %eax; test %eax, %eax; jz miss
+		miss[1] = o - 1;
+	} else {
+		PUT(0x8b, 0x4c, 0x24, 0x04, 0x81, 0xf9);	// mov 4(%esp), %ecx; cmp $last, %ecx
+		memcpy(o, &last, 4), o += 4;
+		PUT(0x77, 0);					// ja miss
+		miss[1] = o - 1;
+		if (which == GET) PUT(0x8b, 0x04, 0x88);	// mov (%eax,%ecx,4), %eax
+		else PUT(0x85, 0xc9, 0x74, 0,			// test %ecx, %ecx; jz miss
+		         0x8b, 0x54, 0x24, 0x08,		// mov 8(%esp), %edx
+		         0x89, 0x14, 0x88, 0x31, 0xc0);		// mov %edx, (%eax,%ecx,4); xor %eax, %eax
+	}
+	PUT(0xc3);						// ret
+	for (int i = 0; i < 2; i++) *miss[i] = (uint8_t)(o - miss[i] - 1);
+	if (which == SET) miss[1][4] = (uint8_t)(o - (miss[1] + 4) - 1);
+	PUT(0xe9);						// jmp host
+	g32 rel = host - (at + (g32)(o - code) + 4);
+	memcpy(o, &rel, 4);
+#undef PUT
+	memcpy(G2H(at), code, sizeof code);
+	return at;
+}
+
 g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
 {
+	if (!strcmp(name, "_pthread_getspecific") || !strcmp(name, "_pthread_setspecific") || !strcmp(name, "_pthread_self"))
+		return thread_word(name, fallback);
 	if (!strcmp(name, "_sscanf") && fallback) return cached_sscanf(fallback);
 	return fastlibc_code_for(name, stub);
 }
@@ -221,6 +266,47 @@ g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 static uint64_t random_bits(uint64_t *s) { return *s ^= *s << 13, *s ^= *s >> 7, *s ^= *s << 17; }
 
 // Compares every function with the host's on random input, sizes and overlaps.
+// Sites like the games' own, before and after patch_sincos: every float must be the same.
+static int sincos_test(void)
+{
+	static const uint8_t site[] = {
+		0x55, 0x89, 0xe5, 0x83, 0xec, 0x18,		// push %ebp; mov %esp, %ebp; sub $24, %esp
+		0x8b, 0x45, 0x08, 0xf2, 0x0f, 0x10, 0x00,	// mov 8(%ebp), %eax; movsd (%eax), %xmm0
+		0xf2, 0x0f, 0x11, 0x45, 0xf8,			// movsd %xmm0, -8(%ebp)
+		0xdd, 0x45, 0xf8, 0xd9, 0xfb, 0xd9, 0xc9,	// fldl -8(%ebp); fsincos; fxch
+		0xd9, 0x5d, 0xf0, 0xf3, 0x0f, 0x10, 0x4d, 0xf0,	// fstps -16(%ebp); movss -16(%ebp), %xmm1
+		0xd9, 0x5d, 0xf4, 0xf3, 0x0f, 0x10, 0x55, 0xf4,	// fstps -12(%ebp); movss -12(%ebp), %xmm2
+		0xf3, 0x0f, 0x11, 0x48, 0x08,			// movss %xmm1, 8(%eax)
+		0xf3, 0x0f, 0x11, 0x50, 0x0c,			// movss %xmm2, 12(%eax)
+		0xf2, 0x0f, 0x11, 0x40, 0x10,			// movsd %xmm0, 16(%eax)
+		0xc9, 0xc3,					// leave; ret
+	};
+	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC), slow = page, fast = page + 256, data = page + 1024;
+	memcpy(G2H(slow), site, sizeof site), memcpy(G2H(fast), site, sizeof site);
+	if (patch_sincos(fast, 256) != 1) return fprintf(stderr, "fastlibc: the fsincos was not found\n"), 0;
+	uint64_t s = 88172645463325252u;
+	for (int i = 0; i < 400000; i++) {
+		uint64_t bits = random_bits(&s);
+		double x;
+		switch (i % 4) {
+		case 0: x = (float)((float)((int)(bits % 1441) - 720) * (float)(M_PI / 360)); break;	// whole and half degrees
+		case 1: x = (float)((double)(int64_t)bits * 0x1p-61); break;
+		case 2: x = (double)(int64_t)bits * 0x1p-60; break;
+		default: x = (float)((double)(int64_t)bits * 0x1p-40); break;
+		}
+		if (i < 2) x = i ? -0.0 : 0.0;
+		struct { double x; float f[2]; double kept; } *d = G2H(data), was;
+		d->x = x;
+		gcall(slow, 1, data);
+		was = *d;
+		memset(d->f, 0, 8);
+		gcall(fast, 1, data);
+		if (memcmp(&was, d, sizeof was)) return fprintf(stderr, "fastlibc: fsincos(%a) is %a %a, not %a %a\n", x, d->f[0], d->f[1], was.f[0], was.f[1]), 0;
+	}
+	low_free(page);
+	return 1;
+}
+
 int fastlibc_test(void)
 {
 	enum { SIZE = 1024, RUNS = 200000 };
@@ -546,6 +632,37 @@ int fastlibc_test(void)
 		if (got_sc != want_sc || memcmp(out_g, out_h, sizeof out_h))
 			BAD("sscanf(%s, %s) got %d (%d,%d,%d) want %d (%d,%d,%d)", src, fmt_s, got_sc, out_g[0], out_g[1], out_g[2], want_sc, out_h[0], out_h[1], out_h[2]);
 	}
+	static const char *const whole[] = { "_floor", "_ceil", "_floorf", "_ceilf" };
+	static const float odd[] = { 0, -0.0f, 0.5f, -0.5f, 1, -1, 8388607.5f, -8388607.5f, 0x1p52f, INFINITY, -INFINITY, NAN };
+	enum { ODD = sizeof odd / sizeof *odd };
+	uint32_t *w = G2H(page);
+	for (int i = 0; i < RUNS; i++) {
+		uint64_t bits = random_bits(&s);
+		double x = RND(4) ? ((double)RND(1u << 30) - 0x1p29) / (1 << RND(28)) : 0;
+		if (!x && RND(2)) x = odd[RND(ODD)];
+		else if (!x) memcpy(&x, &bits, 8);
+		float fx = (float)x, fy = RND(4) ? odd[RND(ODD)] : fx, r;
+		for (int k = 0; k < 4; k++) {
+			double want = k == 0 ? floor(x) : k == 1 ? ceil(x) : k == 2 ? floorf(fx) : ceilf(fx);
+			memcpy(w, &x, 8);
+			if (k > 1) memcpy(w, &fx, 4);
+			double got = gcall_fp(host_lookup(whole[k]), 2, w[0], w[1]);
+			if (memcmp(&got, &want, 8) && !(got != got && want != want)) BAD("%s(%a) is %a, not %a", whole[k], k > 1 ? fx : x, got, want);
+		}
+		memcpy(w, &fx, 4), memcpy(w + 1, &fy, 4);
+		for (int k = 0; k < 2; k++) {
+			float want = k ? fmaxf(fx, fy) : fminf(fx, fy);
+			r = (float)gcall_fp(host_lookup(k ? "_fmaxf" : "_fminf"), 2, w[0], w[1]);
+			if (memcmp(&r, &want, 4) && !(r != r && want != want)) BAD("%s(%a, %a) is %a, not %a", k ? "fmaxf" : "fminf", fx, fy, r, want);
+		}
+	}
+	if (!sincos_test()) return 0;
+	g32 key = page, get = host_lookup("_pthread_getspecific"), set = host_lookup("_pthread_setspecific"), self = host_lookup("_pthread_self");
+	if ((g32)gcall(host_lookup("_pthread_key_create"), 2, key, 0)) BAD("no key");
+	uint32_t k = *(uint32_t *)G2H(key);
+	if ((g32)gcall(get, 1, k) || (g32)gcall(set, 2, k, 0x12345678) || (g32)gcall(get, 1, k) != 0x12345678) BAD("a thread value is lost");
+	if (!(g32)gcall(self, 0) || (g32)gcall(self, 0) != (g32)gcall(self, 0)) BAD("pthread_self changes");
+	if ((g32)gcall(host_lookup("_pthread_key_delete"), 1, k) || (g32)gcall(get, 1, k)) BAD("a deleted key keeps its value");
 	low_free(order);
 	low_free(page);
 	return 1;

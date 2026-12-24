@@ -155,7 +155,7 @@ static void *thread_main(void *p)
 	free(p);
 	if (s.go) dispatch_semaphore_wait(s.go, DISPATCH_TIME_FOREVER);
 	cpu_thread_init(s.stack);
-	self_rec = s.rec;
+	cpu_thread_words()[0] = self_rec = s.rec;
 	jmp_buf jb;
 	uint64_t tsd = cpu_tsd_get();
 	if (_setjmp(jb)) {		// the guest called pthread_exit
@@ -255,6 +255,7 @@ static void t_self(uint32_t *args, struct hres *r)
 {
 	(void)args;
 	if (!self_rec) self_rec = thread_record(pthread_self());
+	cpu_thread_words()[0] = self_rec;
 	RET(self_rec);
 }
 static void t_equal(uint32_t *args, struct hres *r) { RET(A(0) == A(1) || (A(0) && A(1) && rec_host(A(0)) == rec_host(A(1)))); }	// 0 = "no thread" (NSPR)
@@ -276,17 +277,35 @@ static void t_setschedparam(uint32_t *args, struct hres *r)
 static void t_mach_thread_np(uint32_t *args, struct hres *r) { RET(pthread_mach_thread_np(rec_host(A(0)))); }
 static void t_setname_np(uint32_t *args, struct hres *r) { RET(pthread_setname_np(G2H(A(0)))); }
 
-// keys: guest values are 32 bits, stored zero-extended
-static void t_key_create(uint32_t *args, struct hres *r)
+// keys: src/cpu.c keeps the values, src/fastlibc.c has the guest code that reads and writes them
+static pthread_mutex_t key_lock = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t key_used[GUEST_KEYS];
+static void t_key_create(uint32_t *args, struct hres *r)	// TODO: guest destructors
 {
-	pthread_key_t k;
-	int rc = pthread_key_create(&k, NULL);	// TODO: guest destructors
-	if (!rc) *(uint32_t *)G2H(A(0)) = (uint32_t)k;
-	RET(rc);
+	pthread_mutex_lock(&key_lock);
+	uint32_t k = 1;
+	while (k < GUEST_KEYS && key_used[k]) k++;
+	if (k < GUEST_KEYS) key_used[k] = 1, *(uint32_t *)G2H(A(0)) = k;
+	pthread_mutex_unlock(&key_lock);
+	RET(k < GUEST_KEYS ? 0 : EAGAIN);
 }
-static void t_key_delete(uint32_t *args, struct hres *r) { RET(pthread_key_delete(A(0))); }
-static void t_getspecific(uint32_t *args, struct hres *r) { RET((uint32_t)(uintptr_t)pthread_getspecific(A(0))); }
-static void t_setspecific(uint32_t *args, struct hres *r) { RET(pthread_setspecific(A(0), (void *)(uintptr_t)A(1))); }
+static void t_key_delete(uint32_t *args, struct hres *r)
+{
+	uint32_t k = A(0);
+	pthread_mutex_lock(&key_lock);
+	int known = k && k < GUEST_KEYS && key_used[k];
+	if (known) cpu_clear_words(k), key_used[k] = 0;
+	pthread_mutex_unlock(&key_lock);
+	RET(known ? 0 : EINVAL);
+}
+static int known_key(uint32_t k) { return k && k < GUEST_KEYS && key_used[k]; }
+static void t_getspecific(uint32_t *args, struct hres *r) { RET(known_key(A(0)) ? cpu_thread_words()[A(0)] : 0); }
+static void t_setspecific(uint32_t *args, struct hres *r)
+{
+	if (!known_key(A(0))) { RET(EINVAL); return; }
+	cpu_thread_words()[A(0)] = A(1);
+	RET(0);
+}
 
 // rwlocks: i386 pthread_rwlock_t is 128 bytes; host lock pointer at offset 8,
 // made on first use (PTHREAD_RWLOCK_INITIALIZER is just a signature)

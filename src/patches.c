@@ -72,6 +72,14 @@ void apply_guest_patches(struct image *img)
 	const char *path = macho_path_of(img), *base = strrchr(path, '/');
 	base = base ? base + 1 : path;
 	char hash[65] = "";
+	// Counter-Strike 1.6 has patches of its own for these places
+	if (!playing_cs16 && !getenv("MAC32_NOPATCH")) {
+		extern int macho_section(struct image *img, const char *seg, const char *sect, g32 *addr, uint32_t *size);
+		g32 text;
+		uint32_t size;
+		int n = macho_section(img, "__TEXT", "__text", &text, &size) ? patch_sincos(text, size) : 0;
+		if (n) LOG("%s: %d places compute sin and cos without x87\n", base, n);
+	}
 	for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
 		const struct guest_patch *p = all[i];
 		if (strcmp(base, p->library)) continue;

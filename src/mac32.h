@@ -69,6 +69,10 @@ static inline int on_main_thread(void)
 	return pthread_main_np();
 #endif
 }
+enum { GUEST_KEYS = 1024 };		// thread values a guest program can have
+g32 cpu_stack_words(void);		// see cpu.c
+uint32_t *cpu_thread_words(void);	// this thread's; word 0 is its pthread_self
+void cpu_clear_words(uint32_t key);	// in every thread
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);
 void cpu_guest_stack_bounds(g32 *lo, g32 *hi);

@@ -29,8 +29,45 @@ static __thread g32 guest_stack_top;
 // each thread's guest stack goes back when the thread ends (GCD retires
 // idle worker threads all the time, and each one that ran guest code has one)
 static pthread_key_t stack_key;
+
+// The guest's thread values (pthread_getspecific) and its pthread_self, word 0, lie
+// above each thread's guest stack. guest code finds them by its stack pointer:
+// stack_words[esp >> 12] is their address, or 0 on a stack Mac32 did not make.
+static g32 stack_words;
+static __thread g32 thread_words;
+static pthread_mutex_t words_lock = PTHREAD_MUTEX_INITIALIZER;
+static struct words { g32 base, size, at; struct words *next; } *all_words;
+g32 cpu_stack_words(void) { return stack_words; }
+uint32_t *cpu_thread_words(void)
+{
+	if (!thread_words) cpu_thread_init(8 << 20);
+	return G2H(thread_words);
+}
+void cpu_clear_words(uint32_t key)
+{
+	pthread_mutex_lock(&words_lock);
+	for (struct words *w = all_words; w; w = w->next) ((uint32_t *)G2H(w->at))[key] = 0;
+	pthread_mutex_unlock(&words_lock);
+}
+static void map_stack(g32 base, g32 size, g32 words)
+{
+	uint32_t *map = G2H(stack_words);
+	for (g32 page = base >> 12; page < (base + size) >> 12; page++) map[page] = words;
+}
+
 static void free_stack(void *base)
 {
+	pthread_mutex_lock(&words_lock);
+	for (struct words **p = &all_words; *p; p = &(*p)->next) {
+		struct words *w = *p;
+		if (w->base != (g32)(uintptr_t)base) continue;
+		map_stack(w->base, w->size, 0);
+		*p = w->next;
+		free(w);
+		break;
+	}
+	pthread_mutex_unlock(&words_lock);
+	thread_words = 0;
 	low_free((g32)(uintptr_t)base);
 	guest_stack_top = 0;	// a guest key destructor that runs later gets a new one
 }
@@ -119,6 +156,8 @@ void cpu_init(void)
 	if (pthread_key_create(&tsd_key, NULL)) die("pthread_key_create");
 	if (pthread_key_create(&stack_key, free_stack)) die("pthread_key_create");
 
+	stack_words = low_pages(4 << 20, PROT_READ | PROT_WRITE);	// a word for each page below 4 GB
+
 	size_t tlen = t_end - t_start;
 	tramp = low_pages((uint32_t)tlen, PROT_READ | PROT_WRITE);
 	memcpy(G2H(tramp), t_start, tlen);
@@ -173,7 +212,16 @@ void cpu_thread_init(uint32_t stack_size)
 {
 	alt_stack();
 	g32 base = low_pages(stack_size, PROT_READ | PROT_WRITE);
-	guest_stack_top = base + stack_size - 64;
+	thread_words = base + stack_size - 4 * GUEST_KEYS;
+	guest_stack_top = thread_words - 64;
+	memset(G2H(thread_words), 0, 4 * GUEST_KEYS);
+	struct words *w = malloc(sizeof *w);
+	*w = (struct words){ base, stack_size, thread_words };
+	pthread_mutex_lock(&words_lock);
+	w->next = all_words;
+	all_words = w;
+	map_stack(base, stack_size, thread_words);
+	pthread_mutex_unlock(&words_lock);
 	pthread_setspecific(stack_key, (void *)(uintptr_t)base);
 }
 
