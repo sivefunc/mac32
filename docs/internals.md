@@ -141,6 +141,11 @@ Half-Life or both, not in other mods, which share the engine.
   water, slime and portal surface each frame. `guest/fastlibc.c` computes them in
   SSE2, equal to the engine's at double precision, and queues a polygon as one
   command, like a wall.
+- **Streamed sounds** (`patches/goldsrc_streams.c`): sounds named with `*` are
+  read from their file while they play. The engine leaves that file open between
+  the words of a sentence and makes the shared cache block too small, which
+  crashes Half-Life on map c3a2. The patch closes the file and allocates the
+  largest block.
 - **Light maps** (`src/gl_lightmaps.c`): changed strips are sent ahead of the
   walls where no earlier wall uses them.
 - **Models** (`patches/goldsrc_lambert.c`): meshes are lit and drawn from a
