@@ -13,6 +13,7 @@ typedef uint32_t g32;	// a guest (32-bit) address
 
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern int verbose;
+void frame_shown(void);		// frames.c: counts it, with MAC32_FRAMESTATS
 extern int playing_cs16;		// Counter-Strike 1.6: turns on what is made for it
 #define LOG(...) do { if (verbose) fprintf(stderr, "[mac32] " __VA_ARGS__); } while (0)
 

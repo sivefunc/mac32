@@ -151,12 +151,10 @@ neighbors overlap by one pixel.
 | Setting | Effect |
 |---|---|
 | `MAC32_ENGINE=<path>` | `bin/mac32` starts this engine instead of the installed one |
+| `MAC32_FRAMESTATS=1` | Prints frame times every five seconds, in every OpenGL game |
 | `MAC32_FRAMECSV=<file>` | With `MAC32_FRAMESTATS=1`: the time of every frame |
 | `MAC32_GL_BATCH_STATS=1` | What was recorded, joined and sent, every two seconds |
 | `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name |
-
-`MAC32_FRAMESTATS=1` prints frame times every five seconds in GoldSrc, Counter-Strike:
-Source and Team Fortress 2.
 
 A crash report shows the last 32 host calls of the thread and the guest's call
 chain. `lldb` works on the host process under Rosetta.
