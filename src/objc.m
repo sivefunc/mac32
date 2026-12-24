@@ -542,6 +542,38 @@ static int ui_on_main(id target, const char *sel)
 	return 0;
 }
 
+// An SDL game hides the pointer with a cursor rectangle that holds a see-through
+// cursor. When the game also puts the pointer back to the middle of the window at
+// every move, the arrow returns although nobody set it. So the pointer is really
+// hidden while it is over such a view.
+static NSView *clear_view;		// the SDLView whose cursor is see-through
+static void follow_pointer(void)
+{
+	static BOOL hidden;
+	NSWindow *w = clear_view.window;
+	BOOL want = w.isKeyWindow && NSApp.active &&
+	            NSPointInRect([clear_view convertPoint:w.mouseLocationOutsideOfEventStream fromView:nil], clear_view.bounds);
+	if (want == hidden) return;
+	hidden = want;
+	if (want) [NSCursor hide]; else [NSCursor unhide];
+}
+static BOOL see_through(NSCursor *c)
+{
+	NSBitmapImageRep *b = [NSBitmapImageRep imageRepWithData:c.image.TIFFRepresentation];
+	for (NSInteger y = 0; y < b.pixelsHigh; y++)
+		for (NSInteger x = 0; x < b.pixelsWide; x++)
+			if ([b colorAtX:x y:y].alphaComponent > 0) return NO;
+	return b != nil;
+}
+static void cursor_rect(NSView *view, NSCursor *c)
+{
+	if (strcmp(object_getClassName(view), "SDLView")) return;
+	NSView *was = clear_view;
+	clear_view = see_through(c) ? [view retain] : nil;
+	[was release];
+	follow_pointer();
+}
+
 static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		      const uint32_t *ga, struct hres *r, g32 sret)
 {
@@ -552,8 +584,10 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 		return;
 	}
 	if (!super_cls && pthread_main_np()) {
+		if (selname[0] == 'a' && !strcmp(selname, "addCursorRect:cursor:")) cursor_rect(target, objc_unwrap(ga[4]));
 		if (selname[0] == 'n' && target == NSApp && !strcmp(selname, "nextEventMatchingMask:untilDate:inMode:dequeue:")) {
 			NSEvent *e = [NSApp nextEventMatchingMask:ga[0] untilDate:objc_unwrap(ga[1]) inMode:objc_unwrap(ga[2]) dequeue:(ga[3] & 0xff) != 0];
+			if (clear_view && e) follow_pointer();
 			r->rax = objc_wrap(e);
 			sync_nsapp();
 			return;

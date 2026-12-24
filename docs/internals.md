@@ -78,6 +78,11 @@ the overview.
   AppKit: called for real before `NSApp` exists, they leave the process unable to
   show windows.
 
+- The SDL in Source games hides the pointer with a cursor rectangle holding a
+  see-through cursor. That does not last when the game keeps moving the pointer
+  to the middle of its window, so Mac32 hides the pointer itself while it is over
+  such a view.
+
 ### Steam
 
 - The game's own 32-bit `libsteam_api` opens `steamclient.dylib` and gets a
