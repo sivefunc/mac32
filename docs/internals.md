@@ -173,6 +173,12 @@ neighbors overlap by one pixel.
   thread, so `src/gl_special.c` remembers what is bound, how large it is and how
   written ranges are told, and only maps. Do not send the data with
   `glBufferSubData` instead: that is far slower.
+- A pair of shaders is linked when it is first drawn with, which takes up to
+  tens of milliseconds. Source writes the pairs it used to `glshaders.cfg` when
+  it quits and links them while it loads the next time, so measure stutters in a
+  second run, and end the first one with `quit` or `timedemoquit`.
+- This build runs a script's `wait` commands at once. Steps that need time must
+  come from key presses.
 
 ## Finding problems
 
