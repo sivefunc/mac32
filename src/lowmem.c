@@ -312,6 +312,63 @@ void gfree(g32 p)
 	os_unfair_lock_unlock(&heap_lock);
 }
 
+// A few free blocks of up to 2 KB for each thread, which 32-bit code takes and gives
+// back without a mode switch (mac32_fast_malloc, _free in guest/fastlibc.c). When a
+// thread has none left, or too many, it comes here.
+struct bin { g32 head; uint32_t count, most, pad; };
+static void give_back(struct bin *b, uint32_t cls, uint32_t keep)
+{
+	if (b->count <= keep) return;
+	const g32 first = b->head;
+	g32 last = first;
+	for (b->count--; b->count > keep; b->count--) last = *(g32 *)G2H(last);
+	b->head = *(g32 *)G2H(last);
+	os_unfair_lock_lock(&heap_lock);
+	*(g32 *)G2H(last) = freelist[cls];
+	freelist[cls] = first;
+	os_unfair_lock_unlock(&heap_lock);
+}
+void heap_thread_ends(g32 bins)
+{
+	if (!bins) return;
+	for (uint32_t c = 1; c <= NSMALL; c++) give_back((struct bin *)G2H(bins) + c, c, 0);
+	gfree(bins);
+}
+static struct bin *thread_bins(void)
+{
+	uint32_t *cache = cpu_thread_words() + HEAP_WORD;
+	if (!*cache) {
+		const g32 bins = gcalloc(NSMALL + 1, sizeof(struct bin));
+		for (uint32_t c = 1; c <= NSMALL; c++) ((struct bin *)G2H(bins))[c].most = c <= 16 ? 64 : 1024 / c;
+		*cache = bins;
+	}
+	return G2H(*cache);
+}
+g32 gmalloc_refill(uint32_t n)
+{
+	if (n - 1 >= 2048) return gmalloc(n);
+	const uint32_t cls = class_of(n);
+	struct bin *b = thread_bins() + cls;
+	os_unfair_lock_lock(&heap_lock);
+	while (b->count < b->most / 4 && freelist[cls]) {
+		const g32 p = freelist[cls];
+		freelist[cls] = *(g32 *)G2H(p);
+		*(g32 *)G2H(p) = b->head;
+		b->head = p;
+		b->count++;
+	}
+	os_unfair_lock_unlock(&heap_lock);
+	return gmalloc(n);
+}
+void gfree_spill(g32 p)
+{
+	if (p && H(p)->magic == MAGIC && H(p)->cls <= NSMALL) {
+		struct bin *b = thread_bins() + H(p)->cls;
+		give_back(b, H(p)->cls, b->most / 2);
+	}
+	gfree(p);
+}
+
 uint32_t gmalloc_size(g32 p)
 {
 	if (!p) return 0;

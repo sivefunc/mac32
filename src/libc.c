@@ -560,10 +560,10 @@ static void t_NSIsSymbolNameDefinedInImage(uint32_t *args, struct hres *r)
 
 static struct hfn libc[] = {
 	// memory
-	G("_malloc", gmalloc, "p:u"),
+	G("_malloc", gmalloc_refill, "p:u"),
 	G("_calloc", gcalloc, "p:uu"),
 	G("_realloc", grealloc, "p:pu"),
-	G("_free", gfree, "v:p"),
+	G("_free", gfree_spill, "v:p"),
 	G("_malloc_size", w_malloc_size, "u:p"),
 	G("_valloc", w_valloc, "p:u"), G("_memalign", w_memalign, "p:uu"),
 	// strings

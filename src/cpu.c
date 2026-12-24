@@ -30,7 +30,8 @@ static __thread g32 guest_stack_top;
 // idle worker threads all the time, and each one that ran guest code has one)
 static pthread_key_t stack_key;
 
-// The guest's thread values (pthread_getspecific) and its pthread_self, word 0, lie
+// The guest's thread values (pthread_getspecific) its pthread_self and its
+// free heap blocks (SELF_WORD, HEAP_WORD) lie
 // above each thread's guest stack. guest code finds them by its stack pointer:
 // stack_words[esp >> 12] is their address, or 0 on a stack Mac32 did not make.
 static g32 stack_words;
@@ -57,16 +58,19 @@ static void map_stack(g32 base, g32 size, g32 words)
 
 static void free_stack(void *base)
 {
+	g32 cache = 0;
 	pthread_mutex_lock(&words_lock);
 	for (struct words **p = &all_words; *p; p = &(*p)->next) {
 		struct words *w = *p;
 		if (w->base != (g32)(uintptr_t)base) continue;
 		map_stack(w->base, w->size, 0);
+		cache = ((uint32_t *)G2H(w->at))[HEAP_WORD];
 		*p = w->next;
 		free(w);
 		break;
 	}
 	pthread_mutex_unlock(&words_lock);
+	heap_thread_ends(cache);
 	thread_words = 0;
 	low_free((g32)(uintptr_t)base);
 	guest_stack_top = 0;	// a guest key destructor that runs later gets a new one

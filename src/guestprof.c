@@ -1,22 +1,25 @@
 // Optional sampling profile of the main thread's guest code. `sample` cannot
 // name 32-bit frames under Rosetta, so MAC32_GUEST_PROFILE=<file> interrupts the
-// main thread (with MAC32_GUEST_PROFILE_DRAWING=1: the thread that shows the
-// frames) and writes "time ip function+offset bytes" lines, one per sample.
-#include "mac32.h"
+// main thread (with MAC32_GUEST_PROFILE_DRAWING=1: the thread that shows the frames)
+// and writes "time ip function+offset bytes | callers" lines, one per
+// sample. The callers come from the frame pointers, which the games' code keeps.
+// Lines that start with # count the calls to the host since the last such lines.
+#include "thunks.h"
 #include <pthread.h>
 #include <signal.h>
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
 
-enum { RING = 1 << 16 };
-static struct { double t; uint64_t ip; const char *call; g32 from; } ring[RING];
+enum { RING = 1 << 14, DEPTH = 40 };
+static struct { double t; uint64_t ip; const char *call; g32 from; g32 callers[DEPTH]; } ring[RING];
+static g32 stack_low, stack_high;
 static volatile uint32_t head;
 static pthread_t target;
 static FILE *out;
 static const char *volatile current;	// host work in progress on the main thread
 int guestprof_on;
-static volatile g32 caller;		// guest code that made that call
+static uint32_t *volatile call_args;	// its arguments, on the guest's stack
 
 static double now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
 
@@ -33,22 +36,37 @@ void guestprof_frame(void)
 {
 	static int drawing = -1;
 	if (drawing < 0) drawing = getenv("MAC32_GUEST_PROFILE_DRAWING") != NULL;
-	if (drawing && !pthread_equal(pthread_self(), target)) target = pthread_self();
+	if (drawing && !pthread_equal(pthread_self(), target)) target = pthread_self(), stack_high = 0;
 }
 
-void guestprof_from(g32 ret)
+static struct { const char *name; uint32_t now, told; } counts[8192];	// by stub number
+void guestprof_from(uint32_t *args, uint32_t idx, const char *name)
 {
-	if (pthread_equal(pthread_self(), target)) caller = ret;
+	if (!pthread_equal(pthread_self(), target)) return;
+	if (idx < sizeof counts / sizeof *counts) counts[idx].name = name, counts[idx].now++;
+	call_args = args;
+	if (!stack_high) cpu_guest_stack_bounds(&stack_low, &stack_high);
 }
 
 static void hit(int sig, siginfo_t *si, void *ucv)
 {
 	(void)sig; (void)si;
+	const __auto_type regs = &((ucontext_t *)ucv)->uc_mcontext->__ss;
+	uint32_t *args = call_args;
+	const int host = regs->__rip >= 0x100000000ull;
 	uint32_t i = head;
 	ring[i % RING].t = now();
-	ring[i % RING].ip = ((ucontext_t *)ucv)->uc_mcontext->__ss.__rip;
+	ring[i % RING].ip = regs->__rip;
 	ring[i % RING].call = current;
-	ring[i % RING].from = caller;
+	ring[i % RING].from = host && args ? args[-1] : 0;		// see _t_hostcall32 for what is in front of them
+	g32 frame = host ? args ? args[-3] : 0 : (g32)regs->__rbp;
+	for (int k = 0; k < DEPTH; k++) {
+		const int good = frame >= stack_low && frame < stack_high && !(frame & 3);
+		ring[i % RING].callers[k] = good ? ((uint32_t *)G2H(frame))[1] : 0;
+		if (!good) break;
+		const g32 next = *(uint32_t *)G2H(frame);
+		frame = next > frame ? next : 0;
+	}
 	__sync_synchronize();
 	head = i + 1;
 }
@@ -66,6 +84,7 @@ static void *drive(void *arg)
 			uint64_t ip = ring[tail % RING].ip;
 			g32 off = 0;
 			const char *name = ip < 0x100000000ull ? macho_addr_name((g32)ip, &off) : "host";
+			if (!name) name = fastlibc_name((g32)ip, &off);
 			fprintf(out, "%.6f %llx %s+%x ", ring[tail % RING].t, (unsigned long long)ip, name ? name : "stub", off);
 			if (ip >= 0x100000000ull) {
 				fprintf(out, "%s", ring[tail % RING].call ? ring[tail % RING].call : "-");
@@ -74,7 +93,15 @@ static void *drive(void *arg)
 			}
 			if (name && ip < 0x100000000ull)
 				for (int i = 0; i < 8; i++) fprintf(out, "%02x", ((uint8_t *)G2H((g32)ip))[i]);
+			fputs(" |", out);
+			for (int k = 0; k < DEPTH && ring[tail % RING].callers[k]; k++)
+				if ((name = macho_addr_name(ring[tail % RING].callers[k], &off))) fprintf(out, " %s", name);
 			fputc('\n', out);
+		}
+		for (unsigned i = 0; i < sizeof counts / sizeof *counts; i++) {
+			const uint32_t n = counts[i].now;
+			if (n != counts[i].told) fprintf(out, "# %.3f %u %s\n", now(), n - counts[i].told, counts[i].name);
+			counts[i].told = n;
 		}
 		fflush(out);
 	}

@@ -1,4 +1,5 @@
-#include <emmintrin.h>
+#include <smmintrin.h>
+#include "../patches/bone_math.h"
 typedef __SIZE_TYPE__ size;
 
 // Leaf libc routines run as guest code, avoiding ~130 ns of bridge crossing per
@@ -924,3 +925,158 @@ __attribute__((no_caller_saved_registers)) void mac32_fast_sincos(const double *
 	__asm__ volatile("fldl %2\n\tfsincos\n\tfstps %1\n\tfstps %0" : "=m"(*sine), "=m"(*cosine) : "m"(*at) : "st", "st(1)");
 }
 #pragma clang diagnostic pop
+
+// ---- threads -----------------------------------------------------------------
+// The state of a mutex is in the guest's own object (src/pthread.c describes it), so
+// one nobody waits for is taken and given back here. -1: the host has to do it.
+struct mutex { unsigned sig, unused[3], state; void *volatile owner; unsigned count, type; };
+struct cond { unsigned sig, unused[3]; volatile unsigned waiters; };
+struct words { void *self; struct bin *cache; };	// the first of a thread's values, see src/cpu.c
+#define STACK_WORDS ((struct words *const volatile *)0x5eec0000)	// src/fastlibc.c puts the real address here
+#define WORDS STACK_WORDS[(size)__builtin_frame_address(0) >> 12]
+#define MUTEX_SIG 0x4d334d58u
+#define COND_SIG 0x4d334358u
+
+int mac32_fast_pthread_mutex_lock(struct mutex *m)
+{
+	const struct words *mine = WORDS;
+	void *me = mine ? mine->self : 0;
+	if (m->sig != MUTEX_SIG || !me) return -1;
+	if (__sync_bool_compare_and_swap(&m->state, 0, 1)) { m->owner = me; return 0; }
+	if (m->owner != me || m->type != 2) return -1;	// PTHREAD_MUTEX_RECURSIVE
+	m->count++;
+	return 0;
+}
+
+int mac32_fast_pthread_mutex_trylock(struct mutex *m)
+{
+	return mac32_fast_pthread_mutex_lock(m);	// the host tells a busy one from a new one
+}
+
+int mac32_fast_pthread_mutex_unlock(struct mutex *m)
+{
+	const struct words *mine = WORDS;
+	void *me = mine ? mine->self : 0;
+	if (m->sig != MUTEX_SIG || !me || m->owner != me) return -1;
+	if (m->count) { m->count--; return 0; }
+	m->owner = 0;
+	if (__sync_bool_compare_and_swap(&m->state, 1, 0)) return 0;
+	m->owner = me;
+	return -1;
+}
+
+// A waiter counts itself before it lets go of the mutex.
+int mac32_fast_pthread_cond_signal(struct cond *c)
+{
+	__sync_synchronize();
+	return c->sig == COND_SIG && !c->waiters ? 0 : -1;
+}
+int mac32_fast_pthread_cond_broadcast(struct cond *c) { return mac32_fast_pthread_cond_signal(c); }
+
+// Blocks as src/lowmem.c makes them: a header with size, class and a mark of 4 bytes
+// each, and in a free one the next of its kind. 0 and -1: the host has to do it.
+struct bin { void *head; unsigned count, most, pad; };
+#define MAGIC 0x6d616c6c
+void *mac32_fast_malloc(size n)
+{
+	const struct words *mine = WORDS;
+	if (n - 1 >= 2048 || !mine || !mine->cache) return 0;
+	struct bin *b = &mine->cache[(n + 15) / 16];
+	unsigned *p = b->head;
+	if (!p) return 0;
+	b->head = *(void **)p;
+	b->count--;
+	p[-2] = MAGIC;
+	return p;
+}
+int mac32_fast_free(unsigned *p)
+{
+	const struct words *mine = WORDS;
+	if (!p) return 0;
+	if (!mine || !mine->cache || p[-2] != MAGIC || p[-3] > 128) return -1;
+	struct bin *b = &mine->cache[p[-3]];
+	if (b->count >= b->most) return -1;
+	p[-2] = 0;
+	*(void **)p = b->head;
+	b->head = p;
+	b->count++;
+	return 0;
+}
+
+int mac32_fast_OSAtomicAdd32(int n, volatile int *p) { return __sync_add_and_fetch(p, n); }
+int mac32_fast_OSAtomicIncrement32(volatile int *p) { return __sync_add_and_fetch(p, 1); }
+int mac32_fast_OSAtomicDecrement32(volatile int *p) { return __sync_sub_and_fetch(p, 1); }
+int mac32_fast_OSAtomicCompareAndSwap32(int old, int new, volatile int *p) { return __sync_bool_compare_and_swap(p, old, new); }
+void mac32_fast_OSMemoryBarrier(void) { __sync_synchronize(); }
+
+// ---- small math ---------------------------------------------------------------
+// The ones up to fmodf are exact. The others are within two units of a double's last
+// place. Those that answer with a float round that correctly, which the host's do not
+// always, so they differ from it by one unit now and then: Counter-Strike 1.6, tested
+// against the host's, does not use them. src/fastlibc.c sends large angles to the host.
+float mac32_fast_fmodf(float x, float y)
+{
+	const double a = __builtin_fabs((double)x), b = __builtin_fabs((double)y), q = a / b;
+	if (a < b) return x;
+	if (!(q < 1 << 28)) {			// also what is not a number
+		float r = x;
+		__asm__("1: fprem; fnstsw %%ax; test $4, %%ah; jnz 1b" : "+t"(r) : "u"(y) : "eax", "cc");
+		return r;
+	}
+	double r = a - (int)q * b;		// exact, but the quotient may have been rounded up
+	if (r < 0) r += b;
+	return __builtin_copysignf((float)r, x);
+}
+
+BONE_INLINE double sine(double x) { __m128d s, c; sines_and_cosines(_mm_set1_pd(x), &s, &c); return _mm_cvtsd_f64(s); }
+BONE_INLINE double cosine(double x) { __m128d s, c; sines_and_cosines(_mm_set1_pd(x), &s, &c); return _mm_cvtsd_f64(c); }
+double mac32_fast_sin(double x) { return sine(x); }
+double mac32_fast_cos(double x) { return cosine(x); }
+float mac32_fast_sinf(float x) { return (float)sine(x); }
+float mac32_fast_cosf(float x) { return (float)cosine(x); }
+
+BONE_INLINE double arcsine(double x)
+{
+	const double a = __builtin_fabs(x);
+	if (a < .5) return a < 1e-8 ? x : x + x * asin_rest(x * x);
+	if (!(a <= 1)) return (x - x) / (x - x);
+	const double z = (1 - a) * .5, s = __builtin_sqrt(z);
+	return __builtin_copysign(1.57079632679489655800e+00 - (2 * (s + s * asin_rest(z)) - 6.12323399573676603587e-17), x);
+}
+BONE_INLINE double arccosine(double x)
+{
+	if (!(__builtin_fabs(x) <= 1)) return (x - x) / (x - x);
+	return x < 0 ? 3.14159265358979311600e+00 - (quarter_angle(-x) - 1.22464679914735317723e-16) : quarter_angle(x);
+}
+double mac32_fast_asin(double x) { return arcsine(x); }
+double mac32_fast_acos(double x) { return arccosine(x); }
+float mac32_fast_asinf(float x) { return (float)arcsine(x); }
+float mac32_fast_acosf(float x) { return (float)arccosine(x); }
+
+// msun's atan for 0 and up: the angle is measured from the nearest of five known ones
+BONE_INLINE double arctangent(double x)
+{
+	double high = 0, low = 0;
+	if (x >= 2.4375) x = -1 / x, high = 1.57079632679489655800e+00, low = 6.12323399573676603587e-17;
+	else if (x >= 1.1875) x = (x - 1.5) / (1 + 1.5 * x), high = 9.82793723247329054082e-01, low = 1.39033110312309984516e-17;
+	else if (x >= .6875) x = (x - 1) / (x + 1), high = 7.85398163397448278999e-01, low = 3.06161699786838301793e-17;
+	else if (x >= .4375) x = (2 * x - 1) / (2 + x), high = 4.63647609000806093515e-01, low = 2.26987774529616870924e-17;
+	const double z = x * x, w = z * z;
+	const double s = z * (3.33333333333329318027e-01 + w * (1.42857142725034663711e-01 + w * (9.09088713343650656196e-02 +
+		w * (6.66107313738753120669e-02 + w * (4.97687799461593236017e-02 + w * 1.62858201153657823623e-02)))));
+	const double t = w * (-1.99999999998764832476e-01 + w * (-1.11111104054623557880e-01 + w * (-7.69187620504482999495e-02 +
+		w * (-5.83357013379057348645e-02 + w * -3.65315727442169155270e-02))));
+	return high - ((x * (s + t) - low) - x);
+}
+BONE_INLINE double angle_of(double y, double x)
+{
+	if (x != x || y != y) return x + y;
+	const double a = __builtin_fabs(x), b = __builtin_fabs(y), infinite = __builtin_inf();
+	double angle;
+	if (a == infinite) angle = b == infinite ? 7.85398163397448278999e-01 : 0;
+	else angle = b == 0 ? 0 : a == 0 || b == infinite ? 1.57079632679489655800e+00 : arctangent(b / a);
+	if (__builtin_signbit(x)) angle = 3.14159265358979311600e+00 - (angle - 1.22464679914735317723e-16);
+	return __builtin_copysign(angle, y);
+}
+double mac32_fast_atan2(double y, double x) { return angle_of(y, x); }
+float mac32_fast_atan2f(float y, float x) { return (float)angle_of(y, x); }

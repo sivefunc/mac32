@@ -119,15 +119,25 @@ static g32 cached_maskrune(g32 (*stub)(struct hfn *))
 	return at;
 }
 
+static g32 base;
+const char *fastlibc_name(g32 at, g32 *offset)		// for profiles
+{
+	const char *name = NULL;
+	if (!base || at < base || at >= base + sizeof fastlibc_code) return NULL;
+	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms && base + fastlibc_syms[i].offset <= at; i++)
+		name = fastlibc_syms[i].name, *offset = at - base - fastlibc_syms[i].offset;
+	return name;
+}
 static g32 ensure_fastlibc_code(void)
 {
-	static g32 base;
 	if (!base) {
 		base = low_pages(sizeof fastlibc_code, PROT_READ | PROT_WRITE | PROT_EXEC);
 		memcpy(G2H(base), fastlibc_code, sizeof fastlibc_code);
 		for (unsigned k = 0; k < sizeof fastlibc_fixups / sizeof *fastlibc_fixups; k++) *(uint32_t *)G2H(base + fastlibc_fixups[k]) += base;
 		g32 memo = low_pages(8192, PROT_READ | PROT_WRITE);
 		for (unsigned k = 0; k < sizeof fastlibc_memo / sizeof *fastlibc_memo; k++) memcpy(G2H(base + fastlibc_memo[k]), &memo, 4);
+		g32 threads = cpu_stack_words();
+		for (unsigned k = 0; k < sizeof fastlibc_threads / sizeof *fastlibc_threads; k++) memcpy(G2H(base + fastlibc_threads[k]), &threads, 4);
 	}
 	return base;
 }
@@ -161,34 +171,70 @@ static g32 cached_mbstowcs(g32 (*stub)(struct hfn *))
 	return at;
 }
 
-static g32 cached_sscanf(g32 fallback)
+static g32 small_code(const uint8_t *code, uint32_t size)
 {
-	static g32 at;
-	if (at) return at;
-	g32 fn = 0;
-	for (unsigned i = 0; i < sizeof fastlibc_syms / sizeof *fastlibc_syms; i++)
-		if (!strcmp(fastlibc_syms[i].name, "_sscanf_3i")) { fn = ensure_fastlibc_code() + fastlibc_syms[i].offset; break; }
-	if (!fn || !fallback) return 0;
-	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC);
-	uint8_t code[] = {
-		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (c)
-		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (b)
-		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (a)
-		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (fmt)
-		0xff, 0x74, 0x24, 0x14,				// push 20(%esp) (s)
-		0xe8, 0, 0, 0, 0,				// call sscanf_3i
-		0x83, 0xc4, 0x14,				// add $20, %esp
+	static g32 page, used;
+	if (!page || used + size > 4096) page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC), used = 0;
+	g32 at = page + used;
+	memcpy(G2H(at), code, size);
+	used += (size + 15) & ~15u;
+	return at;
+}
+
+// Guest code that answers with a negative number, or with 0 for a pointer, when the
+// host has to do the call.
+static g32 guest_or_host(const char *name, int nargs, int pointer, g32 host)
+{
+	g32 fn = fastlibc_code_for(name, NULL);
+	if (!fn || !host) return 0;
+	uint8_t code[64];
+	uint32_t n = 0;
+	for (int k = 0; k < nargs; k++) {
+		const uint8_t push[] = { 0xff, 0x74, 0x24, (uint8_t)(4 * nargs) };	// push the same argument again
+		memcpy(code + n, push, 4), n += 4;
+	}
+	uint32_t call = n + 1, miss = n + 14;
+	const uint8_t rest[] = {
+		0xe8, 0, 0, 0, 0,				// call fn
+		0x83, 0xc4, (uint8_t)(4 * nargs),		// add $4 * nargs, %esp
 		0x85, 0xc0,					// test %eax, %eax
-		0x78, 0x01,					// js miss
+		(uint8_t)(pointer ? 0x74 : 0x78), 0x01,		// je or js miss
 		0xc3,						// ret
-		0xe9, 0, 0, 0, 0,				// miss: jmp fallback
+		0xe9, 0, 0, 0, 0,				// miss: jmp host
 	};
-	g32 rel_fn = fn - (page + 25);
-	g32 miss = fallback - (page + (g32)sizeof code);
-	memcpy(code + 21, &rel_fn, 4);
-	memcpy(code + sizeof code - 4, &miss, 4);
-	memcpy(G2H(page), code, sizeof code);
-	at = page;
+	memcpy(code + n, rest, sizeof rest), n += sizeof rest;
+	g32 at = small_code(code, n), rel = fn - (at + call + 4);
+	memcpy(G2H(at + call), &rel, 4);
+	rel = host - (at + miss + 4);
+	memcpy(G2H(at + miss), &rel, 4);
+	return at;
+}
+
+// The guest's own math where it is not the host's to the last bit
+static int is_rounded_math(const char *name)
+{
+	static const char *const names[] = { "_sin", "_cos", "_sinf", "_cosf", "_asin", "_acos", "_asinf", "_acosf", "_atan2", "_atan2f" };
+	for (unsigned i = 0; i < sizeof names / sizeof *names; i++) if (!strcmp(name, names[i])) return 1;
+	return 0;
+}
+// It takes angles up to half a million; the host has the others.
+static g32 small_angles(const char *name, g32 host)
+{
+	const int wide = !name[4];
+	uint8_t code[] = {
+		0x8b, 0x44, 0x24, (uint8_t)(wide ? 8 : 4),	// mov (the exponent's word of the angle), %eax
+		0x25, 0xff, 0xff, 0xff, 0x7f,			// and $0x7fffffff, %eax
+		0x3d, 0, 0, 0, 0,				// cmp $limit, %eax
+		0x0f, 0x82, 0, 0, 0, 0,				// jb fn
+		0xe9, 0, 0, 0, 0,				// jmp host
+	};
+	const uint32_t limit = wide ? 0x41200000 : 0x49000000;	// 2^19
+	memcpy(code + 10, &limit, 4);
+	const g32 fn = fastlibc_code_for(name, NULL), at = small_code(code, sizeof code);
+	g32 rel = fn - (at + 20);
+	memcpy(G2H(at + 16), &rel, 4);
+	rel = host - (at + 25);
+	memcpy(G2H(at + 21), &rel, 4);
 	return at;
 }
 
@@ -239,15 +285,37 @@ g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
 {
 	if (!strcmp(name, "_pthread_getspecific") || !strcmp(name, "_pthread_setspecific") || !strcmp(name, "_pthread_self"))
 		return thread_word(name, fallback);
-	if (!strcmp(name, "_sscanf") && fallback) return cached_sscanf(fallback);
+	static const struct { const char *name, *code; int nargs, pointer; } either[] = {
+		{ "_malloc", "_malloc", 1, 1 }, { "_free", "_free", 1, 0 },
+		{ "_sscanf", "_sscanf_3i", 5, 0 },
+		{ "_pthread_mutex_lock", "_pthread_mutex_lock", 1, 0 }, { "_pthread_mutex_trylock", "_pthread_mutex_trylock", 1, 0 },
+		{ "_pthread_mutex_unlock", "_pthread_mutex_unlock", 1, 0 },
+		{ "_pthread_cond_signal", "_pthread_cond_signal", 1, 0 }, { "_pthread_cond_broadcast", "_pthread_cond_broadcast", 1, 0 },
+	};
+	for (unsigned i = 0; i < sizeof either / sizeof *either; i++)
+		if (!strcmp(name, either[i].name)) return guest_or_host(either[i].code, either[i].nargs, either[i].pointer, fallback);
+	if (!strncmp(name, "_OSAtomic", 9)) {		// with and without a barrier are the same here, and so are int, long and pointers
+		static const char *const same[][2] = {
+			{ "_OSAtomicCompareAndSwapInt", "_OSAtomicCompareAndSwap32" }, { "_OSAtomicCompareAndSwapLong", "_OSAtomicCompareAndSwap32" },
+			{ "_OSAtomicCompareAndSwapPtr", "_OSAtomicCompareAndSwap32" },
+		};
+		char plain[64];
+		snprintf(plain, sizeof plain, "%s", name);
+		char *barrier = strstr(plain, "Barrier");
+		if (barrier) *barrier = 0;
+		for (int i = 0; i < 3; i++) if (!strcmp(plain, same[i][0])) return fastlibc_code_for(same[i][1], stub);
+		return fastlibc_code_for(plain, stub);
+	}
+	if (is_rounded_math(name)) {
+		if (playing_cs16) return !strcmp(name, "_sin") || !strcmp(name, "_cos") ? cached_math(name[1] == 'c', stub) : 0;
+		if (!strncmp(name, "_sin", 4) || !strncmp(name, "_cos", 4)) return small_angles(name, fallback);
+	}
 	return fastlibc_code_for(name, stub);
 }
 
 // The guest code for a host function, or 0. stub makes a host stub; the caller holds its lock.
 g32 fastlibc_code_for(const char *name, g32 (*stub)(struct hfn *))
 {
-	if (!strcmp(name, "_sin")) return cached_math(0, stub);
-	if (!strcmp(name, "_cos")) return cached_math(1, stub);
 	if (!strcmp(name, "___maskrune") && stub) return cached_maskrune(stub);
 	if (!strcmp(name, "_mbstowcs") && stub) return cached_mbstowcs(stub);
 	if (!strcmp(name, "_tolower") || !strcmp(name, "___tolower") || !strcmp(name, "_toupper") || !strcmp(name, "___toupper")) {
@@ -281,7 +349,7 @@ static int sincos_test(void)
 		0xf2, 0x0f, 0x11, 0x40, 0x10,			// movsd %xmm0, 16(%eax)
 		0xc9, 0xc3,					// leave; ret
 	};
-	g32 page = low_pages(4096, PROT_READ | PROT_WRITE | PROT_EXEC), slow = page, fast = page + 256, data = page + 1024;
+	g32 page = low_pages(8192, PROT_READ | PROT_WRITE | PROT_EXEC), slow = page, fast = page + 256, data = page + 4096;	// a write to a page with code is slow
 	memcpy(G2H(slow), site, sizeof site), memcpy(G2H(fast), site, sizeof site);
 	if (patch_sincos(fast, 256) != 1) return fprintf(stderr, "fastlibc: the fsincos was not found\n"), 0;
 	uint64_t s = 88172645463325252u;
@@ -309,6 +377,7 @@ static int sincos_test(void)
 
 int fastlibc_test(void)
 {
+	if (!pthread_test()) return 0;
 	enum { SIZE = 1024, RUNS = 200000 };
 	g32 page = low_pages(8192, PROT_READ | PROT_WRITE);
 	mprotect(G2H(page + 4096), 4096, PROT_NONE);		// reading past the end shows
@@ -368,7 +437,34 @@ int fastlibc_test(void)
 		memcpy(bits, &x, 8);
 		gcallv(trig[k & 1], 2, bits, &y);
 		double expect = k & 1 ? cos(x) : sin(x);
-		if (memcmp(&y, &expect, 8)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
+		int64_t have, need;
+		memcpy(&have, &y, 8), memcpy(&need, &expect, 8);
+		if (have != need && (playing_cs16 || have - need > 2 || need - have > 2)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
+	}
+	// The exact functions, and the others to a unit of a float's last place
+	static const struct { const char *name; float (*one)(float), (*two)(float, float); int exact; } math[] = {
+		{ "_floorf", floorf, NULL, 1 }, { "_ceilf", ceilf, NULL, 1 }, { "_fmodf", NULL, fmodf, 1 }, { "_fminf", NULL, fminf, 1 }, { "_fmaxf", NULL, fmaxf, 1 },
+		{ "_sinf", sinf, NULL, 0 }, { "_cosf", cosf, NULL, 0 }, { "_asinf", asinf, NULL, 0 }, { "_acosf", acosf, NULL, 0 }, { "_atan2f", NULL, atan2f, 0 },
+	};
+	for (int i = 0; i < RUNS; i++) {
+		static g32 fn[sizeof math / sizeof *math];
+		const unsigned k = RND(sizeof math / sizeof *math);
+		if (!fn[k]) fn[k] = host_lookup(math[k].name);
+		uint32_t a[2] = { (uint32_t)(random_bits(&s) >> 32), (uint32_t)(random_bits(&s) >> 32) };
+		for (int j = 0; j < 2; j++) if (RND(3)) {
+			static const float known[] = { 0, -0.f, 1, -1, INFINITY, NAN };
+			const float f = RND(8) ? ((int)a[j]) * (RND(2) ? 0x1p-31f : 0x1p-20f) : known[RND(6)];
+			memcpy(&a[j], &f, 4);
+		}
+		float x, z;
+		memcpy(&x, &a[0], 4), memcpy(&z, &a[1], 4);
+		double answer;
+		gcallv(fn[k], 2, a, &answer);
+		const float got = (float)answer, want = math[k].one ? math[k].one(x) : math[k].two(x, z);
+		int32_t g, w;
+		memcpy(&g, &got, 4), memcpy(&w, &want, 4);
+		if (g != w && !(got != got && want != want) && (math[k].exact || playing_cs16 || g - w > 1 || w - g > 1))
+			BAD("%s(%a, %a) is %a, not %a", math[k].name, x, z, got, want);
 	}
 	// Names that mostly agree, in both cases and with any other bytes, up to the page's end.
 	g32 no_case = host_lookup("_strcasecmp"), no_case_n = host_lookup("_strncasecmp");

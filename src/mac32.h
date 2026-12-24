@@ -29,6 +29,9 @@ void low_describe(g32 a);				// crash reports: what is at a				// main program m
 uint32_t low_block_len(g32 a);				// its length, 0 if a is not one
 g32 gmalloc(uint32_t n);
 g32 gcalloc(uint32_t n, uint32_t sz);
+g32 gmalloc_refill(uint32_t n);			// malloc and free for 32-bit code that could not do it itself
+void gfree_spill(g32 p);
+void heap_thread_ends(g32 cache);
 g32 grealloc(g32 p, uint32_t n);
 g32 gmemalign(uint32_t align, uint32_t n);
 void gfree(g32 p);
@@ -51,7 +54,7 @@ void cpu_init(void);
 void guestprof_start(void);	// diagnostic: MAC32_GUEST_PROFILE
 extern int guestprof_on;
 const char *guestprof_note(const char *call);
-void guestprof_from(g32 ret);
+void guestprof_from(uint32_t *args, uint32_t idx, const char *name);
 void guestprof_frame(void);
 // names the host work in progress for the profile; returns what it replaces
 static inline const char *guestprof_enter(const char *call) { return __builtin_expect(guestprof_on, 0) ? guestprof_note(call) : 0; }
@@ -70,9 +73,9 @@ static inline int on_main_thread(void)
 	return pthread_main_np();
 #endif
 }
-enum { GUEST_KEYS = 1024 };		// thread values a guest program can have
+enum { GUEST_KEYS = 1024, SELF_WORD = 0, HEAP_WORD, FIRST_KEY };	// thread values a guest program can have; two are Mac32's own
 g32 cpu_stack_words(void);		// see cpu.c
-uint32_t *cpu_thread_words(void);	// this thread's; word 0 is its pthread_self
+uint32_t *cpu_thread_words(void);	// this thread's
 void cpu_clear_words(uint32_t key);	// in every thread
 void cpu_thread_init(uint32_t stack_size);	// give this host thread a guest stack
 uint64_t gcall(g32 fn, int nargs, ...);

@@ -41,6 +41,9 @@ for at, info in relocs:
 # The table address MEMO of guest/fastlibc.c, to be filled in when the code is loaded.
 memo = [i for i in range(len(code)-3) if struct.unpack_from('<I', code, i)[0] == 0x5eed0000]
 assert memo and code.count(b'\xed\x5e') == len(memo), 'an offset was folded into MEMO'
+# The same for THREADS.
+threads = [i for i in range(len(code)-3) if struct.unpack_from('<I', code, i)[0] == 0x5eec0000]
+assert threads and code.count(b'\xec\x5e') == len(threads), 'an offset was folded into THREADS'
 syms = []
 for i in range(nsyms):
     strx, typ, sect, desc, val = struct.unpack_from('<IBBhI', b, symoff+i*12)
@@ -59,5 +62,6 @@ for o, n in syms:
 out.append('};')
 out.append('static const unsigned fastlibc_fixups[] = { %s };' % ', '.join(map(str, fixups)))
 out.append('static const unsigned fastlibc_memo[] = { %s };' % ', '.join(map(str, memo)))
+out.append('static const unsigned fastlibc_threads[] = { %s };' % ', '.join(map(str, threads)))
 (root/'src/fastlibc.h').write_text('\n'.join(out)+'\n')
 print(len(code), 'bytes', [n for _, n in syms])

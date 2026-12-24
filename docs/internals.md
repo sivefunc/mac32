@@ -23,6 +23,14 @@ the overview.
   `__builtin_frame_address`.
 - A host `pthread_exit` inside a 32-bit call hangs Rosetta; the guest's version
   jumps back to the start of its thread.
+- 32-bit code knows its thread by its stack pointer (`cpu_stack_words` in
+  `src/cpu.c`). With it `guest/fastlibc.c` takes and releases mutexes nobody
+  waits for, reads thread values, and gives out and takes back small heap blocks
+  from a cache each thread has (`src/lowmem.c`), all without a mode switch. A
+  mutex lives in the guest's own object (`struct gmutex` in `src/pthread.c`). The
+  host does the waiting and everything unusual.
+- A write to a page that holds 32-bit code makes Rosetta translate the page
+  again. Keep data off such pages.
 
 ## Memory below 4 GB
 
@@ -180,6 +188,22 @@ neighbors overlap by one pixel.
 - This build runs a script's `wait` commands at once. Steps that need time must
   come from key presses.
 
+- The library Source plays MP3 files with loads its decoder,
+  `bin/osx32/mssmp3.asi`, by itself. `patches/miles_mp3.c` runs its transforms as
+  SSE2.
+- Sines, angles and the like come from `guest/fastlibc.c`. They are rounded more
+  exactly than the host's, so the last bit of a float can differ. Counter-Strike
+  1.6 gets the host's.
+
+## Team Fortress 2
+
+- The Mac programs are from January 2024, but Steam delivers today's data with
+  them. The shader files (`.vcs`) no longer fit: letters and panels get black
+  boxes. Files of 2018 fit, from depot 241, manifest 6310444888016651523 (see
+  Counter-Strike: Source). They are not part of Mac32: put its `shaders` folder in
+  a folder of any name in `tf/custom`.
+- With `-insecure` it starts without contacting VAC-secured servers.
+
 ## Finding problems
 
 | Setting | Effect |
@@ -188,7 +212,7 @@ neighbors overlap by one pixel.
 | `MAC32_FRAMESTATS=1` | Prints frame times every five seconds, in every OpenGL game |
 | `MAC32_FRAMECSV=<file>` | With `MAC32_FRAMESTATS=1`: the time of every frame |
 | `MAC32_GL_BATCH_STATS=1` | What was recorded, joined and sent, every two seconds |
-| `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name |
+| `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name with their callers, and counts of its calls to the host |
 | `MAC32_GUEST_PROFILE_DRAWING=1` | The same for the thread that shows the frames (Source has one of its own) |
 
 A crash report shows the last 32 host calls of the thread and the guest's call
