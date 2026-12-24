@@ -13,5 +13,6 @@ struct siface {
 	const char *cls, *version;
 	int n;
 	const struct smethod *m;	// JSON order; slots are found at runtime
+	int measured;		// an older version: only slots the game's own wrappers show
 };
 extern const struct siface steam_ifaces[];

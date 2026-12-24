@@ -74,11 +74,11 @@ static const struct legacy legacy_ifaces[] = {
 		"GetISteamParentalSettings", NULL } },
 	{ 0 }
 };
-// methods only old versions have
+// methods only old versions have, or that had another signature
 static const struct smethod legacy_extra[] = {
 	{ "EnableHeartbeats", NULL, "v:oB", 0, -1 }, { "SetHeartbeatInterval", NULL, "v:oi", 0, -1 },
 	{ "ForceHeartbeat", NULL, "v:o", 0, -1 }, { "RunFrame", NULL, "v:o", 0, -1 },
-	{ "GetIPCCallCount", NULL, "u:o", 0, -1 },
+	{ "GetIPCCallCount", NULL, "u:o", 0, -1 }, { "GetPublicIP", NULL, "u:o", 0, -1 },
 	{ "DEPRECATED_GetISteamUnifiedMessages", NULL, "o:oiip", 3, -1 },
 	{ NULL }
 };
@@ -105,12 +105,12 @@ static const struct siface *legacy_iface(const char *version)
 		for (int k = 0; k < n; k++) {
 			const char *want = lg->names[k];
 			const struct smethod *src = NULL;
+			for (int j = 0; legacy_extra[j].name && !src; j++) if (!strcmp(legacy_extra[j].name, want)) src = &legacy_extra[j];
 			for (int j = 0; j < from->n && !src; j++) {
 				const char *have = from->m[j].name;
 				size_t wl = strlen(want);
 				if (!strcmp(have, want) || (!strncmp(have, want, wl) && !strcmp(have + wl, "_DEPRECATED"))) src = &from->m[j];
 			}
-			for (int j = 0; legacy_extra[j].name && !src; j++) if (!strcmp(legacy_extra[j].name, want)) src = &legacy_extra[j];
 			m[k] = src ? *src : (struct smethod){ want, NULL, "X:o", 0, -1 };
 			m[k].name = want;
 			m[k].flat = NULL;
@@ -122,6 +122,26 @@ static const struct siface *legacy_iface(const char *version)
 		return made[L] = in;
 	}
 	return NULL;
+}
+
+// Was the game's own libsteam_api built with this interface version?
+static int game_api_has(const char *version)
+{
+	static uint8_t *api;
+	static size_t size;
+	for (uint32_t i = 0; !api && i < macho_image_count(); i++) {
+		const char *path = macho_image_name(i), *base = path ? strrchr(path, '/') : NULL;
+		if (!path || strcmp(base ? base + 1 : path, "libsteam_api.dylib")) continue;
+		FILE *f = fopen(path, "rb");
+		if (!f) break;
+		fseek(f, 0, SEEK_END);
+		size = (size_t)ftell(f);
+		rewind(f);
+		api = malloc(size);
+		if (fread(api, 1, size, f) != size) size = 0;
+		fclose(f);
+	}
+	return api && memmem(api, size, version, strlen(version) + 1) != NULL;
 }
 
 static const struct siface *find_iface(const char *version)
@@ -147,10 +167,10 @@ static const struct siface *find_iface(const char *version)
 		fprintf(stderr, "[mac32] steam: %s is newer than our tables; using %s's methods\n", version, best->version);
 		return best;
 	}
-	// Older than our tables: most interfaces only ever gained methods at the
-	// end, so the nearest newer layout begins with the older one. Copy it
-	// under the old name, with SDK-order slots (the game's own wrappers, if
-	// any, describe a different version).
+	// Older than our tables: take the names and signatures of the nearest
+	// newer version. If the game's libsteam_api was built with this very
+	// version, its wrappers give the slots. Otherwise assume the older layout
+	// is the start of the newer one, as most interfaces only gained methods.
 	const struct siface *next = NULL;
 	for (const struct siface *i = steam_ifaces; i->cls; i++)
 		if (!strncmp(i->version, version, pl) && strlen(i->version) > pl &&
@@ -162,10 +182,11 @@ static const struct siface *find_iface(const char *version)
 	static int nolder;
 	for (int i = 0; i < nolder; i++) if (!strcmp(older[i].version, version)) return &older[i];
 	if (nolder == 32) return NULL;
+	int own = game_api_has(version);
 	struct smethod *m = calloc((size_t)next->n, sizeof *m);
-	for (int k = 0; k < next->n; k++) { m[k] = next->m[k]; m[k].flat = NULL; m[k].slot = k; }
-	older[nolder] = (struct siface){ next->cls, strdup(version), next->n, m };
-	fprintf(stderr, "[mac32] steam: %s is older than our tables; using the start of %s's methods\n", version, next->version);
+	for (int k = 0; k < next->n; k++) { m[k] = next->m[k]; if (!own) { m[k].flat = NULL; m[k].slot = k; } }
+	older[nolder] = (struct siface){ next->cls, strdup(version), next->n, m, own };
+	if (!own) fprintf(stderr, "[mac32] steam: %s is older than our tables; using the start of %s's methods\n", version, next->version);
 	return &older[nolder++];
 }
 
@@ -224,6 +245,32 @@ static int probe(g32 wrapper)
 	return probe_hit;
 }
 
+// Slot of wrapper SteamAPI_<class>_<method><suffix> in the game's library, or -1
+static int probe_named(const char *cls, const char *method, const char *suffix)
+{
+	char name[256];
+	size_t n = strlen(method);
+	static const char old[] = "_DEPRECATED";
+	if (n > sizeof old - 1 && !strcmp(method + n - (sizeof old - 1), old)) n -= sizeof old - 1;
+	snprintf(name, sizeof name, "_SteamAPI_%s_%.*s%s", cls, (int)n, method, suffix);
+	g32 w = macho_find_any(name);
+	return w && host_lookup(name) != w ? probe(w) : -1;
+}
+// Libraries from before the wrappers were renamed: no _DEPRECATED, and two
+// overloads (int first, then float) are called GetStat and GetStat0. Which is
+// which varies, but the overloads' slots are in order.
+static int probe_old_name(const struct siface *in, int k)
+{
+	const char *name = in->m[k].name;
+	int second = k > 0 && !strcmp(in->m[k - 1].name, name);
+	int pair = second || (k + 1 < in->n && !strcmp(in->m[k + 1].name, name));
+	int a = probe_named(in->cls, name, "");
+	if (!pair) return a;
+	int b = probe_named(in->cls, name, "0");
+	if (b < 0) return second ? -1 : a;
+	return second == (a < b) ? b : a;
+}
+
 struct layout { const struct siface *in; int n; const struct smethod **slot; g32 vtable; };
 static struct layout layouts[256];
 static int nlayouts;
@@ -267,6 +314,7 @@ static struct layout *layout_for(const struct siface *in)
 				if (idx >= 0) probed++;
 			}
 		}
+		if (idx < 0 && in->measured && (idx = probe_old_name(in, k)) >= 0) probed++;
 		if (idx < 0 && probed == 0 && m->slot < 0) idx = k;	// no wrappers in this game: JSON order
 		if (idx < 0 || idx >= PROBE_SLOTS) continue;
 		if (!slot[idx]) slot[idx] = m;
@@ -274,8 +322,9 @@ static struct layout *layout_for(const struct siface *in)
 	}
 	// methods the game's library has no wrapper for (SetTimelineGameMode...):
 	// JSON order is vtable order, so put one at its JSON position when that
-	// slot is free and a neighbour sits at its own JSON position too
-	for (int k = 0; probed && k < in->n && k < PROBE_SLOTS; k++) {
+	// slot is free and a neighbour sits at its own JSON position too. Not for
+	// an older version, which lacks some of the methods listed.
+	for (int k = 0; probed && !in->measured && k < in->n && k < PROBE_SLOTS; k++) {
 		const struct smethod *m = &in->m[k];
 		int placed = 0;
 		for (int j = 0; j < n && !placed; j++) placed = slot[j] == m;
