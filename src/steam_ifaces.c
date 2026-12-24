@@ -1103,6 +1103,7 @@ static const struct smethod m_SteamGameServer015[] = {
 	{ "CreateUnauthenticatedUserConnection", "SteamAPI_ISteamGameServer_CreateUnauthenticatedUserConnection", "l:o", 0, -1 },
 	{ "SendUserDisconnect_DEPRECATED", "SteamAPI_ISteamGameServer_SendUserDisconnect_DEPRECATED", "v:ol", 0, -1 },
 	{ "BUpdateUserData", "SteamAPI_ISteamGameServer_BUpdateUserData", "b:olpu", 0, -1 },
+	{ "InitGameServer", NULL, "b:ouuuuup", 0, 0 },
 };
 static const struct smethod m_SteamGameServerStats001[] = {
 	{ "RequestUserStats", "SteamAPI_ISteamGameServerStats_RequestUserStats", "l:ol", 0, -1 },
@@ -1787,7 +1788,7 @@ const struct siface steam_ifaces[] = {
 	{ "ISteamFriends", "SteamFriends017", 76, m_SteamFriends017 },
 	{ "ISteamFriends", "SteamFriends018", 78, m_SteamFriends018 },
 	{ "ISteamGameServer", "SteamGameServer014", 42, m_SteamGameServer014 },
-	{ "ISteamGameServer", "SteamGameServer015", 41, m_SteamGameServer015 },
+	{ "ISteamGameServer", "SteamGameServer015", 42, m_SteamGameServer015 },
 	{ "ISteamGameServerStats", "SteamGameServerStats001", 10, m_SteamGameServerStats001 },
 	{ "ISteamInput", "SteamInput005", 47, m_SteamInput005 },
 	{ "ISteamInput", "SteamInput006", 47, m_SteamInput006 },

@@ -812,9 +812,23 @@ static int rests(const struct smethod *m, void *fn, void *self, const char *name
 	return 0;
 }
 
+// ISteamGameServer::GetPublicIP returns a SteamIPAddress_t (20 bytes, the same on both
+// sides) through a hidden pointer, which comes before this and is popped by the method
+struct ip_address { uint8_t bytes[20]; };
+static void public_ip(struct hfn *h, uint32_t *args, struct hres *r)
+{
+	void *self = hobj_unwrap(args[1]);
+	struct ip_address (*fn)(void *) = (*(void ***)self)[h->size];
+	*(struct ip_address *)G2H(args[0]) = fn(self);
+	r->rax = args[0];
+	r->flags |= F_POP4;
+}
+
 static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 {
 	const struct smethod *m = h->ctx;
+	// version 012 returned a plain number instead
+	if (m->sig[0] == 'X' && !strcmp(m->name, "GetPublicIP") && !strstr(h->name, "SteamGameServer012")) { public_ip(h, args, r); return; }
 	if (strchr(m->sig, 'X') && !strstr(h->name, "SteamMatchMakingServers"))
 		die("Steam method %s is not bridged yet (signature %s)", h->name, m->sig);
 	void *self = hobj_unwrap(args[0]);
