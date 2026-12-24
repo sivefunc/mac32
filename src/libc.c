@@ -11,6 +11,7 @@
 #include <sys/time.h>
 #include <sys/sysctl.h>
 #include <mach/mach_time.h>
+#include <mach-o/dyld.h>
 #include <os/lock.h>
 
 // ---- guest FILE ----------------------------------------------------------
@@ -81,11 +82,32 @@ static void init_sF(g32 a)
 	gfile_bind(a + 2 * GFILE_SIZE, stderr);
 }
 
+// Source links a pair of shaders when it first draws with it, a pause. At the
+// start it links those listed in glbaseshaders_osx.cfg, a file meant to come with
+// the game, but no Half-Life 2 has it. Mac32 brings one (tools/shader-list.py).
+static FILE *shipped_shader_list(const char *path)
+{
+	static const char list[] = "/glbaseshaders_osx.cfg";
+	size_t n = strlen(path);
+	if (n < sizeof list || strcmp(path + n - (sizeof list - 1), list) || !strstr(path, "/Half-Life 2/")) return NULL;
+	char own[4096];
+	uint32_t room = sizeof own;
+	if (_NSGetExecutablePath(own, &room)) return NULL;
+	for (int up = 0; up < 2; up++) {			// Contents/MacOS/mac32
+		char *slash = strrchr(own, '/');
+		if (!slash) return NULL;
+		*slash = 0;
+	}
+	if (strlcat(own, "/Resources/half-life-2-shaders.cfg", sizeof own) >= sizeof own) return NULL;
+	return fopen(own, "r");
+}
+
 uint32_t files_created;
 static void t_fopen(uint32_t *args, struct hres *r)
 {
 	FILE *f = fopen(G2H(A(0)), G2H(A(1)));
 	if (*(char *)G2H(A(1)) != 'r') files_created++;
+	else if (!f) f = shipped_shader_list(G2H(A(0)));
 	if (!f) LOG("fopen(%s, %s): %s\n", (char *)G2H(A(0)), (char *)G2H(A(1)), strerror(errno));	// with -v
 	RET(gfile_new(f));
 }

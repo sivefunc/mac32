@@ -224,9 +224,16 @@ neighbors overlap by one pixel.
   written ranges are told, and only maps. Do not send the data with
   `glBufferSubData` instead: that is far slower.
 - A pair of shaders is linked when it is first drawn with, which takes up to
-  tens of milliseconds. Source writes the pairs it used to `glshaders.cfg` when
-  it quits and links them while it loads the next time, so measure stutters in a
-  second run, and end the first one with `quit` or `timedemoquit`.
+  tens of milliseconds. At its start Source links the pairs listed in
+  `glbaseshaders_osx.cfg` (meant to ship with a game, but these have none) and in
+  `glshaders.cfg`, which it writes when it quits. Mac32 hands it
+  `tools/half-life-2-shaders.cfg` as the first one, so a first run is as smooth as
+  a later one. The list was collected in all campaign maps. To add pairs, merge a
+  `glshaders.cfg` into it with `tools/shader-list.py`.
+- `patches/source2024_textures.c` makes pages of letters, new textures and the
+  search for known drawing states fast. They happen in the middle of play.
+- A demo loads a model when it is first seen, a real map before it starts. So a
+  part of the slow frames in a demo does not exist in play.
 - This build runs a script's `wait` commands at once. Steps that need time must
   come from key presses.
 
