@@ -27,9 +27,51 @@ static void t_glShaderSource(uint32_t *args, struct hres *r)
 	glShaderSource(A(0), (GLsizei)A(1), (const GLchar *const *)s, A(3) ? G2H(A(3)) : NULL);
 	free(s);
 }
+// Source compiles every shader near a listed pair at its start, 7500 for the 700
+// pairs of Half-Life 2, and never draws with most of them. When Mac32 brought the
+// list, a shader is compiled when it first goes into a pair. It is reported as
+// compiled before: these come from the game's own translator, and Source only
+// notes a failure.
+int late_shaders;
+enum { LATE_MAX = 1 << 17 };
+static uint8_t late[LATE_MAX];			// by handle: asked for, not compiled yet
+static int is_late(uint32_t shader) { return shader < LATE_MAX && late[shader]; }
+static void compile_late(uint32_t shader)
+{
+	if (!is_late(shader)) return;
+	late[shader] = 0;
+	glCompileShaderARB((GLhandleARB)(uintptr_t)shader);
+}
+static void t_glCompileShaderARB(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	if (late_shaders && A(0) && A(0) < LATE_MAX) late[A(0)] = 1;
+	else glCompileShaderARB((GLhandleARB)(uintptr_t)A(0));
+}
+static void t_glAttachObjectARB(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	compile_late(A(1));
+	glAttachObjectARB((GLhandleARB)(uintptr_t)A(0), (GLhandleARB)(uintptr_t)A(1));
+}
+static void t_glDeleteObjectARB(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	if (A(0) < LATE_MAX) late[A(0)] = 0;
+	glDeleteObjectARB((GLhandleARB)(uintptr_t)A(0));
+}
+static void t_glGetObjectParameterivARB(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	GLint *to = G2H(A(2));
+	if (is_late(A(0)) && A(1) == GL_OBJECT_COMPILE_STATUS_ARB) *to = GL_TRUE;
+	else if (is_late(A(0)) && A(1) == GL_OBJECT_INFO_LOG_LENGTH_ARB) *to = 0;
+	else glGetObjectParameterivARB((GLhandleARB)(uintptr_t)A(0), A(1), to);
+}
 static void t_glShaderSourceARB(uint32_t *args, struct hres *r)
 {
 	(void)r;
+	compile_late(A(0));			// from the source it had
 	const void **s = ptrs(A(2), (int)A(1));
 	glShaderSourceARB((GLhandleARB)(uintptr_t)A(0), (GLsizei)A(1), (const GLcharARB **)s, A(3) ? G2H(A(3)) : NULL);
 	free(s);
@@ -300,6 +342,8 @@ static struct hfn gls[] = {
 	G("_gluPickMatrix", gluPickMatrix, "v:ddddp"),
 	G("_gluErrorString", gluErrorString, "S:u"), G("_gluGetString", gluGetString, "S:u"),
 	R("_glShaderSource", t_glShaderSource), R("_glShaderSourceARB", t_glShaderSourceARB),
+	R("_glCompileShaderARB", t_glCompileShaderARB), R("_glAttachObjectARB", t_glAttachObjectARB),
+	R("_glDeleteObjectARB", t_glDeleteObjectARB), R("_glGetObjectParameterivARB", t_glGetObjectParameterivARB),
 	R("_glMultiDrawElements", t_glMultiDrawElements), R("_glMultiDrawElementsEXT", t_glMultiDrawElements),
 	R("_glTransformFeedbackVaryingsEXT", t_glTransformFeedbackVaryingsEXT),
 	R("_glGetAttachedObjectsARB", t_glGetAttachedObjectsARB),

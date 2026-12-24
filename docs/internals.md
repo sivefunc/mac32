@@ -230,6 +230,11 @@ neighbors overlap by one pixel.
   `tools/half-life-2-shaders.cfg` as the first one, so a first run is as smooth as
   a later one. The list was collected in all campaign maps. To add pairs, merge a
   `glshaders.cfg` into it with `tools/shader-list.py`.
+- For each listed pair Source also compiles all relatives of its two shaders, 7500 in
+  all. With Mac32's list a shader is compiled only when it goes into a pair
+  (`late_shaders` in `src/gl_special.c`): the list then costs about 3 seconds at
+  the start instead of 15. A game that gets no list from Mac32 compiles at once,
+  or the wait would move into play.
 - `patches/source2024_textures.c` makes pages of letters, new textures and the
   search for known drawing states fast. They happen in the middle of play.
 - A demo loads a model when it is first seen, a real map before it starts. So a

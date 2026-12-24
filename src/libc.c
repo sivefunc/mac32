@@ -85,6 +85,7 @@ static void init_sF(g32 a)
 // Source links a pair of shaders when it first draws with it, a pause. At the
 // start it links those listed in glbaseshaders_osx.cfg, a file meant to come with
 // the game, but no Half-Life 2 has it. Mac32 brings one (tools/shader-list.py).
+extern int late_shaders;		// gl_special.c
 static FILE *shipped_shader_list(const char *path)
 {
 	static const char list[] = "/glbaseshaders_osx.cfg";
@@ -99,7 +100,9 @@ static FILE *shipped_shader_list(const char *path)
 		*slash = 0;
 	}
 	if (strlcat(own, "/Resources/half-life-2-shaders.cfg", sizeof own) >= sizeof own) return NULL;
-	return fopen(own, "r");
+	FILE *f = fopen(own, "r");
+	late_shaders = f != NULL;
+	return f;
 }
 
 uint32_t files_created;
