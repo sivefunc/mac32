@@ -603,7 +603,7 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 	}
 	if (!strcmp(selname, "makeCurrentContext") && [target isKindOfClass:[NSOpenGLContext class]]) {
 		[(NSOpenGLContext *)target makeCurrentContext];
-		gl_last_context = CGLGetCurrentContext();
+		gl_made_current(CGLGetCurrentContext());
 		if (gl_last_context && playing_cs16) {
 			GLint enabled = 0;
 			if (CGLIsEnabled(gl_last_context, kCGLCEMPEngine, &enabled) == kCGLNoError && !enabled) {

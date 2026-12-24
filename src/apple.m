@@ -349,7 +349,7 @@ KEY(kCFProxyPortNumberKey) KEY(kCFProxyTypeAutoConfigurationURL) KEY(kCFProxyTyp
 KEY(kCFProxyTypeKey) KEY(kCFProxyTypeNone) KEY(kCFProxyUsernameKey)
 #define DKEY(sym) D("_" #sym, 4, init_##sym)
 
-static int w_CGLSetCurrentContext(CGLContextObj c) { if (c) gl_last_context = c; return CGLSetCurrentContext(c); }
+static int w_CGLSetCurrentContext(CGLContextObj c) { gl_made_current(c); return CGLSetCurrentContext(c); }
 
 static struct hfn apple[] = {
 	// CoreFoundation

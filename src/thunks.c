@@ -308,8 +308,21 @@ void print_recent_calls(void)
 // OpenGL with no context current on this thread. Old NSOpenGLView made its
 // context current whenever it drew, and it stayed current, so programs (Celestia)
 // make it current on one thread and draw from another. Stand in with the
-// context the program last made current.
+// context the program last made current. It is kept alive: Source deletes its
+// textures after its context when it quits.
 void *gl_last_context;
+void gl_made_current(void *context)
+{
+	static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+	if (!context || context == gl_last_context) return;
+	pthread_mutex_lock(&lock);
+	void *before = gl_last_context;
+	if (context != before) {
+		gl_last_context = CGLRetainContext(context);
+		if (before) CGLReleaseContext(before);
+	}
+	pthread_mutex_unlock(&lock);
+}
 static void gl_adopt_context(const char *name)
 {
 	static int said;
