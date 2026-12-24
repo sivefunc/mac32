@@ -187,6 +187,21 @@ static void t_glDeleteBuffersARB(uint32_t *args, struct hres *r)
 	forget_buffers((GLsizei)A(0), G2H(A(1)));
 	glDeleteBuffersARB((GLsizei)A(0), G2H(A(1)));
 }
+// Making a name waits for OpenGL's own thread, a stall when a game makes buffers
+// while it draws. Names are free, so many are made at once and handed out.
+static void t_glGenBuffers(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	static GLuint ready[1024];
+	static int left;
+	int n = (int)A(0);
+	GLuint *names = G2H(A(1));
+	if (n < 0 || n > 64 || !binding_known(GL_ARRAY_BUFFER)) { glGenBuffers(n, names); return; }
+	for (int i = 0; i < n; i++) {
+		if (!left) { glGenBuffers(1024, ready); left = 1024; }
+		names[i] = ready[1024 - left--];
+	}
+}
 static g32 shadow_map(GLenum target, void *host, uint32_t off, uint32_t size, int read, int write, int explicit_flush)
 {
 	if (!host) return 0;
@@ -297,6 +312,7 @@ static struct hfn gls[] = {
 	R("_glBufferData", t_glBufferData), R("_glBufferDataARB", t_glBufferData),
 	R("_glBufferParameteriAPPLE", t_glBufferParameteriAPPLE), R("_glBindVertexArrayAPPLE", t_glBindVertexArrayAPPLE),
 	R("_glUnmapBuffer", t_glUnmapBuffer), R("_glUnmapBufferARB", t_glUnmapBuffer),
+	R("_glGenBuffers", t_glGenBuffers), R("_glGenBuffersARB", t_glGenBuffers),
 	R("_glDeleteBuffers", t_glDeleteBuffers), R("_glDeleteBuffersARB", t_glDeleteBuffersARB),
 	R("_glGetBufferPointerv", t_glGetBufferPointerv), R("_glGetBufferPointervARB", t_glGetBufferPointerv),
 };
