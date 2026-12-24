@@ -812,6 +812,41 @@ static int rests(const struct smethod *m, void *fn, void *self, const char *name
 	return 0;
 }
 
+// Team Fortress 2 has the names of all players filtered every frame. The answer for the
+// same text is kept for ten seconds or so, not for a fixed time, so that a full server's
+// names do not all become old in the same frame.
+static int filtered(const struct smethod *m, void *fn, void *self, const char *name, uint32_t *args, struct hres *r)
+{
+	enum { LONGEST = 96 };
+	static struct kept { void *self; uint32_t about[4], result; uint64_t until; char in[LONGEST], out[LONGEST]; } kept[256];
+	if (strcmp(m->name, "FilterText") || strcmp(m->sig, "i:oilppu") || !args[4] || !args[5] || !args[6]) return 0;
+	const char *in = G2H(args[4]);
+	char *out = G2H(args[5]);
+	size_t n = strnlen(in, LONGEST);
+	if (n == LONGEST) return 0;
+	uint32_t about[4] = { args[1], args[2], args[3], args[6] }, hash = 2166136261u;	// context, player, room for the answer
+	for (size_t i = 0; i < n; i++) hash = (hash ^ (uint8_t)in[i]) * 16777619u;
+	for (int i = 0; i < 4; i++) hash = (hash ^ about[i]) * 16777619u;
+	hash ^= hash >> 15;
+	struct kept *k = &kept[hash % 256];
+	uint64_t now = nanoseconds();
+	if (k->self == self && now < k->until && !memcmp(k->about, about, sizeof about) && !strcmp(k->in, in)) {
+		strcpy(out, k->out);
+		r->rax = k->result;
+		return 1;
+	}
+	struct kept made = { .self = self, .until = now + (8000 + hash / 256 % 4000) * 1000000ull };
+	memcpy(made.about, about, sizeof about);
+	memcpy(made.in, in, n + 1);			// before the call: `out` may be the same place
+	call_sig(fn, m->sig, name, args, r);
+	size_t got = strnlen(out, args[6]);
+	if (got >= LONGEST || got == args[6]) return 1;
+	memcpy(made.out, out, got + 1);
+	made.result = (uint32_t)r->rax;
+	*k = made;
+	return 1;
+}
+
 // ISteamGameServer::GetPublicIP returns a SteamIPAddress_t (20 bytes, the same on both
 // sides) through a hidden pointer, which comes before this and is popped by the method
 struct ip_address { uint8_t bytes[20]; };
@@ -846,6 +881,7 @@ static void steam_method(struct hfn *h, uint32_t *args, struct hres *r)
 		if (generic) keep_interface(self, args[1], args[2], ver, (g32)r->rax);
 		return;
 	}
+	if (m->name[0] == 'F' && on_main_thread() && filtered(m, fn, self, h->name, args, r)) return;
 	int q = on_main_thread() ? question_of(m) : -1;
 	if (q >= 0) { ask_or_remember((enum question)q, fn, m, self, h->name, args, r); return; }
 	if (on_main_thread() && m->name[0] == 'G' && !strcmp(m->name, "GetImageRGBA") && picture_here(self, args, r)) return;
