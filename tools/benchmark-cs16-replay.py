@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure frame pacing while playing a CS 1.6 demo, at normal speed or, with --frames, as a timedemo.
+"""Measure frame pacing while playing a CS 1.6 or Half-Life demo, at normal speed or, with --frames, as a timedemo.
 
 A timedemo draws each recorded frame once, as fast as it can, so two builds can be
 compared over exactly the same frames."""
@@ -34,8 +34,9 @@ recording = args.recording.expanduser().resolve()
 if not recording.is_file():
     parser.error(f'recording does not exist: {recording}')
 # GoldSrc playdemo accepts the demo basename from the game directory.
-if recording.parent.name != 'cstrike':
-    parser.error('recording must be in the installed cstrike directory')
+installed = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life'
+if recording.parent not in ((installed/'cstrike').resolve(), (installed/'valve').resolve()):
+    parser.error(f'recording must be installed directly in cstrike or valve of {installed}')
 if not re.fullmatch(r'[A-Za-z0-9_-]+', recording.stem):
     parser.error('recording name must contain only letters, digits, underscores, and hyphens')
 log = (args.output/'replay.log').resolve()
@@ -43,14 +44,11 @@ frames = (args.output/'replay.csv').resolve()
 results_path = args.output/'results.json'
 for path in (log, frames, results_path):
     path.unlink(missing_ok=True)
-env = dict(os.environ, MOD='cstrike', MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
+env = dict(os.environ, MOD=recording.parent.name, MAC32_FRAMESTATS='1', MAC32_FRAMECSV=str(frames))
 if args.engine:
     env['MAC32_ENGINE'] = str(args.engine.resolve())
 cmd = [str(root/'bin/mac32'), 'run', '--log', str(log), 'Half-Life', '-windowed' if args.windowed else '-fullscreen', '-width', str(args.width), '-height', str(args.height), '-nomsaa',
        '+fps_override', '1', '+fps_max', str(args.fps_max), '+timedemo' if args.frames else '+playdemo', recording.stem]
-installed_cstrike = Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike'
-if recording.parent != installed_cstrike.resolve():
-    parser.error(f'recording must be installed directly in {installed_cstrike}')
 process = subprocess.Popen(cmd, env=env, cwd=recording.parent)
 try:
     # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
@@ -60,7 +58,7 @@ try:
     map_re = re.compile(r'Server\s+#\s*\d+|Server tried to send invalid command', re.I)
     error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.I)
     playback_seen = False
-    map_seen = False
+    map_seen = recording.parent.name == 'valve'  # a single-player recording names no server
     while time.monotonic() < deadline:
         if process.poll() is not None:
             raise RuntimeError(f'Game exited before demo playback; see {log}')
