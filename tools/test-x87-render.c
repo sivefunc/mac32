@@ -1019,15 +1019,6 @@ static void t_HUD_ProcessPlayerState(void)
 	ints(OUT, 0x154 / 4), ints(sym(&cl, "_iOnTrain") + 4 * n, 1);
 	ints(global(&cl, 0xf419c), 1), ints(global(&cl, 0xf4014), 1), ints(global(&cl, 0xf4018), 1), ints(global(&cl, 0xf4238), 1);
 }
-static void t_PVSNode(void)
-{
-	world();
-	*U(global(&hw, 0x1862dc)) = 5;
-	for (g32 n = 0; n < NNODES; n++) *U(NODES + 0x40 * n + 4) = below(8) ? 5 : 4, *U(NODES + 0x40 * n) = 0;
-	*U(NODES + 0x40 * NNODES + 4) = 5, *I(NODES + 0x40 * NNODES) = -1 - (int)below(3);
-	for (int k = 0; k < 3; k++) F(A)[k] = coord_in(WORLD / 2), F(A)[3 + k] = F(A)[k] + uniform(0, 100);
-	ARGS(NODES, A, A + 12);
-}
 static void t_studioapi_GetViewInfo(void)
 {
 	anything(g_r_origin, 12), anything(g_vup, 12), anything(g_vright, 12), anything(g_vpn, 12);
@@ -1265,7 +1256,7 @@ static const struct test {
 	{ "__ZN20CStudioModelRenderer16StudioSlerpBonesEPA4_fPA3_fS1_S3_f", t_StudioSlerpBones, NOTHING, &cl, 0 },
 	T(tri_GL_Color4f, NOTHING), T(PM_HullPointContents, INT), T(PM_RecursiveHullCheck, INT), T(EV_PlayerTrace, NOTHING),
 	T(R_SetFrustum, NOTHING), T(GlowBlend, FLOAT), T(NET_GetFrameData, NOTHING),
-	T(PVSNode, INT), T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(BuildGlowShellVerts, NOTHING), T(tri_GL_Color4ub, NOTHING),
+	T(ScreenTransform, INT), T(R_LightStrength, NOTHING), T(R_LightLambert, NOTHING), T(R_StudioChrome, NOTHING), T(BuildGlowShellVerts, NOTHING), T(tri_GL_Color4ub, NOTHING),
 #define EXACTLY(f, r, img) { "_" #f, t_##f, r, img, 1 }
 	EXACTLY(VectorCompare, INT, &hw), EXACTLY(CL_AddStateToEntlist, NOTHING, &hw), EXACTLY(CL_SetSolidPlayers, NOTHING, &hw),
 	EXACTLY(CL_FindInterpolationUpdates, INT, &hw), EXACTLY(CL_IsDevOverviewMode, INT, &hw), EXACTLY(hudGetClientTime, FLOAT, &hw),

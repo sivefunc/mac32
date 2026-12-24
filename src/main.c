@@ -13,7 +13,7 @@
 #include <mach-o/dyld.h>
 #include <CoreFoundation/CoreFoundation.h>
 
-int verbose, playing_cs16;
+int verbose, playing_goldsrc;
 extern int trace_calls, unresolved_count;
 extern const char *trace_only;
 g32 g_argv, g_envp, g_apple, g_progname;
@@ -167,14 +167,14 @@ static void run_entry(g32 entry)
 
 static void *churn_thread(void *fn) { gcall((g32)(uintptr_t)fn, 1, 1); return NULL; }
 
-// The drawing changes in src/ are made for and tested with this one game.
-static int is_cs16(int n, char **v)
+// The drawing changes in src/ are made for and tested with these two games.
+static int is_goldsrc(int n, char **v)
 {
 	if (n < 1) return 0;
 	const char *leaf = strrchr(v[0], '/');
 	if (strcmp(leaf ? leaf + 1 : v[0], "hl_osx")) return 0;
-	for (int k = 1; k + 1 < n; k++) if (!strcmp(v[k], "-game")) return !strcmp(v[k + 1], "cstrike");
-	return 0;
+	for (int k = 1; k + 1 < n; k++) if (!strcmp(v[k], "-game")) return !strcmp(v[k + 1], "cstrike") || !strcmp(v[k + 1], "valve");
+	return 1;	// without -game it is Half-Life
 }
 extern int mac32_fast_present __attribute__((weak_import));	// present.c, a library of its own
 
@@ -202,8 +202,8 @@ int main(int argc, char **argv)
 		launcher_main();	// returns only if nothing was chosen
 		return 0;
 	}
-	playing_cs16 = selftest_gl || is_cs16(argc - i, argv + i);
-	if (&mac32_fast_present) mac32_fast_present = playing_cs16;
+	playing_goldsrc = selftest_gl || is_goldsrc(argc - i, argv + i);
+	if (&mac32_fast_present) mac32_fast_present = playing_goldsrc;
 	low_init();
 	cpu_init();
 	thunks_init();

@@ -308,7 +308,7 @@ g32 fastlibc_wrap(const char *name, g32 (*stub)(struct hfn *), g32 fallback)
 		return fastlibc_code_for(plain, stub);
 	}
 	if (is_rounded_math(name)) {
-		if (playing_cs16) return !strcmp(name, "_sin") || !strcmp(name, "_cos") ? cached_math(name[1] == 'c', stub) : 0;
+		if (playing_goldsrc) return !strcmp(name, "_sin") || !strcmp(name, "_cos") ? cached_math(name[1] == 'c', stub) : 0;
 		if (!strncmp(name, "_sin", 4) || !strncmp(name, "_cos", 4)) return small_angles(name, fallback);
 	}
 	return fastlibc_code_for(name, stub);
@@ -440,7 +440,7 @@ int fastlibc_test(void)
 		double expect = k & 1 ? cos(x) : sin(x);
 		int64_t have, need;
 		memcpy(&have, &y, 8), memcpy(&need, &expect, 8);
-		if (have != need && (playing_cs16 || have - need > 2 || need - have > 2)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
+		if (have != need && (playing_goldsrc || have - need > 2 || need - have > 2)) BAD("%s(%a) is %a, not %a", k & 1 ? "cos" : "sin", x, y, expect);
 	}
 	// The exact functions, and the others to a unit of a float's last place
 	static const struct { const char *name; float (*one)(float), (*two)(float, float); int exact; } math[] = {
@@ -465,7 +465,7 @@ int fastlibc_test(void)
 		const float got = (float)answer, want = math[k].one ? math[k].one(x) : math[k].two(x, z);
 		int32_t g, w;
 		memcpy(&g, &got, 4), memcpy(&w, &want, 4);
-		if (g != w && !(got != got && want != want) && (math[k].exact || playing_cs16 || g - w > 1 || w - g > 1))
+		if (g != w && !(got != got && want != want) && (math[k].exact || playing_goldsrc || g - w > 1 || w - g > 1))
 			BAD("%s(%a, %a) is %a, not %a", math[k].name, x, z, got, want);
 	}
 	static const struct { const char *name; double (*one)(double), (*two)(double, double); } doubles[] = {
@@ -486,7 +486,7 @@ int fastlibc_test(void)
 		const double want = doubles[k].one ? doubles[k].one(v[0]) : doubles[k].two(v[0], v[1]);
 		int64_t a, b;
 		memcpy(&a, &got, 8), memcpy(&b, &want, 8);
-		if (a != b && !(got != got && want != want) && (playing_cs16 || a - b > 2 || b - a > 2)) BAD("%s(%a, %a) is %a, not %a", doubles[k].name, v[0], v[1], got, want);
+		if (a != b && !(got != got && want != want) && (playing_goldsrc || a - b > 2 || b - a > 2)) BAD("%s(%a, %a) is %a, not %a", doubles[k].name, v[0], v[1], got, want);
 	}
 	// Names that mostly agree, in both cases and with any other bytes, up to the page's end.
 	g32 no_case = host_lookup("_strcasecmp"), no_case_n = host_lookup("_strncasecmp");

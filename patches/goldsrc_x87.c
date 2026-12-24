@@ -91,7 +91,6 @@ static const struct function engine[] = {
 	{ "_R_StudioChrome", 0x397e0, 0x2c0, 0 },
 	{ "_BuildGlowShellVerts", 0x36570, 0x230, 0 },
 	{ "_R_SetupGL", 0xc7f00, 0x7b0, 0 },
-	{ "_PVSNode", 0x2d8e0, 0xf0, 0 },
 	{ "_R_MarkLeaves", 0xd9290, 0x170, 0 },
 	{ "_R_DecalMPoly", 0xdc0f0, 0x140, 0 },
 	{ "_studioapi_GetViewInfo", 0x3fba0, 0x80, 0 },
@@ -328,7 +327,7 @@ static int apply_particles(struct image *img)
 
 const struct guest_patch patch_goldsrc_x87_engine = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = 1,
 	.game = "GoldSrc",
 	.what = "x87 drawing code as SSE2",
 	.apply = apply_engine,
@@ -342,7 +341,7 @@ const struct guest_patch patch_goldsrc_x87_client = {
 };
 const struct guest_patch patch_goldsrc_x87_particles = {
 	.library = "particleman.dylib",
-	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc", .cs16_only = 1,
+	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc", .tested_games = 1,
 	.game = "Half-Life",
 	.what = "x87 smoke and particle code as SSE2",
 	.apply = apply_particles,

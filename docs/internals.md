@@ -117,10 +117,11 @@ the overview.
   (`guest/cxxrt/build.sh`). `guest/rtstring.c` and `guest/iostream.cpp` match the
   memory layout of GCC 4's strings and streams, which programs partly inline.
 
-## Counter-Strike 1.6
+## Counter-Strike 1.6 and Half-Life
 
 Patches in `patches/` run only on the library build whose SHA-256 they name, and
-those marked `cs16_only` only when the engine is started with `-game cstrike`.
+those marked `tested_games` only in Counter-Strike 1.6 and Half-Life, not in
+other mods, which share the engine.
 `src/patches.c` lists them in the order they must be applied.
 
 - **Drawing** (`src/gl_batch.c`): immediate-mode calls are recorded by 32-bit
@@ -144,6 +145,9 @@ those marked `cs16_only` only when the engine is started with `-game cstrike`.
 - **Waiting for the server** (`patches/goldsrc_pending.c`): the engine remembers
   64 unconfirmed commands and stops predicting beyond that, so frames are spaced
   out before it gets there. It does nothing while a demo plays.
+
+The two games share the engine but have client and server libraries of their own,
+so what `client.dylib` and `cs.dylib` get is for Counter-Strike alone.
 
 Letters of a text cannot be sorted by font texture to join more of them:
 neighbors overlap by one pixel.

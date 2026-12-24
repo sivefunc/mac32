@@ -124,7 +124,7 @@ static int install(struct image *img) { (void)img; return PATCH_OFF; }
 
 const struct guest_patch patch_goldsrc_light = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = 1,
 	.game = "GoldSrc",
 	.what = "light on models without x87",
 	.apply = install,

@@ -4,7 +4,7 @@
 // Reading the pixels from a buffer object makes the copy asynchronous; the
 // texture, its contents and the order of commands stay the same.
 // Changes of light maps go through the GL queue where they can (gl_lightmaps.c).
-// Both are for Counter-Strike 1.6 only.
+// Both are for Counter-Strike 1.6 and Half-Life only.
 #include "thunks.h"
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
@@ -48,7 +48,7 @@ static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 	const void *pixels = G2H(A(8));
 	int texel = A(7) != GL_UNSIGNED_BYTE ? 0 : A(6) == GL_RGBA || A(6) == GL_BGRA ? 4 : A(6) == GL_RGB || A(6) == GL_BGR ? 3 : 0;
 	int stream = 0;
-	if (playing_cs16 && texel && A(8) && on_main_thread() && width > 0 && height > 0 &&
+	if (playing_goldsrc && texel && A(8) && on_main_thread() && width > 0 && height > 0 &&
 	    width <= 1024 && height <= 1024 && width * height * texel <= MAX_BYTES) {
 		CGLContextObj context = CGLGetCurrentContext();
 		if (context && context != known) learn(context);

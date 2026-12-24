@@ -34,6 +34,7 @@ static const struct function engine[] = {
 	F("_CL_DecayLights", 0x97770, 0x170),
 	F("_Mod_PointInLeaf", 0xaca10, 0xa0),
 	F("_SV_AddToFatPVS", 0x52140, 0xe0),
+	F("_PVSNode", 0x2d8e0, 0xf0),			// drawing too, but Half-Life also asks it what comes along to the next map
 	F("_SV_AddToFatPAS", 0x52290, 0xf0),
 	F("_SV_Physics_Pusher", 0x60160, 0x280),
 	F("_SV_Physics", 0x61da0, 0x3a0),

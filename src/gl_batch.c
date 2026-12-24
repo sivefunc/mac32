@@ -1127,8 +1127,8 @@ static void flush(void)
 }
 
 // Called before every ordinary host call; also drains the queue when full.
-// Every hook below is a no-op unless this is Counter-Strike 1.6: they run on every GL call.
-static int batch_on(void) { return playing_cs16; }
+// Every hook below is a no-op unless this is Counter-Strike 1.6 or Half-Life: they run on every GL call.
+static int batch_on(void) { return playing_goldsrc; }
 
 void gl_batch_before(const char *name)
 {

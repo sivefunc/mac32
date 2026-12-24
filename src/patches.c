@@ -81,8 +81,8 @@ void apply_guest_patches(struct image *img)
 	const char *path = macho_path_of(img), *base = strrchr(path, '/');
 	base = base ? base + 1 : path;
 	char hash[65] = "";
-	// Counter-Strike 1.6 has patches of its own for these places
-	if (!playing_cs16 && !getenv("MAC32_NOPATCH")) {
+	// Counter-Strike 1.6 and Half-Life have patches of their own for these places
+	if (!playing_goldsrc && !getenv("MAC32_NOPATCH")) {
 		extern int macho_section(struct image *img, const char *seg, const char *sect, g32 *addr, uint32_t *size);
 		g32 text;
 		uint32_t size;
@@ -92,7 +92,7 @@ void apply_guest_patches(struct image *img)
 	for (size_t i = 0; i < sizeof all / sizeof all[0]; i++) {
 		const struct guest_patch *p = all[i];
 		if (strcmp(base, p->library)) continue;
-		if (p->cs16_only && !playing_cs16) continue;
+		if (p->tested_games && !playing_goldsrc) continue;
 		if (getenv("MAC32_NOPATCH")) {
 			fprintf(stderr, "[mac32] patch for %s (%s) skipped: MAC32_NOPATCH is set\n", base, p->game);
 			continue;

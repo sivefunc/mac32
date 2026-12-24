@@ -467,6 +467,6 @@ static int apply(struct image *img)
  return 1;
 }
 const struct guest_patch patch_goldsrc_lambert={
- .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .cs16_only = 1,
+ .library="hw.dylib",.sha256="df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = 1,
  .game="GoldSrc",.what="native studio mesh",.apply=apply,
 };

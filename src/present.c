@@ -13,7 +13,7 @@
 // here. Everything else gets the original calls.
 //
 // dyld only honours __interpose in a library loaded at launch, so this is a
-// library of its own. main.c turns it on for Counter-Strike 1.6.
+// library of its own. main.c turns it on for Counter-Strike 1.6 and Half-Life.
 #include <os/lock.h>
 #include <stdint.h>
 #include <string.h>

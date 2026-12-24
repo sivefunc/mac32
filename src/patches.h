@@ -11,7 +11,7 @@ struct guest_patch {
 	const char *game;	// who ships that build
 	const char *what;	// one line for the log
 	int (*apply)(struct image *img);	// nonzero when applied, or PATCH_OFF
-	int cs16_only;		// the library is shared, but the patch is only tested with Counter-Strike 1.6
+	int tested_games;		// mods share the library, but the patch is only tested with Counter-Strike 1.6 and Half-Life
 };
 enum { PATCH_OFF = -1 };		// not wanted in this run
 
