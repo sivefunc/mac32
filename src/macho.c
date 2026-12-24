@@ -465,6 +465,24 @@ static void fix_dyldinfo(struct image *img)
 	// weak_bind: coalescing across images is not done; first definition wins
 }
 
+// A call to another library goes through "jmp *pointer". All pointers are bound when a
+// library is loaded and stay as they are, and Rosetta follows a plain jump sooner.
+static void direct_stubs(struct image *img)
+{
+	g32 stubs, pointers;
+	uint32_t size, room;
+	if (!macho_section(img, "__TEXT", "__symbol_stub", &stubs, &size) || !macho_section(img, "__DATA", "__la_symbol_ptr", &pointers, &room)) return;
+	for (g32 at = stubs; at + 6 <= stubs + size; at += 6) {
+		uint8_t *p = G2H(at);
+		g32 from;
+		memcpy(&from, p + 2, 4);
+		if (p[0] != 0xff || p[1] != 0x25 || from < pointers || from + 4 > pointers + room) continue;
+		const g32 rel = *P(from) - (at + 5);
+		p[0] = 0xe9, p[5] = 0x90;			// jmp target; nop
+		memcpy(p + 1, &rel, 4);
+	}
+}
+
 // ---- loading ----------------------------------------------------------------
 static struct image *find_loaded(const char *rp)
 {
@@ -658,6 +676,7 @@ static struct image *load_file(const char *path)
 	objc_image_loaded(img);
 	extern void apply_guest_patches(struct image *img);
 	apply_guest_patches(img);	// before the text pages turn read-only
+	direct_stubs(img);
 
 	for (int i = 0; i < img->nseg; i++) {
 		struct segment_command *sg = img->seg[i];
