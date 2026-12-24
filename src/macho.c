@@ -34,6 +34,7 @@ struct image {
 	struct dysymtab_command *dst;
 	struct dyld_info_command *di;
 	struct routines_command *routines;
+	struct linkedit_data_command *starts;	// where the functions begin
 	struct nlist *syms;
 	const char *strs;
 	int ndeps;
@@ -607,6 +608,7 @@ static struct image *load_file(const char *path)
 		case LC_SYMTAB: img->st = (void *)c; break;
 		case LC_DYSYMTAB: img->dst = (void *)c; break;
 		case LC_DYLD_INFO: case LC_DYLD_INFO_ONLY: img->di = (void *)c; break;
+		case LC_FUNCTION_STARTS: img->starts = (void *)c; break;
 		case LC_ROUTINES: img->routines = (void *)c; break;
 		case LC_LOAD_DYLIB: case LC_LOAD_WEAK_DYLIB: case LC_REEXPORT_DYLIB:
 		case LC_LAZY_LOAD_DYLIB: case LC_LOAD_UPWARD_DYLIB: {
@@ -677,6 +679,12 @@ static struct image *load_file(const char *path)
 	extern void apply_guest_patches(struct image *img);
 	apply_guest_patches(img);	// before the text pages turn read-only
 	direct_stubs(img);
+	g32 text;
+	uint32_t text_size;
+	if (img->starts && macho_section(img, "__TEXT", "__text", &text, &text_size)) {
+		const uint32_t n = text_fix(img->lo + (g32)img->slide, img->f + img->starts->dataoff, img->starts->datasize, text, text_size);
+		LOG("%u functions of %s know their address\n", n, rp);
+	}
 
 	for (int i = 0; i < img->nseg; i++) {
 		struct segment_command *sg = img->seg[i];
