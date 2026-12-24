@@ -86,6 +86,10 @@ the overview.
 - An interface reaches the guest as a block with a table of host stubs. The
   position of a method is read from the wrappers in the game's `libsteam_api`,
   because Valve's published description leaves out private methods.
+- For an interface older than the tables, the game's own `libsteam_api` gives the
+  slots if it was built with that version. Its wrappers can have older names:
+  no `_DEPRECATED`, and `GetStat` and `GetStat0` for two overloads. Without such
+  a library the old layout is taken to be the start of the next newer one.
 - Programs that ask for `SteamGameServer()` without a version get
   `SteamGameServer012`; later versions order their methods differently.
 
@@ -124,6 +128,24 @@ those marked `cs16_only` only when the engine is started with `-game cstrike`.
 Letters of a text cannot be sorted by font texture to join more of them:
 neighbors overlap by one pixel.
 
+## Counter-Strike: Source
+
+- The Mac download Steam installs now cannot run on any Mac: its `client.dylib`
+  and `server.dylib` are older than the libraries in `bin/` and call
+  `ICommandLine` and others through another method order. The game stops in
+  `CBaseGameStats_Driver::Init`.
+- Mac32 runs a matching older set, put together from Steam's own depots in a
+  folder of its own, `steamapps/common/Counter-Strike Source Mac`:
+  depot 232332, manifest 4950872510606585468 (programs, June 2017) and
+  depot 241, manifest 6310444888016651523 (data, version 4630212), plus
+  `platform` and `steam_appid.txt` of the installed game. Steam downloads them
+  with `steam_osx +download_depot 240 <depot> <manifest>` into
+  `steamapps/content` next to its own program. The maps are the same as today's.
+- Programs and data must be of one time. A shader is chosen by its position in a
+  `.vcs` file, and another version of the file has another order: letters get
+  black boxes and walls vanish.
+- Its font code gives one ATSUI layout each character in turn (`src/ats.m`).
+
 ## Finding problems
 
 | Setting | Effect |
@@ -132,6 +154,9 @@ neighbors overlap by one pixel.
 | `MAC32_FRAMECSV=<file>` | With `MAC32_FRAMESTATS=1`: the time of every frame |
 | `MAC32_GL_BATCH_STATS=1` | What was recorded, joined and sent, every two seconds |
 | `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name |
+
+`MAC32_FRAMESTATS=1` prints frame times every five seconds in GoldSrc, Counter-Strike:
+Source and Team Fortress 2.
 
 A crash report shows the last 32 host calls of the thread and the guest's call
 chain. `lldb` works on the host process under Rosetta.

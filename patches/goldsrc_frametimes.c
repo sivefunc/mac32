@@ -1,4 +1,4 @@
-// Optional frame-delivery measurement for this SDL build.
+// Optional frame-delivery measurement for the SDL builds of GoldSrc and Source.
 #include "../src/patches.h"
 #include <string.h>
 #include <sys/mman.h>
@@ -39,9 +39,9 @@ static int apply(struct image *img)
  if(!getenv("MAC32_FRAMESTATS"))return PATCH_OFF;
  g32 at=macho_local_sym(img,"_SDL_GL_SwapWindow_REAL");
  if(!at)return 0;
- static const uint8_t prologue[]={0x55,0x89,0xe5,0x56,0x83,0xec,0x14};
+ static const uint8_t prologue[]={0x55,0x89,0xe5,0x56,0x83,0xec};	// then the size of the frame
  uint8_t *p=G2H(at);
- if(memcmp(p,prologue,7))return 0;
+ if(memcmp(p,prologue,6))return 0;
  original=low_pages(4096,PROT_READ|PROT_WRITE|PROT_EXEC);
  uint8_t *q=G2H(original);memcpy(q,p,7);q[7]=0xe9;
  int32_t rel=(int32_t)((at+7)-(original+12));memcpy(q+8,&rel,4);
@@ -50,4 +50,8 @@ static int apply(struct image *img)
 const struct guest_patch patch_goldsrc_frametimes={
  .library="libSDL2-2.0.0.dylib", .sha256="0c3b392c687a35c58f3b0f170312612a5cb56ad7c8d37a1ba0c53861309ef496",
  .game="GoldSrc SDL", .what="measures frame delivery (MAC32_FRAMESTATS)", .apply=apply,
+};
+const struct guest_patch patch_source_frametimes={
+ .library="libSDL2-2.0.0.dylib", .sha256="9c071d1e3881b3d07c304edfcf92d9e5e6864187265fcb81b30924a367c149bc",
+ .game="Counter-Strike: Source, Team Fortress 2 SDL", .what="measures frame delivery (MAC32_FRAMESTATS)", .apply=apply,
 };
