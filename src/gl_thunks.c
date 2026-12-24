@@ -937,7 +937,6 @@ static struct hfn gl[] = {
 	G("_glObjectUnpurgeableAPPLE", NULL, "u:uuu"),
 	G("_glGetObjectParameterivAPPLE", NULL, "v:uuup"),
 	G("_glTextureRangeAPPLE", NULL, "v:uip"),
-	G("_glBindVertexArrayAPPLE", NULL, "v:u"),
 	G("_glDeleteVertexArraysAPPLE", NULL, "v:ip"),
 	G("_glGenVertexArraysAPPLE", NULL, "v:ip"),
 	G("_glIsVertexArrayAPPLE", NULL, "b:u"),

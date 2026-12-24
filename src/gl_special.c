@@ -5,6 +5,7 @@
 #include <OpenGL/OpenGL.h>
 #include <OpenGL/gl.h>
 #include <OpenGL/glext.h>
+#include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
 #include "thunks.h"
@@ -82,13 +83,50 @@ static g32 keep_string(uint32_t key, const char *s)
 static void t_glGetString(uint32_t *args, struct hres *r) { RET(keep_string(A(0), (const char *)glGetString(A(0)))); }
 
 // ---- mapped buffers ---------------------------------------------------------
+// A program writes to a shadow of the buffer below 4 GB. Apple's OpenGL has a
+// thread of its own, and asking it anything, a mapping included, waits until
+// that thread has caught up. So what a mapping needs to know is remembered here.
+// (Sending the data with glBufferSubData instead of mapping is far slower.)
+//
 // One shadow per buffer object name, kept between maps and freed when the
 // buffer is deleted. (Mapping state is per context in GL; the game uses one.)
-struct mapping { GLuint buf; void *host; g32 shadow; uint32_t cap, size, off; int explicit_flush, flushed, write;
-	uint32_t whole; int flushable, known;	// what OpenGL would say about the buffer, if known
-	struct mapping *next; };
+struct mapping {
+	GLuint buf; void *host; g32 shadow; uint32_t cap, size, off;
+	int explicit_flush, flushed, write;
+	int64_t store;		// the size of its storage, -1: not known
+	int told;		// 1: ranges are told, 0: not, -1: not known
+	struct mapping *next;
+};
 enum { BUCKETS = 4096 };
 static struct mapping *maps[BUCKETS];
+
+// what is bound, -1: not known. Only for the one context that uses buffers.
+static int64_t bound[4] = { -1, -1, -1, -1 };
+static CGLContextObj bound_in;
+static int many_contexts;
+
+static int64_t *binding_known(GLenum target)
+{
+	CGLContextObj now = CGLGetCurrentContext();
+	if (now != bound_in && !many_contexts) {
+		if (bound_in) many_contexts = 1;
+		else bound_in = now;
+	}
+	if (many_contexts) return NULL;
+	switch (target) {
+	case GL_ARRAY_BUFFER: return &bound[0];
+	case GL_ELEMENT_ARRAY_BUFFER: return &bound[1];
+	case GL_PIXEL_PACK_BUFFER: return &bound[2];
+	case GL_PIXEL_UNPACK_BUFFER: return &bound[3];
+	default: return NULL;
+	}
+}
+void gl_buffer_bound(GLenum target, GLuint buf)
+{
+	int64_t *b = binding_known(target);
+	if (b) *b = buf;
+}
+void gl_buffer_bindings_unknown(void) { for (int i = 0; i < 4; i++) bound[i] = -1; }
 
 static GLenum binding_of(GLenum target)
 {
@@ -107,19 +145,26 @@ static struct mapping *find_buf(GLuint b)
 }
 static struct mapping *mapping_for(GLenum target, int create)
 {
+	int64_t *known = binding_known(target);
 	GLint b = 0;
-	glGetIntegerv(binding_of(target), &b);
+	if (known && *known >= 0) b = (GLint)*known;
+	else {
+		glGetIntegerv(binding_of(target), &b);
+		if (known) *known = b;
+	}
 	struct mapping *m = find_buf((GLuint)b);
 	if (m || !create) return m;
 	m = calloc(1, sizeof *m);
 	m->next = maps[(GLuint)b % BUCKETS];
 	maps[(GLuint)b % BUCKETS] = m;
 	m->buf = (GLuint)b;
+	m->store = m->told = -1;
 	return m;
 }
 static void forget_buffers(GLsizei n, const GLuint *names)
 {
 	for (GLsizei i = 0; i < n; i++) {
+		for (int t = 0; t < 4; t++) if (bound[t] == names[i]) bound[t] = 0;
 		for (struct mapping **p = &maps[names[i] % BUCKETS]; *p; p = &(*p)->next) {
 			struct mapping *m = *p;
 			if (m->buf != names[i]) continue;
@@ -160,43 +205,50 @@ static g32 shadow_map(GLenum target, void *host, uint32_t off, uint32_t size, in
 	if (read) memcpy(G2H(m->shadow), host, size);
 	return m->shadow;
 }
-static void t_glMapBuffer(uint32_t *args, struct hres *r)
+static int one_of_ours(GLenum t)
 {
-	struct mapping *m = mapping_for(A(0), 1);
-	if (!m->known) {	// asking makes OpenGL finish all it was told to do before
-		GLint size = 0, flushable = GL_TRUE;
-		glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
-		glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &flushable);
-		m->whole = (uint32_t)size, m->flushable = flushable != 0, m->known = m->buf != 0;
-	}
-	void *h = glMapBuffer(A(0), A(1));
-	RET(shadow_map(A(0), h, 0, m->whole, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !m->flushable));
+	return t == GL_ARRAY_BUFFER || t == GL_ELEMENT_ARRAY_BUFFER || t == GL_PIXEL_PACK_BUFFER || t == GL_PIXEL_UNPACK_BUFFER;
+}
+static void forget_state(void)		// something changed a buffer, no telling which
+{
+	for (int i = 0; i < BUCKETS; i++) for (struct mapping *m = maps[i]; m; m = m->next) m->store = m->told = -1;
 }
 static void t_glBufferData(uint32_t *args, struct hres *r)
 {
 	(void)r;
-	glBufferData(A(0), (GLsizeiptr)(int32_t)A(1), A(2) ? G2H(A(2)) : NULL, A(3));
-	switch (A(0)) {
-	case GL_ARRAY_BUFFER: case GL_ELEMENT_ARRAY_BUFFER: case GL_PIXEL_PACK_BUFFER: case GL_PIXEL_UNPACK_BUFFER: {
-		struct mapping *m = mapping_for(A(0), 0);
-		if (m) m->whole = A(1);
-		return;
-	}
-	default:		// no telling which buffer
-		for (int i = 0; i < BUCKETS; i++) for (struct mapping *m = maps[i]; m; m = m->next) m->known = 0;
-	}
+	glBufferData(A(0), (GLsizeiptr)A(1), A(2) ? G2H(A(2)) : NULL, A(3));
+	if (one_of_ours(A(0))) mapping_for(A(0), 1)->store = A(1);
+	else forget_state();
 }
 static void t_glBufferParameteriAPPLE(uint32_t *args, struct hres *r)
 {
 	(void)r;
 	glBufferParameteriAPPLE(A(0), A(1), (GLint)A(2));
-	for (int i = 0; i < BUCKETS; i++) for (struct mapping *m = maps[i]; m; m = m->next) m->known = 0;
+	if (!one_of_ours(A(0))) forget_state();
+	else if (A(1) == GL_BUFFER_FLUSHING_UNMAP_APPLE) mapping_for(A(0), 1)->told = !A(2);
+}
+static void t_glMapBuffer(uint32_t *args, struct hres *r)
+{
+	struct mapping *m = mapping_for(A(0), 1);
+	int ask = many_contexts || !m->buf;
+	if (ask || m->store < 0) {
+		GLint size = 0;
+		glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
+		m->store = size;
+	}
+	if (ask || m->told < 0) {
+		GLint automatic = GL_TRUE;
+		glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &automatic);
+		m->told = !automatic;
+	}
+	void *h = glMapBuffer(A(0), A(1));
+	RET(shadow_map(A(0), h, 0, (uint32_t)m->store, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, m->told));
 }
 static void t_glFlushMappedBufferRangeAPPLE(uint32_t *args, struct hres *r)
 {
 	(void)r;
 	struct mapping *m = mapping_for(A(0), 0);
-	if (!m) return;
+	if (!m || !m->host) return;
 	memcpy((char *)m->host + A(1), (char *)G2H(m->shadow) + A(1), A(2));
 	m->flushed = 1;
 	glFlushMappedBufferRangeAPPLE(A(0), (GLintptr)A(1), (GLsizeiptr)A(2));
@@ -204,7 +256,7 @@ static void t_glFlushMappedBufferRangeAPPLE(uint32_t *args, struct hres *r)
 static void t_glUnmapBuffer(uint32_t *args, struct hres *r)
 {
 	struct mapping *m = mapping_for(A(0), 0);
-	if (m && m->write && !(m->explicit_flush && m->flushed))
+	if (m && m->host && m->write && !(m->explicit_flush && m->flushed))
 		memcpy(m->host, G2H(m->shadow), m->size);
 	if (m) m->host = NULL;
 	RET(glUnmapBuffer(A(0)));
@@ -214,6 +266,12 @@ static void t_glGetBufferPointerv(uint32_t *args, struct hres *r)
 	(void)r;
 	struct mapping *m = mapping_for(A(0), 0);
 	*(g32 *)G2H(A(2)) = m && m->host ? m->shadow : 0;
+}
+static void t_glBindVertexArrayAPPLE(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	glBindVertexArrayAPPLE(A(0));
+	bound[1] = -1;		// the element buffer belongs to the arrays
 }
 
 static struct hfn gls[] = {
@@ -234,10 +292,10 @@ static struct hfn gls[] = {
 	R("_glGetVertexAttribPointerv", t_glGetVertexAttribPointerv),
 	R("_glGetVertexAttribPointervARB", t_glGetVertexAttribPointerv),
 	R("_glGetString", t_glGetString),
-	R("_glBufferData", t_glBufferData), R("_glBufferDataARB", t_glBufferData),
-	R("_glBufferParameteriAPPLE", t_glBufferParameteriAPPLE),
 	R("_glMapBuffer", t_glMapBuffer), R("_glMapBufferARB", t_glMapBuffer),
 	R("_glFlushMappedBufferRangeAPPLE", t_glFlushMappedBufferRangeAPPLE),
+	R("_glBufferData", t_glBufferData), R("_glBufferDataARB", t_glBufferData),
+	R("_glBufferParameteriAPPLE", t_glBufferParameteriAPPLE), R("_glBindVertexArrayAPPLE", t_glBindVertexArrayAPPLE),
 	R("_glUnmapBuffer", t_glUnmapBuffer), R("_glUnmapBufferARB", t_glUnmapBuffer),
 	R("_glDeleteBuffers", t_glDeleteBuffers), R("_glDeleteBuffersARB", t_glDeleteBuffersARB),
 	R("_glGetBufferPointerv", t_glGetBufferPointerv), R("_glGetBufferPointervARB", t_glGetBufferPointerv),

@@ -67,8 +67,8 @@ static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 // Calls that can change unpack state make the next upload look it up again.
 static void t_glPixelStorei(uint32_t *args, struct hres *r) { (void)r; known = NULL; glPixelStorei(A(0), (GLint)A(1)); }
 static void t_glPixelStoref(uint32_t *args, struct hres *r) { (void)r; float v; memcpy(&v, args + 1, 4); known = NULL; glPixelStoref(A(0), v); }
-static void t_glPopClientAttrib(uint32_t *args, struct hres *r) { (void)args; (void)r; known = NULL; glPopClientAttrib(); }
-static void t_glBindBuffer(uint32_t *args, struct hres *r) { (void)r; if (A(0) == GL_PIXEL_UNPACK_BUFFER) known = NULL; glBindBuffer(A(0), A(1)); }
+static void t_glPopClientAttrib(uint32_t *args, struct hres *r) { (void)args; (void)r; known = NULL; gl_buffer_bindings_unknown(); glPopClientAttrib(); }
+static void t_glBindBuffer(uint32_t *args, struct hres *r) { (void)r; if (A(0) == GL_PIXEL_UNPACK_BUFFER) known = NULL; glBindBuffer(A(0), A(1)); gl_buffer_bound(A(0), A(1)); }
 
 static struct hfn uploads[] = {
 	R("_glTexSubImage2D", t_glTexSubImage2D), R("_glTexSubImage2DEXT", t_glTexSubImage2D),

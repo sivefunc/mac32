@@ -23,6 +23,8 @@ struct hfn {
 #define D(n, sz, i) { .name = n, .kind = 'D', .size = sz, .init = i }
 
 void thunk_register(struct hfn *list, size_t n);
+void gl_buffer_bound(uint32_t target, uint32_t buf);	// gl_special.c: what it remembers of buffers
+void gl_buffer_bindings_unknown(void);
 extern void *gl_last_context;			// the CGL context the program last made current
 extern uint32_t files_created;			// counts files the program may have made or renamed (libc.c)
 g32 hfn_stub(struct hfn *f);				// a stub for a dynamically made entry

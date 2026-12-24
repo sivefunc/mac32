@@ -22,7 +22,8 @@ SPECIAL = {'glMapBuffer', 'glMapBufferARB', 'glUnmapBuffer', 'glUnmapBufferARB',
            'glGetPointervEXT', 'glGetTexParameterPointervAPPLE', 'glGetVertexAttribPointervNV',
            'glDeleteBuffers', 'glDeleteBuffersARB',
            'glTexSubImage2D', 'glPixelStorei', 'glPixelStoref', 'glPopClientAttrib',
-           'glBindBuffer', 'glBindBufferARB', 'glBufferData', 'glBufferDataARB', 'glBufferParameteriAPPLE'}
+           'glBindBuffer', 'glBindBufferARB', 'glBufferData', 'glBufferDataARB', 'glBufferParameteriAPPLE',
+           'glBindVertexArrayAPPLE'}
 
 def code(t, ret=False):
     t = t.replace('const', '').strip()
