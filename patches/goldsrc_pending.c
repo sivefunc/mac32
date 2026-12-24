@@ -8,8 +8,9 @@
 #include <sys/mman.h>
 #include <time.h>
 
-// client_static_t: the connection state, the last command confirmed and the next one, and whether a demo plays
-enum { STATE = 0, CONFIRMED = 0x3c, NEXT = 0x48, DEMO = 0x4384, ACTIVE = 5 };
+// client_static_t: the connection state, the last command confirmed and the next one, whether a demo plays
+// and whether it is HLTV. With either of these CL_PredictMove predicts nothing, so there is nothing to wait for.
+enum { STATE = 0, CONFIRMED = 0x3c, NEXT = 0x48, DEMO = 0x4060, HLTV = 0x4384, ACTIVE = 5 };
 enum { START = 40, WANTED = 54, STOPS = 63, REMEMBERED = 128 };
 #define LONGEST 8000000u			// ns between frames, so a wait alone never makes a long frame; past it (430 ms) prediction stops as before
 
@@ -30,10 +31,10 @@ static void frame(uint32_t *a, struct hres *r)
 {
 	(void)a;
 	r->rax = 0;
-	uint32_t state, confirmed, next, demo;
+	uint32_t state, confirmed, next, demo, hltv;
 	const uint8_t *c = G2H(cls);
-	memcpy(&state, c + STATE, 4), memcpy(&confirmed, c + CONFIRMED, 4), memcpy(&next, c + NEXT, 4), memcpy(&demo, c + DEMO, 4);
-	if (state != ACTIVE || demo) return;
+	memcpy(&state, c + STATE, 4), memcpy(&confirmed, c + CONFIRMED, 4), memcpy(&next, c + NEXT, 4), memcpy(&demo, c + DEMO, 4), memcpy(&hltv, c + HLTV, 4);
+	if (state != ACTIVE || demo || hltv) return;
 	uint32_t pending = next - confirmed;
 	uint64_t t = now();
 	if (stats) {
