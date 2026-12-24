@@ -149,6 +149,12 @@ other mods, which share the engine.
 The two games share the engine but have client and server libraries of their own,
 so what `client.dylib` and `cs.dylib` get is for Counter-Strike alone.
 
+- **Half-Life's classes** (`patches/halflife_classes.c`): the shipped `hl.dylib`
+  and `client.dylib` mix code compiled with two class layouts that differ in one
+  virtual function, and call the wrong function wherever the two meet. Without
+  the patch most maps crash within seconds, so `MAC32_NOPATCH=1` does not help
+  to find other faults there.
+
 Letters of a text cannot be sorted by font texture to join more of them:
 neighbors overlap by one pixel.
 
@@ -171,7 +177,7 @@ neighbors overlap by one pixel.
 - Its font code gives one ATSUI layout each character in turn (`src/ats.m`).
 - Source turns angles into matrices with `fsincos`, which Rosetta emulates.
   `src/sincos.c` finds those places in any game's libraries, except in
-  Counter-Strike 1.6, and jumps to SSE2 code that stores the same floats to the
+  Counter-Strike 1.6 and Half-Life, and jumps to SSE2 code that stores the same floats to the
   last bit.
 - Source restarts its sound queue when a frame takes longer than the 93 ms the
   queue holds. The restart takes longer than that, so `src/audio.c` does not let
@@ -215,7 +221,7 @@ neighbors overlap by one pixel.
   SSE2.
 - Sines, angles, powers and logarithms come from `guest/fastlibc.c`. They are rounded more
   exactly than the host's, so the last bit of a float can differ. Counter-Strike
-  1.6 gets the host's.
+  1.6 and Half-Life get the host's.
 
 ## Team Fortress 2
 

@@ -9,6 +9,7 @@
 // ---- the list: one entry per file in patches/ ----------------------------------
 extern const struct guest_patch patch_goldsrc_gameui, patch_goldsrc_client, patch_goldsrc_video, patch_goldsrc_lambert, patch_goldsrc_client_math, patch_goldsrc_particles;
 extern const struct guest_patch patch_source2024_vguimatsurface, patch_css2024_launcher, patch_css2017_server, patch_css2017_client, patch_css2017_engine, patch_lostcoast_server_locks, patch_lostcoast_client_locks, patch_miles_mp3, patch_tf2_client, patch_tf2_engine, patch_tf2_fonts;
+extern const struct guest_patch patch_halflife_server, patch_halflife_client;
 extern const struct guest_patch patch_goldsrc_walls, patch_goldsrc_vgui_text, patch_goldsrc_fonts, patch_goldsrc_exact, patch_goldsrc_events, patch_goldsrc_files, patch_goldsrc_weapons, patch_goldsrc_moves, patch_goldsrc_pending, patch_goldsrc_move_math, patch_goldsrc_engine_copies, patch_goldsrc_client_copies, patch_goldsrc_light, patch_goldsrc_cvar;
 extern const struct guest_patch patch_goldsrc_x87_engine, patch_goldsrc_x87_client, patch_goldsrc_x87_particles;
 extern const struct guest_patch patch_goldsrc_x87_exact_engine, patch_goldsrc_x87_exact_client, patch_goldsrc_x87_exact_server;
@@ -24,6 +25,8 @@ static const struct guest_patch *const all[] = {
 	&patch_tf2_client,
 	&patch_tf2_engine,
 	&patch_tf2_fonts,
+	&patch_halflife_server,
+	&patch_halflife_client,
 	&patch_goldsrc_gameui,
 	&patch_goldsrc_client,
 	&patch_goldsrc_video,
