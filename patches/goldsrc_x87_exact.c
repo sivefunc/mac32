@@ -34,7 +34,6 @@ static const struct function engine[] = {
 	F("_CL_DecayLights", 0x97770, 0x170),
 	F("_Mod_PointInLeaf", 0xaca10, 0xa0),
 	F("_SV_AddToFatPVS", 0x52140, 0xe0),
-	F("_PVSNode", 0x2d8e0, 0xf0),			// drawing too, but Half-Life also asks it what comes along to the next map
 	F("_SV_AddToFatPAS", 0x52290, 0xf0),
 	F("_SV_Physics_Pusher", 0x60160, 0x280),
 	F("_SV_Physics", 0x61da0, 0x3a0),
@@ -308,6 +307,10 @@ out:
 	return ok;
 }
 
+// Drawing, but Half-Life's server also asks it what comes along to the next map.
+// Counter-Strike 1.6 has the faster copy of goldsrc_x87.c.
+static const struct function halflife_engine[] = { { .name = "_PVSNode", .at = 0x2d8e0, .size = 0xf0 } };
+
 static int make_copies(struct image *img, const char *library, const struct function *list, size_t count)
 {
 	size_t length;
@@ -331,6 +334,7 @@ static int make_copies(struct image *img, const char *library, const struct func
 }
 
 static int apply_engine(struct image *img) { return make_copies(img, "hw.dylib", engine, sizeof engine / sizeof *engine); }
+static int apply_halflife(struct image *img) { return make_copies(img, "hw.dylib", halflife_engine, sizeof halflife_engine / sizeof *halflife_engine); }
 static int apply_client(struct image *img) { return make_copies(img, "client.dylib", client, sizeof client / sizeof *client); }
 static int apply_server(struct image *img) { return make_copies(img, "cs.dylib", server, sizeof server / sizeof *server); }
 
@@ -340,6 +344,13 @@ const struct guest_patch patch_goldsrc_x87_exact_engine = {
 	.game = "GoldSrc",
 	.what = "exact SSE2 copies of x87 code for traces, prediction and the server",
 	.apply = apply_engine,
+};
+const struct guest_patch patch_goldsrc_x87_exact_halflife = {
+	.library = "hw.dylib",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = HALF_LIFE,
+	.game = "Half-Life",
+	.what = "exact SSE2 copy of x87 code for visibility",
+	.apply = apply_halflife,
 };
 const struct guest_patch patch_goldsrc_x87_exact_client = {
 	.library = "client.dylib",

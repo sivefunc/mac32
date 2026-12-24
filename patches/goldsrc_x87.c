@@ -264,6 +264,10 @@ static int translate(struct image *img, const struct function *f, g32 fn, struct
 	return ok;
 }
 
+// Half-Life's server also asks this one what comes along to the next map, so there
+// goldsrc_x87_exact.c copies it instead, which is slower.
+static const struct function cs16_engine[] = { { "_PVSNode", 0x2d8e0, 0xf0, 0 } };
+
 static int apply(struct image *img, const struct function *list, size_t count)
 {
 	unsigned hooked = 0, helpers = 0, refused = 0, x87 = 0, bytes = 0;
@@ -289,6 +293,7 @@ static int apply(struct image *img, const struct function *list, size_t count)
 }
 
 static int apply_engine(struct image *img) { return apply(img, engine, sizeof engine / sizeof engine[0]); }
+static int apply_cs16(struct image *img) { return apply(img, cs16_engine, sizeof cs16_engine / sizeof cs16_engine[0]); }
 static int apply_client(struct image *img) { return apply(img, client, sizeof client / sizeof client[0]); }
 
 enum { SETUP_COPIES = 0x1605, ANGLE_VECTORS = 0x60, EVENT_API = 0x150, PLAYER_TRACE = 0x3c, EVENT_API_SIZE = 0x58 };
@@ -327,10 +332,17 @@ static int apply_particles(struct image *img)
 
 const struct guest_patch patch_goldsrc_x87_engine = {
 	.library = "hw.dylib",
-	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = 1,
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = CS16 | HALF_LIFE,
 	.game = "GoldSrc",
 	.what = "x87 drawing code as SSE2",
 	.apply = apply_engine,
+};
+const struct guest_patch patch_goldsrc_x87_cs16 = {
+	.library = "hw.dylib",
+	.sha256 = "df2a9e439cd6bbd0110741336e96b97824c777e092e6c4cb8e6fce75c41fbd6a", .tested_games = CS16,
+	.game = "GoldSrc",
+	.what = "x87 visibility code as SSE2",
+	.apply = apply_cs16,
 };
 const struct guest_patch patch_goldsrc_x87_client = {
 	.library = "client.dylib",
@@ -341,7 +353,7 @@ const struct guest_patch patch_goldsrc_x87_client = {
 };
 const struct guest_patch patch_goldsrc_x87_particles = {
 	.library = "particleman.dylib",
-	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc", .tested_games = 1,
+	.sha256 = "231f301e0f9b5c6458a82c171490ce2d1a4b65f4a0f3e55c0a7b332d634113bc", .tested_games = CS16 | HALF_LIFE,
 	.game = "Half-Life",
 	.what = "x87 smoke and particle code as SSE2",
 	.apply = apply_particles,

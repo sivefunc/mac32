@@ -14,7 +14,8 @@ typedef uint32_t g32;	// a guest (32-bit) address
 void die(const char *fmt, ...) __attribute__((noreturn, format(printf, 1, 2)));
 extern int verbose;
 void frame_shown(void);		// frames.c: counts it, with MAC32_FRAMESTATS
-extern int playing_goldsrc;		// Counter-Strike 1.6 or Half-Life: turns on what is made for them
+enum { CS16 = 1, HALF_LIFE = 2 };
+extern int playing_goldsrc;	// one of these two, or 0: turns on what is made for them
 #define LOG(...) do { if (verbose) fprintf(stderr, "[mac32] " __VA_ARGS__); } while (0)
 
 // lowmem.c: everything the guest sees lives below 4 GB.

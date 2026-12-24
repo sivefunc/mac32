@@ -168,13 +168,13 @@ static void run_entry(g32 entry)
 static void *churn_thread(void *fn) { gcall((g32)(uintptr_t)fn, 1, 1); return NULL; }
 
 // The drawing changes in src/ are made for and tested with these two games.
-static int is_goldsrc(int n, char **v)
+static int goldsrc_game(int n, char **v)
 {
 	if (n < 1) return 0;
 	const char *leaf = strrchr(v[0], '/');
 	if (strcmp(leaf ? leaf + 1 : v[0], "hl_osx")) return 0;
-	for (int k = 1; k + 1 < n; k++) if (!strcmp(v[k], "-game")) return !strcmp(v[k + 1], "cstrike") || !strcmp(v[k + 1], "valve");
-	return 1;	// without -game it is Half-Life
+	for (int k = 1; k + 1 < n; k++) if (!strcmp(v[k], "-game")) return !strcmp(v[k + 1], "cstrike") ? CS16 : !strcmp(v[k + 1], "valve") ? HALF_LIFE : 0;
+	return HALF_LIFE;	// without -game it is Half-Life
 }
 extern int mac32_fast_present __attribute__((weak_import));	// present.c, a library of its own
 
@@ -202,8 +202,8 @@ int main(int argc, char **argv)
 		launcher_main();	// returns only if nothing was chosen
 		return 0;
 	}
-	playing_goldsrc = selftest_gl || is_goldsrc(argc - i, argv + i);
-	if (&mac32_fast_present) mac32_fast_present = playing_goldsrc;
+	playing_goldsrc = selftest_gl ? CS16 : goldsrc_game(argc - i, argv + i);
+	if (&mac32_fast_present) mac32_fast_present = playing_goldsrc != 0;
 	low_init();
 	cpu_init();
 	thunks_init();

@@ -1179,9 +1179,11 @@ int main(int argc, char **argv)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	#define ADD(list, img, e) for (size_t i = 0; i < sizeof list / sizeof *list; i++) if (!only || listed(only, list[i].name)) add_test(&images[img], list[i].name, list[i].at, list[i].size, e)
 	ADD(sse_engine, 0, 0);
+	ADD(cs16_engine, 0, 0);
 	ADD(sse_client, 1, 0);
 	ADD(sse_particles, 2, 0);
 	ADD(exact_engine, 0, 1);
+	ADD(halflife_engine, 0, 1);
 	ADD(exact_client, 1, 1);
 	ADD(exact_server, 3, 1);
 	prepare(argv[1]);

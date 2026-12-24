@@ -120,8 +120,8 @@ the overview.
 ## Counter-Strike 1.6 and Half-Life
 
 Patches in `patches/` run only on the library build whose SHA-256 they name, and
-those marked `tested_games` only in Counter-Strike 1.6 and Half-Life, not in
-other mods, which share the engine.
+those marked `tested_games` only in the games they name, Counter-Strike 1.6 or
+Half-Life or both, not in other mods, which share the engine.
 `src/patches.c` lists them in the order they must be applied.
 
 - **Drawing** (`src/gl_batch.c`): immediate-mode calls are recorded by 32-bit
