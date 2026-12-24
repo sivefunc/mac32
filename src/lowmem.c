@@ -128,9 +128,11 @@ void low_commit(g32 addr, uint32_t len, int prot)
 		die("low_commit %#x+%#x failed", addr, len);
 }
 
+static int big_drop_all(void);
 g32 low_pages(uint32_t len, int prot)
 {
 	uint32_t total = ((len + 0xfff) & ~0xfffu) + 0x1000;	// one guard page after each block
+again:
 	os_unfair_lock_lock(&page_lock);
 	g32 a = 0;
 	for (int i = 0; i < nfr; i++)			// first fit, lowest address
@@ -143,6 +145,8 @@ g32 low_pages(uint32_t len, int prot)
 		}
 	if (!a) {
 		if ((uint64_t)page_next + total > LOW_END) {
+			os_unfair_lock_unlock(&page_lock);
+			if (big_drop_all()) goto again;
 			low_stats("exhausted");
 			die("out of low memory (%u bytes asked)", len);
 		}
@@ -255,6 +259,58 @@ static uint32_t class_of(uint32_t n)
 }
 static uint32_t class_size(uint32_t c) { return c <= NSMALL ? c * 16 : med_size[c - NSMALL - 1]; }
 
+// Big blocks the game has given back. The first use of a page from the kernel costs ten
+// times as much as clearing it, so these are handed out again before new ones are made.
+enum { BIG_COUNT = 128, BIG_BYTES = 64 << 20, BIG_ONE = 16 << 20 };
+static struct { g32 p; uint32_t size; } big[BIG_COUNT];		// oldest first
+static int nbig;
+static uint32_t big_bytes;
+static os_unfair_lock big_lock = OS_UNFAIR_LOCK_INIT;
+
+static g32 big_remove(int i)
+{
+	const g32 p = big[i].p;
+	big_bytes -= big[i].size;
+	memmove(&big[i], &big[i + 1], sizeof *big * (size_t)(--nbig - i));
+	return p;
+}
+
+static g32 big_take(uint32_t n)
+{
+	int best = -1;
+	os_unfair_lock_lock(&big_lock);
+	for (int i = 0; i < nbig; i++)
+		if (big[i].size >= n && big[i].size - n <= n / 4 && (best < 0 || big[i].size < big[best].size)) best = i;
+	const g32 p = best < 0 ? 0 : big_remove(best);
+	os_unfair_lock_unlock(&big_lock);
+	return p;
+}
+
+static int big_keep(g32 p, uint32_t size)
+{
+	if (size > BIG_ONE) return 0;
+	g32 old[BIG_COUNT];
+	int n = 0;
+	os_unfair_lock_lock(&big_lock);
+	while (nbig == BIG_COUNT || big_bytes + size > BIG_BYTES) old[n++] = big_remove(0);
+	big[nbig].p = p, big[nbig++].size = size;
+	big_bytes += size;
+	os_unfair_lock_unlock(&big_lock);
+	while (n) low_free(old[--n] - 16);
+	return 1;
+}
+
+static int big_drop_all(void)
+{
+	g32 old[BIG_COUNT];
+	int n = 0;
+	os_unfair_lock_lock(&big_lock);
+	while (nbig) old[n++] = big_remove(0);
+	os_unfair_lock_unlock(&big_lock);
+	for (int i = 0; i < n; i++) low_free(old[i] - 16);
+	return n;
+}
+
 static struct hdr *H(g32 p) { return (struct hdr *)G2H(p - 16); }
 
 g32 gmalloc(uint32_t n)
@@ -262,6 +318,8 @@ g32 gmalloc(uint32_t n)
 	if (n == 0) n = 1;
 	if (n > MED_MAX) {
 		if (n > 0xffffffffu - 0x2000) return 0;
+		const g32 used = big_take(n);
+		if (used) { H(used)->magic = MAGIC; return used; }
 		g32 b = low_pages(n + 16, PROT_READ | PROT_WRITE);
 		struct hdr *h = G2H(b);
 		h->size = ((n + 16 + 0xfff) & ~0xfffu) - 16;
@@ -304,7 +362,7 @@ void gfree(g32 p)
 	if (h->magic != MAGIC)
 		die("gfree: bad pointer %#x", p);
 	h->magic = 0;
-	if (h->cls == PAGE_BLOCK) { low_free(p - 16); return; }
+	if (h->cls == PAGE_BLOCK) { if (!big_keep(p, h->size)) low_free(p - 16); return; }
 	if (h->cls == ALIGN_BLOCK) { low_free(h->pad); return; }
 	os_unfair_lock_lock(&heap_lock);
 	*(g32 *)G2H(p) = freelist[h->cls];

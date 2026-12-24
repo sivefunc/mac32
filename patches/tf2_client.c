@@ -16,6 +16,19 @@ static int jump(struct image *img, const char *function, const char *to)
 	return 1;
 }
 
+// The game can work out the bones of the models it drew in the last frame on its other
+// threads, before the main thread needs them. The setting for that is hidden and off; it
+// is compared with a number it never has instead of with 0.
+static int threaded_bones(struct image *img)
+{
+	const g32 at = macho_local_sym(img, "__ZN15C_BaseAnimating17ThreadedBoneSetupEv");
+	static const uint8_t was[] = { 0x83, 0x78, 0x30, 0x00, 0x0f, 0x95 };	// cmpl $0, 0x30(%eax); setne
+	uint8_t *p = at ? G2H(at + 0x14) : NULL;
+	if (!p || memcmp(p, was, sizeof was)) return 0;
+	p[3] = 0x7f;
+	return 1;
+}
+
 static int apply(struct image *img)
 {
 	static const char *const functions[][2] = {
@@ -29,7 +42,7 @@ static int apply(struct image *img)
 		{ "__Z9V_stricmpPKcS0_", "_compare_no_case" },
 	};
 	for (unsigned i = 0; i < sizeof functions / sizeof *functions; i++) if (!jump(img, functions[i][0], functions[i][1])) return 0;
-	return 1;
+	return threaded_bones(img);
 }
 
 const struct guest_patch patch_tf2_client = {

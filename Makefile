@@ -7,8 +7,6 @@ LDFLAGS = -arch x86_64 -liconv -lz -lcurl -framework Foundation -framework AppKi
           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
 SRC = src/main.c src/lowmem.c src/cpu.c src/guestprof.c src/frames.c src/thunks.c src/libc.c src/format.c \
       src/pthread.c src/cxx.c src/libc2.c src/objc.m src/apple.m src/apple2.m src/legacy.m src/cg_thunks.c src/cf_thunks.c src/carbon_thunks.c src/patches.c src/sincos.c src/x87sse.c src/fastlibc.c src/srcfont.m src/quickdraw.m src/launcher.m src/gl_thunks.c src/gl_special.c src/gl_upload.c src/gl_lightmaps.c src/gl_batch.c src/libc3.c src/curl.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/sndmgr.c src/openal.c src/macho.c src/textfix.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
-||||||| parent of 7f1212b (Functions know their address without a call)
-      src/pthread.c src/cxx.c src/libc2.c src/objc.m src/apple.m src/apple2.m src/legacy.m src/cg_thunks.c src/cf_thunks.c src/carbon_thunks.c src/patches.c src/sincos.c src/x87sse.c src/fastlibc.c src/srcfont.m src/quickdraw.m src/launcher.m src/gl_thunks.c src/gl_special.c src/gl_upload.c src/gl_lightmaps.c src/gl_batch.c src/libc3.c src/ats.m src/steam.c src/steam_ifaces.c src/zlib.c src/audio.c src/sndmgr.c src/openal.c src/macho.c $(wildcard patches/*.c) src/tramp.s src/invoke.s src/reserve.s
 OBJ = $(patsubst patches/%,build/patches/%.o,$(patsubst src/%,build/%.o,$(SRC)))
 
 PRESENT = libmac32present.dylib

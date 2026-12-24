@@ -1226,3 +1226,21 @@ void mac32_fast_send_entity_index(const int *prop, const void *object, const uns
 	(void)prop, (void)object;
 	out->value[0] = *data == ~0u ? 0 : *data & 0xfff;
 }
+
+// The first lock of a texture (CGLMTex::Lock of Source's libtogl) clears memory for all
+// its levels. The part that this lock hands out to be overwritten whole need not be.
+// Called in place of bzero: what is locked is read from the caller's frame.
+struct texture_part { int width, height, depth, offset, size; };
+struct texture_layout { char head[0x2c]; int faces, parts, bytes; struct texture_part part[]; };
+struct texture_lock { int tex, face, level, x0, x1, y0, y1, z0, z1; unsigned char read_back; };
+void mac32_fast_clear_texture(char *p, unsigned n)
+{
+	char *const *frame = *(char *const *const *)__builtin_frame_address(0);
+	const struct texture_layout *layout = *(const struct texture_layout *const *)(frame[2] + 0x18);
+	const struct texture_lock *l = (const struct texture_lock *)frame[3];
+	const struct texture_part *t = &layout->part[l->level * layout->faces + l->face];
+	if (l->read_back || l->x0 || l->y0 || l->z0 || l->x1 != t->width || l->y1 != t->height || l->z1 != t->depth ||
+	    t->offset < 0 || t->size < 0 || (unsigned)t->offset + (unsigned)t->size > n) { mac32_fast___bzero(p, n); return; }
+	mac32_fast___bzero(p, (unsigned)t->offset);
+	mac32_fast___bzero(p + t->offset + t->size, n - (unsigned)t->offset - (unsigned)t->size);
+}
