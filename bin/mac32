@@ -120,6 +120,8 @@ cmd_run() {
 		local appid
 		appid=$(grep -l "\"installdir\"[[:space:]]*\"$name\"" "$steam"/steamapps/appmanifest_*.acf 2>/dev/null | head -1 |
 			sed 's/.*appmanifest_\([0-9]*\)\.acf/\1/')
+		# a folder Steam does not list (an older build kept beside the installed one)
+		[ -z "$appid" ] && appid=$(tr -cd 0-9 2>/dev/null < "$path/steam_appid.txt")
 		# GoldSrc games share the Half-Life folder: the mod folder names the game
 		case "$(basename "$exe"):${mod:-valve}" in
 		hl_osx:valve) appid=70 ;; hl_osx:cstrike) appid=10 ;; hl_osx:tfc) appid=20 ;;
