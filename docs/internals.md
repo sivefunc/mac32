@@ -41,6 +41,9 @@ the overview.
   ones back. The guest's `malloc` and thread stacks come from it. Host AppKit
   code runs on guest stacks, so they are at least 8 MB.
 - Code pages may be writable and executable at once.
+- `gmalloc` keeps up to 64 MB of big blocks that were freed and hands them out
+  again. The first use of a new page from the kernel costs ten times as much as
+  clearing it.
 
 ## Loader
 
@@ -49,6 +52,10 @@ the overview.
   initializers. The addresses in classic relocations count from segment 0.
 - Calls to other libraries that go through `jmp *pointer` in `__symbol_stub`
   become plain jumps, since every pointer is bound at load.
+- Most functions of 32-bit libraries learn their own address with a `call` to the
+  next instruction and a `pop`. Under Rosetta the pair costs about 1 ns, one
+  frame of a Source game runs very many of them, and `src/textfix.c` puts
+  `mov $address` in their place when a library is loaded.
 - Weak imports that do not exist bind to 0. A data import that is an object of
   the host is looked up with `dlsym`.
 - A host function whose name starts with `!` wins over every guest library.
@@ -242,6 +249,12 @@ neighbors overlap by one pixel.
 - `patches/tf2_client.c` sends bone rotations, the sorting of particles, the
   search for item attributes and the comparison of names to `guest/fastlibc.c`.
   `patches/tf2_fonts.c` does the same for the search for each drawn character.
+- The game can work out the bones of the models it drew in the last frame on its
+  other threads. The setting for that is hidden and off; `patches/tf2_client.c`
+  switches it on. More worker threads than its own three (`-threads`) make the
+  slowest frames slower.
+- `patches/tf2_textures.c` leaves out clearing the memory of a texture that is
+  overwritten right after.
 - Its options for more threads (`r_threaded_renderables`, `snd_mix_async` and
   others) do not make it faster, and `cl_threaded_bone_setup` is not available.
 - With `-insecure` it starts without contacting VAC-secured servers.
