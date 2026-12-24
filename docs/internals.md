@@ -160,6 +160,20 @@ neighbors overlap by one pixel.
   queue holds. The restart takes longer than that, so `src/audio.c` does not let
   the game wait for it.
 
+## Half-Life 2 and its episodes
+
+- Half-Life 2, Episode One and Two and Lost Coast share one folder and the
+  libraries in `bin/`. The fonts come from `src/srcfont.m`, because this build's
+  `vguimatsurface.dylib` cannot make any.
+- Lost Coast's own libraries are older than `bin/libtier0.dylib` and have shorter
+  locks, so loading waits forever. `patches/lostcoast_locks.c` gives them locks
+  of the layout they know.
+- Source draws from a thread of its own and maps a vertex or index buffer
+  hundreds of times per frame. Asking OpenGL anything waits for Apple's OpenGL
+  thread, so `src/gl_special.c` remembers what is bound, how large it is and how
+  written ranges are told, and only maps. Do not send the data with
+  `glBufferSubData` instead: that is far slower.
+
 ## Finding problems
 
 | Setting | Effect |
@@ -169,6 +183,7 @@ neighbors overlap by one pixel.
 | `MAC32_FRAMECSV=<file>` | With `MAC32_FRAMESTATS=1`: the time of every frame |
 | `MAC32_GL_BATCH_STATS=1` | What was recorded, joined and sent, every two seconds |
 | `MAC32_GUEST_PROFILE=<file>` | Samples of what the main thread runs, 32-bit functions by name |
+| `MAC32_GUEST_PROFILE_DRAWING=1` | The same for the thread that shows the frames (Source has one of its own) |
 
 A crash report shows the last 32 host calls of the thread and the guest's call
 chain. `lldb` works on the host process under Rosetta.
