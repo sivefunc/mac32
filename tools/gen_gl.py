@@ -22,7 +22,7 @@ SPECIAL = {'glMapBuffer', 'glMapBufferARB', 'glUnmapBuffer', 'glUnmapBufferARB',
            'glGetPointervEXT', 'glGetTexParameterPointervAPPLE', 'glGetVertexAttribPointervNV',
            'glDeleteBuffers', 'glDeleteBuffersARB',
            'glTexSubImage2D', 'glPixelStorei', 'glPixelStoref', 'glPopClientAttrib',
-           'glBindBuffer', 'glBindBufferARB'}
+           'glBindBuffer', 'glBindBufferARB', 'glBufferData', 'glBufferDataARB', 'glBufferParameteriAPPLE'}
 
 def code(t, ret=False):
     t = t.replace('const', '').strip()

@@ -84,9 +84,11 @@ static void t_glGetString(uint32_t *args, struct hres *r) { RET(keep_string(A(0)
 // ---- mapped buffers ---------------------------------------------------------
 // One shadow per buffer object name, kept between maps and freed when the
 // buffer is deleted. (Mapping state is per context in GL; the game uses one.)
-struct mapping { GLuint buf; void *host; g32 shadow; uint32_t cap, size, off; int explicit_flush, flushed, write; };
-static struct mapping *maps;
-static uint32_t nmaps, capmaps;
+struct mapping { GLuint buf; void *host; g32 shadow; uint32_t cap, size, off; int explicit_flush, flushed, write;
+	uint32_t whole; int flushable, known;	// what OpenGL would say about the buffer, if known
+	struct mapping *next; };
+enum { BUCKETS = 4096 };
+static struct mapping *maps[BUCKETS];
 
 static GLenum binding_of(GLenum target)
 {
@@ -100,7 +102,7 @@ static GLenum binding_of(GLenum target)
 }
 static struct mapping *find_buf(GLuint b)
 {
-	for (uint32_t i = 0; i < nmaps; i++) if (maps[i].buf == b) return &maps[i];
+	for (struct mapping *m = maps[b % BUCKETS]; m; m = m->next) if (m->buf == b) return m;
 	return NULL;
 }
 static struct mapping *mapping_for(GLenum target, int create)
@@ -109,22 +111,23 @@ static struct mapping *mapping_for(GLenum target, int create)
 	glGetIntegerv(binding_of(target), &b);
 	struct mapping *m = find_buf((GLuint)b);
 	if (m || !create) return m;
-	if (nmaps == capmaps) {
-		capmaps = capmaps ? capmaps * 2 : 256;
-		maps = realloc(maps, sizeof *maps * capmaps);
-	}
-	m = &maps[nmaps++];
-	memset(m, 0, sizeof *m);
+	m = calloc(1, sizeof *m);
+	m->next = maps[(GLuint)b % BUCKETS];
+	maps[(GLuint)b % BUCKETS] = m;
 	m->buf = (GLuint)b;
 	return m;
 }
 static void forget_buffers(GLsizei n, const GLuint *names)
 {
 	for (GLsizei i = 0; i < n; i++) {
-		struct mapping *m = find_buf(names[i]);
-		if (!m) continue;
-		gfree(m->shadow);
-		*m = maps[--nmaps];
+		for (struct mapping **p = &maps[names[i] % BUCKETS]; *p; p = &(*p)->next) {
+			struct mapping *m = *p;
+			if (m->buf != names[i]) continue;
+			*p = m->next;
+			gfree(m->shadow);
+			free(m);
+			break;
+		}
 	}
 }
 static void t_glDeleteBuffers(uint32_t *args, struct hres *r)
@@ -159,11 +162,35 @@ static g32 shadow_map(GLenum target, void *host, uint32_t off, uint32_t size, in
 }
 static void t_glMapBuffer(uint32_t *args, struct hres *r)
 {
-	GLint size = 0, flushable = GL_TRUE;
-	glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
-	glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &flushable);
+	struct mapping *m = mapping_for(A(0), 1);
+	if (!m->known) {	// asking makes OpenGL finish all it was told to do before
+		GLint size = 0, flushable = GL_TRUE;
+		glGetBufferParameteriv(A(0), GL_BUFFER_SIZE, &size);
+		glGetBufferParameteriv(A(0), GL_BUFFER_FLUSHING_UNMAP_APPLE, &flushable);
+		m->whole = (uint32_t)size, m->flushable = flushable != 0, m->known = m->buf != 0;
+	}
 	void *h = glMapBuffer(A(0), A(1));
-	RET(shadow_map(A(0), h, 0, (uint32_t)size, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !flushable));
+	RET(shadow_map(A(0), h, 0, m->whole, A(1) != GL_WRITE_ONLY, A(1) != GL_READ_ONLY, !m->flushable));
+}
+static void t_glBufferData(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	glBufferData(A(0), (GLsizeiptr)(int32_t)A(1), A(2) ? G2H(A(2)) : NULL, A(3));
+	switch (A(0)) {
+	case GL_ARRAY_BUFFER: case GL_ELEMENT_ARRAY_BUFFER: case GL_PIXEL_PACK_BUFFER: case GL_PIXEL_UNPACK_BUFFER: {
+		struct mapping *m = mapping_for(A(0), 0);
+		if (m) m->whole = A(1);
+		return;
+	}
+	default:		// no telling which buffer
+		for (int i = 0; i < BUCKETS; i++) for (struct mapping *m = maps[i]; m; m = m->next) m->known = 0;
+	}
+}
+static void t_glBufferParameteriAPPLE(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	glBufferParameteriAPPLE(A(0), A(1), (GLint)A(2));
+	for (int i = 0; i < BUCKETS; i++) for (struct mapping *m = maps[i]; m; m = m->next) m->known = 0;
 }
 static void t_glFlushMappedBufferRangeAPPLE(uint32_t *args, struct hres *r)
 {
@@ -207,6 +234,8 @@ static struct hfn gls[] = {
 	R("_glGetVertexAttribPointerv", t_glGetVertexAttribPointerv),
 	R("_glGetVertexAttribPointervARB", t_glGetVertexAttribPointerv),
 	R("_glGetString", t_glGetString),
+	R("_glBufferData", t_glBufferData), R("_glBufferDataARB", t_glBufferData),
+	R("_glBufferParameteriAPPLE", t_glBufferParameteriAPPLE),
 	R("_glMapBuffer", t_glMapBuffer), R("_glMapBufferARB", t_glMapBuffer),
 	R("_glFlushMappedBufferRangeAPPLE", t_glFlushMappedBufferRangeAPPLE),
 	R("_glUnmapBuffer", t_glUnmapBuffer), R("_glUnmapBufferARB", t_glUnmapBuffer),
