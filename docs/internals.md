@@ -65,7 +65,7 @@ the overview.
   OpenGL, CoreGraphics/CoreFoundation/Carbon and Steam tables. A function
   written by hand wins over a generated one. `tools/wanted.txt` lists the names
   `gen_api.py` looks for.
-- `src/libc3.c` answers for parts that are not bridged, such as curl, with an
+- `src/libc3.c` answers for parts that are not bridged, such as Carbon events, with an
   ordinary failure instead of stopping the program.
 
 ### Objective-C
@@ -195,6 +195,13 @@ neighbors overlap by one pixel.
   `+net_usesocketsforloopback 1` the game can join that server on the same Mac.
 - The launcher adds `-insecure` unless it is started with `-steam`, as Steam does. Without
   `-steam` it cannot join secured servers.
+
+- Maps and sounds of a server come over HTTP through libcurl, which `src/curl.c` passes on
+  to the Mac's own. They land in `cstrike/download`. With `cl_downloadfilter "none"` the
+  game does not try and stops with "Map is missing".
+- Source keeps its settings in Steam Cloud as well, in
+  `userdata/<account>/<app>/remote/cfg/config.cfg` of the Steam folder, and that copy wins
+  over `cfg/config.cfg`. Tests must put both back.
 
 ## Half-Life 2 and its episodes
 

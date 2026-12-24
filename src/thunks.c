@@ -372,6 +372,7 @@ void thunks_init(void)
 	thunks_ats_init();
 	thunks_steam_init();
 	thunks_zlib_init();
+	thunks_curl_init();
 	thunks_audio_init();
 	thunks_sndmgr_init();
 	thunks_openal_init();

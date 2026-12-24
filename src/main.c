@@ -263,6 +263,7 @@ int main(int argc, char **argv)
 		if (!(e1 == 7 && e2 == 42 && e3 == 5 && e4 == 1)) return 1;
 		if (!fastlibc_test()) return 1;
 		fprintf(stderr, "libc functions in guest code: ok\n");
+		if (!curl_test()) return 1;
 		if (!selftest_gl) fprintf(stderr, "OpenGL: not tested (mac32 selftest gl does that)\n");
 		else if (!gl_batch_test(img)) return 1;
 		return !(f == 6 && n == 13 && d == 104);
