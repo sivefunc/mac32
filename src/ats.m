@@ -323,25 +323,61 @@ static void t_ATSUSetAttributes(uint32_t *args, struct hres *r)
 	}
 	RET(0);
 }
+static struct layout *new_layout(g32 out)
+{
+	for (uint32_t i = 1; i < 4096; i++)
+		if (!layouts[i]) {
+			layouts[i] = calloc(1, sizeof(struct layout));
+			*(g32 *)G2H(out) = LBASE + i;
+			return layouts[i];
+		}
+	die("too many ATSU layouts");
+}
+static void forget_line(struct layout *l)
+{
+	if (l->line) CFRelease(l->line);
+	l->line = NULL;
+}
+// ATSUI keeps the program's pointer; here the text is copied
+static void set_text(struct layout *l, g32 text, uint32_t off, uint32_t len, uint32_t total)
+{
+	// kATSUFromTextBeginning / kATSUToTextEnd (0xFFFFFFFE/F) are sentinels
+	if (off >= 0xfffffff0u) off = 0;
+	if (len >= 0xfffffff0u) len = total - off;
+	forget_line(l);
+	l->len = len;
+	l->text = realloc(l->text, sizeof(UniChar) * (len + 1));
+	memcpy(l->text, (UniChar *)G2H(text) + off, sizeof(UniChar) * len);
+}
 static void t_ATSUCreateTextLayoutWithTextPtr(uint32_t *args, struct hres *r)
 {
 	// text, offset, length, total, nruns, runlengths[], styles[], *layout
-	for (uint32_t i = 1; i < 4096; i++)
-		if (!layouts[i]) {
-			// kATSUFromTextBeginning / kATSUToTextEnd (0xFFFFFFFE/F) are sentinels
-			uint32_t total = A(3), off = A(1) >= 0xfffffff0u ? 0 : A(1);
-			uint32_t len = A(2) >= 0xfffffff0u ? total - off : A(2);
-			struct layout *l = calloc(1, sizeof *l);
-			l->len = len;
-			l->text = malloc(sizeof(UniChar) * (l->len + 1));
-			memcpy(l->text, (UniChar *)G2H(A(0)) + off, sizeof(UniChar) * l->len);
-			l->style = A(4) ? S(((g32 *)G2H(A(6)))[0]) : NULL;
-			layouts[i] = l;
-			*(g32 *)G2H(A(7)) = LBASE + i;
-			RET(0);
-			return;
-		}
-	die("too many ATSU layouts");
+	struct layout *l = new_layout(A(7));
+	set_text(l, A(0), A(1), A(2), A(3));
+	l->style = A(4) ? S(((g32 *)G2H(A(6)))[0]) : NULL;
+	RET(0);
+}
+// Source keeps one layout per font and gives it each character in turn
+static void t_ATSUCreateTextLayout(uint32_t *args, struct hres *r)
+{
+	new_layout(A(0));
+	RET(0);
+}
+static void t_ATSUSetTextPointerLocation(uint32_t *args, struct hres *r)
+{
+	struct layout *l = L(A(0));
+	if (!l) { RET(-8790); return; }		// kATSUInvalidTextLayoutErr
+	set_text(l, A(1), A(2), A(3), A(4));
+	RET(0);
+}
+static void t_ATSUSetRunStyle(uint32_t *args, struct hres *r)
+{
+	// layout, style, start, length: one style for the whole text
+	struct layout *l = L(A(0));
+	if (!l) { RET(-8790); return; }
+	forget_line(l);
+	l->style = S(A(1));
+	RET(0);
 }
 static void t_ATSUDisposeTextLayout(uint32_t *args, struct hres *r)
 {
@@ -637,6 +673,18 @@ static void t_ATSUMeasureTextImage(uint32_t *args, struct hres *r)
 	rc[3] = (int16_t)ceil(x + w);
 	RET(0);
 }
+static void t_ATSUGetUnjustifiedBounds(uint32_t *args, struct hres *r)
+{
+	// layout, start, length, *before, *after, *ascent, *descent (Fixed)
+	struct layout *l = L(A(0));
+	if (!l || !l->text) { RET(-8790); return; }
+	CGFloat asc = 0, desc = 0;
+	double w = CTLineGetTypographicBounds(layout_line(l), &asc, &desc, NULL);
+	const double v[4] = { 0, w, asc, desc };
+	for (int k = 0; k < 4; k++)
+		if (A(3 + k)) *(int32_t *)G2H(A(3 + k)) = (int32_t)(v[k] * 65536.0);
+	RET(0);
+}
 static void t_CGContextSelectFont(uint32_t *args, struct hres *r)
 {
 	(void)r;
@@ -664,6 +712,8 @@ static struct hfn ats[] = {
 	R("_ATSUCreateStyle", t_ATSUCreateStyle), R("_ATSUDisposeStyle", t_ATSUDisposeStyle),
 	R("_ATSUSetAttributes", t_ATSUSetAttributes),
 	R("_ATSUCreateTextLayoutWithTextPtr", t_ATSUCreateTextLayoutWithTextPtr),
+	R("_ATSUCreateTextLayout", t_ATSUCreateTextLayout), R("_ATSUSetTextPointerLocation", t_ATSUSetTextPointerLocation),
+	R("_ATSUSetRunStyle", t_ATSUSetRunStyle), R("_ATSUGetUnjustifiedBounds", t_ATSUGetUnjustifiedBounds),
 	R("_ATSUDisposeTextLayout", t_ATSUDisposeTextLayout),
 	R("_ATSUSetLayoutControls", t_ATSUSetLayoutControls),
 	R("_ATSUDrawText", t_ATSUDrawText),
