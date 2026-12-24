@@ -501,7 +501,9 @@ static void t_ATSUDirectGetLayoutDataArrayPtrFromTextLayout(uint32_t *args, stru
 	CTLineRef line = layout_line(l);
 	CFArrayRef runs = CTLineGetGlyphRuns(line);
 	CFIndex total = CTLineGetGlyphCount(line);
-	g32 arr = gcalloc((uint32_t)total + 1, 14);
+	// GoldSrc asks for the metrics of 4 glyphs of a single character and uses the
+	// first: without room for all, the rest can lie behind the heap's last page
+	g32 arr = gcalloc((uint32_t)(total < 3 ? 4 : total + 1), 14);
 	uint8_t *rec = G2H(arr);
 	CFIndex k = 0;
 	for (CFIndex i = 0; i < CFArrayGetCount(runs); i++) {
