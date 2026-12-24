@@ -84,6 +84,8 @@ enum { GL_LEAVES_QUEUE = 16, GL_NO_CTX_CHANGE = 64 };		// in gl_class
 int gl_batch_queue_upload(const uint32_t *args);		// glTexSubImage2D goes into the queue, or 0
 void gl_batch_texture_changed(void);			// the texture now bound, by such a call outside the queue
 void gl_upload_buffer(const void *data, uint32_t size);
+void gl_upload_names_freed(void);
+int gl_upload_plain(void);
 void gl_batch_after(const struct hfn *h, const uint32_t *args, uint32_t result);
 
 int gl_state_cache_query(const struct hfn *h, const uint32_t *args, uint32_t *out);

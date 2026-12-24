@@ -21,7 +21,7 @@ SPECIAL = {'glMapBuffer', 'glMapBufferARB', 'glUnmapBuffer', 'glUnmapBufferARB',
            'glMultiDrawElementsBaseVertex', 'glTransformFeedbackVaryingsEXT', 'glGetAttachedObjectsARB',
            'glGetPointervEXT', 'glGetTexParameterPointervAPPLE', 'glGetVertexAttribPointervNV',
            'glDeleteBuffers', 'glDeleteBuffersARB', 'glGenBuffers', 'glGenBuffersARB',
-           'glTexSubImage2D', 'glPixelStorei', 'glPixelStoref', 'glPopClientAttrib',
+           'glTexSubImage2D', 'glGenTextures', 'glPixelStorei', 'glPixelStoref', 'glPopClientAttrib',
            'glBindBuffer', 'glBindBufferARB', 'glBufferData', 'glBufferDataARB', 'glBufferParameteriAPPLE',
            'glBindVertexArrayAPPLE',
            'glCompileShaderARB', 'glAttachObjectARB', 'glDeleteObjectARB', 'glGetObjectParameterivARB'}

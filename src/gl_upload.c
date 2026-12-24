@@ -41,6 +41,14 @@ void gl_upload_buffer(const void *data, uint32_t size)
 	if (data) glBufferData(GL_PIXEL_UNPACK_BUFFER, size, data, GL_STREAM_DRAW);
 }
 
+// Whether pixels are read from the game's memory, row after row
+int gl_upload_plain(void)
+{
+	CGLContextObj context = CGLGetCurrentContext();
+	if (context && context != known) learn(context);
+	return context && !bound && !other && alignment <= 4;
+}
+
 static void t_glTexSubImage2D(uint32_t *args, struct hres *r)
 {
 	(void)r;
@@ -70,7 +78,34 @@ static void t_glPixelStoref(uint32_t *args, struct hres *r) { (void)r; float v; 
 static void t_glPopClientAttrib(uint32_t *args, struct hres *r) { (void)args; (void)r; known = NULL; gl_buffer_bindings_unknown(); glPopClientAttrib(); }
 static void t_glBindBuffer(uint32_t *args, struct hres *r) { (void)r; if (A(0) == GL_PIXEL_UNPACK_BUFFER) known = NULL; glBindBuffer(A(0), A(1)); gl_buffer_bound(A(0), A(1)); }
 
+// A new name makes the driver finish all it has been given, 10 ms and more in the middle of
+// a fight where a monster of a new kind appears, with a name for each of its textures. So
+// the names are asked for in advance. The engine takes every name it uses from here. It
+// frees textures only between two levels: a good moment to replace the names it has used.
+static int names_freed;
+void gl_upload_names_freed(void) { names_freed = 1; }
+static void t_glGenTextures(uint32_t *args, struct hres *r)
+{
+	(void)r;
+	enum { NAMES = 2048 };		// the light maps, made once, must be below 8192 (gl_lightmaps.c)
+	static CGLContextObj owner;
+	static GLuint names[NAMES];
+	static GLsizei used;
+	const GLsizei count = (GLsizei)A(0);
+	CGLContextObj context = playing_goldsrc && on_main_thread() && count > 0 && count <= NAMES ? CGLGetCurrentContext() : NULL;
+	if (!context) { glGenTextures(count, G2H(A(1))); return; }
+	if (owner != context) {	// kept, so that no later context can be taken for this one
+		if (owner) CGLReleaseContext(owner);
+		owner = CGLRetainContext(context);
+		used = NAMES;
+	}
+	if (used + count > NAMES || names_freed) glGenTextures(used, names), used = names_freed = 0;
+	memcpy(G2H(A(1)), names + used, (size_t)count * sizeof names[0]);
+	used += count;
+}
+
 static struct hfn uploads[] = {
+	R("_glGenTextures", t_glGenTextures),
 	R("_glTexSubImage2D", t_glTexSubImage2D), R("_glTexSubImage2DEXT", t_glTexSubImage2D),
 	R("_glPixelStorei", t_glPixelStorei), R("_glPixelStoref", t_glPixelStoref),
 	R("_glPopClientAttrib", t_glPopClientAttrib),

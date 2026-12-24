@@ -7,6 +7,7 @@
 //
 // Walls with a moving or a detail texture, other texture units, a thread that is not
 // the queue's or a full queue: the engine's own loop draws those, as before.
+#include "../src/gl_lightmaps.h"
 #include "../src/patches.h"
 #include "../src/thunks.h"
 #include <string.h>
@@ -137,6 +138,8 @@ static int apply(struct image *img)
 	memcpy(done + 9, &to, 4);
 	memcpy(code + SPARE, done, sizeof done);
 	memcpy(code + BEGIN, call, sizeof call);
+	const g32 maps = macho_local_sym(img, "_lightmaps");
+	if (maps) lightmaps_source(maps, 64 * 128 * 128 * 4);
 	return 1;
 }
 

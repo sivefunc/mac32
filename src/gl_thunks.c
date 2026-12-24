@@ -121,7 +121,6 @@ static struct hfn gl[] = {
 	G("_glFrontFace", NULL, "v:u"),
 	G("_glFrustum", NULL, "v:dddddd"),
 	G("_glGenLists", NULL, "u:i"),
-	G("_glGenTextures", NULL, "v:ip"),
 	G("_glGetBooleanv", NULL, "v:up"),
 	G("_glGetClipPlane", NULL, "v:up"),
 	G("_glGetColorTable", NULL, "v:uuup"),

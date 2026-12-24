@@ -146,14 +146,23 @@ Half-Life or both, not in other mods, which share the engine.
   the words of a sentence and makes the shared cache block too small, which
   crashes Half-Life on map c3a2. The patch closes the file and allocates the
   largest block.
-- **Light maps** (`src/gl_lightmaps.c`): changed strips are sent ahead of the
-  walls where no earlier wall uses them.
+- **Light maps** (`src/gl_lightmaps.c`): a change between two walls makes the GPU
+  stop and start over, so changes are sent ahead of the walls. One whose texels an
+  earlier wall uses stays in place, and sends only the rectangle that differs.
+- **Hit boxes** (`patches/goldsrc_hulls.c`): the engine works out a model's
+  skeleton for every trace that comes near it. The boxes are remembered for the
+  frame, since a shotgun makes up to 20 traces at once.
+- **Textures of models** (`patches/goldsrc_model_textures.c`): many models have
+  them in a second file, which the engine reads when it first draws the model.
+  They are loaded with the level instead.
+- **Texture names** (`src/gl_upload.c`): asking the driver for a name makes it
+  finish its work first, so names are asked for 2048 at a time.
 - **Models** (`patches/goldsrc_lambert.c`): meshes are lit and drawn from a
   buffer by host code.
 - **Floating point:** x87 code is slow under Rosetta. `goldsrc_x87.c` turns
   drawing code into SSE2 that may differ in the last bits. `goldsrc_x87_exact.c`
-  does it for everything that movement, prediction, the server or the network
-  depend on, and the results are identical to the bit.
+  does it for everything that movement, prediction, hits, the server or the network
+  depend on and for the loading of levels, and the results are identical to the bit.
 - **Library functions** (`guest/fastlibc.c`): small functions run in 32-bit code,
   without a mode switch. A thread's own values (`pthread_getspecific`,
   `pthread_self`) lie above its 32-bit stack, where that code finds them by the
