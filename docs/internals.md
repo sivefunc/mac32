@@ -47,6 +47,8 @@ the overview.
 - `src/macho.c` handles classic relocations, indirect symbols, 5-byte
   `__jump_table` stubs and `LC_DYLD_INFO`, binds everything at load, and runs the
   initializers. The addresses in classic relocations count from segment 0.
+- Calls to other libraries that go through `jmp *pointer` in `__symbol_stub`
+  become plain jumps, since every pointer is bound at load.
 - Weak imports that do not exist bind to 0. A data import that is an object of
   the host is looked up with `dlsym`.
 - A host function whose name starts with `!` wins over every guest library.
@@ -207,9 +209,15 @@ neighbors overlap by one pixel.
   a folder of any name in `tf/custom`.
 - It has the names of all players filtered by Steam every frame. `src/steam.c`
   keeps the answers for about ten seconds.
+- `patches/tf2_client.c` sends bone rotations, the sorting of particles, the
+  search for item attributes and the comparison of names to `guest/fastlibc.c`.
+  `patches/tf2_fonts.c` does the same for the search for each drawn character.
 - Its options for more threads (`r_threaded_renderables`, `snd_mix_async` and
   others) do not make it faster, and `cl_threaded_bone_setup` is not available.
 - With `-insecure` it starts without contacting VAC-secured servers.
+- Source games do not start while the display is asleep: macOS then has no
+  renderer for it. They say that OS X 10.6.7 is needed, or crash. Run tests under
+  `caffeinate -d -u`.
 
 ## Finding problems
 

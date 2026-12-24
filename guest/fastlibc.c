@@ -1097,3 +1097,117 @@ double mac32_fast_log(double x) { return arm_log(x); }
 float mac32_fast_logf(float x) { return (float)arm_log(x); }
 double mac32_fast_log10(double x) { return arm_log10(x); }
 float mac32_fast_log10f(float x) { return (float)arm_log10(x); }
+
+// Quaternions as Team Fortress 2 turns them (patches/tf2_client.c): the same sums, products
+// and order of reads and writes, as the result may be one of the arguments
+int mac32_fast_quaternion_align(const float *p, const float *q, float *out)
+{
+	float apart = 0, together = 0;
+	apart = (p[1] - q[1]) * (p[1] - q[1]) + (p[0] - q[0]) * (p[0] - q[0]);
+	together = (p[1] + q[1]) * (p[1] + q[1]) + (p[0] + q[0]) * (p[0] + q[0]);
+	for (int i = 2; i < 4; i++) apart += (p[i] - q[i]) * (p[i] - q[i]), together += (p[i] + q[i]) * (p[i] + q[i]);
+	if (apart > together) for (int i = 0; i < 4; i++) out[i] = -q[i];
+	else if (out != q) for (int i = 0; i < 4; i++) out[i] = q[i];
+	return 0;
+}
+void mac32_fast_quaternion_slerp_no_align(const float *p, const float *q, float t, float *out)
+{
+	float cosine = p[1] * q[1] + p[0] * q[0], from, to;
+	cosine += q[2] * p[2], cosine += q[3] * p[3];
+	__m128d s, c;
+	if (cosine + 1.0f > 0.000001f) {
+		if (1.0f - cosine > 0.000001f) {
+			const float angle = (float)arccosine(cosine);
+			sines_and_cosines(_mm_set_pd((1.0f - t) * angle, t * angle), &s, &c);
+			s = _mm_div_pd(s, _mm_set1_pd((float)sine(angle)));
+			to = (float)_mm_cvtsd_f64(s), from = (float)_mm_cvtsd_f64(_mm_unpackhi_pd(s, s));
+		} else from = 1.0f - t, to = t;
+		const float p0 = p[0], q0 = q[0];
+		out[0] = q0 * to + p0 * from;
+		for (int i = 1; i < 4; i++) out[i] = q[i] * to + p[i] * from;
+		return;
+	}
+	const float q1 = q[1];					// opposite: any way round will do
+	out[0] = -q1;
+	const float q0 = q[0];					// read now, like the rest: out may be q
+	out[1] = q0;
+	const float q3 = q[3];
+	out[2] = -q3;
+	out[3] = q[2];
+	sines_and_cosines(_mm_set_pd((double)(1.0f - t) * 1.5707963267948966, (double)t * 1.5707963267948966), &s, &c);
+	to = (float)_mm_cvtsd_f64(s), from = (float)_mm_cvtsd_f64(_mm_unpackhi_pd(s, s));
+	out[0] = p[0] * from - q1 * to;
+	out[1] = q0 * to + p[1] * from;
+	out[2] = p[2] * from - q3 * to;
+}
+void mac32_fast_quaternion_slerp(const float *p, const float *q, float t, float *out)
+{
+	float near[4];
+	mac32_fast_quaternion_align(p, q, near);
+	mac32_fast_quaternion_slerp_no_align(p, near, t, out);
+}
+void mac32_fast_quaternion_scale(const float *p, float t, float *out)
+{
+	const float x = p[0];
+	float r = __builtin_sqrtf(p[2] * p[2] + (p[1] * p[1] + x * x));
+	r = r < 1.0f ? r : 1.0f;
+	const float s = (float)sine((double)t * arcsine(r)), scale = s / (r + 0x1p-23f);
+	out[0] = x * scale;
+	out[1] = p[1] * scale;
+	out[2] = p[2] * scale;
+	float w = 1.0f - s * s;
+	w = __builtin_sqrtf(w > 0 ? w : 0);
+	out[3] = p[3] < 0 ? -w : w;
+}
+float mac32_fast_quaternion_normalize(float *q)
+{
+	float length = q[1] * q[1] + q[0] * q[0];
+	length += q[2] * q[2], length += q[3] * q[3];
+	if (!(length > 0)) return length;
+	length = __builtin_sqrtf(length);
+	_mm_storeu_ps(q, _mm_mul_ps(_mm_set1_ps(1.0f / length), _mm_loadu_ps(q)));
+	return length;
+}
+
+// CUtlMap<int, CEconItemAttributeDefinition>::Find
+struct map { void *less; const char *nodes; int allocated, grow, root; };
+int mac32_fast_find_attribute(const struct map *m, const int *key)
+{
+	int i = m->root, k = *key;
+	while (i != -1) {
+		const int *node = (const int *)(m->nodes + i * 0x58);	// smaller, larger, parent, colour, key
+		if (k == node[4]) break;
+		i = node[k < node[4] ? 0 : 1];
+	}
+	return i;
+}
+
+// V_stricmp of Source: -1, 0 or 1
+int mac32_fast_compare_no_case(const unsigned char *a, const unsigned char *b)
+{
+	const int d = a == b ? 0 : casecmp(a, b, ~0ul);
+	return (d > 0) - (d < 0);
+}
+
+// libc++'s sort_heap for ParticleRenderData_t, with the comparison built in. Steps are
+// the same, so particles of one distance keep the order they had.
+struct particle { int distance, rest[3]; };
+void mac32_fast_sort_particles(struct particle *first, struct particle *last)
+{
+	for (int n = (int)(last - first); n > 1; ) {
+		const struct particle end = first[0];
+		first[0] = first[n - 1], first[n - 1] = end;
+		if (--n < 2) return;
+		int at = 0, child = 1;
+		if (child + 1 < n && first[child].distance < first[child + 1].distance) child++;
+		if (first[child].distance < first[0].distance) continue;
+		const struct particle top = first[0];
+		do {
+			first[at] = first[child], at = child;
+			if ((n - 2) / 2 < child) break;
+			child = 2 * child + 1;
+			if (child + 1 < n && first[child].distance < first[child + 1].distance) child++;
+		} while (first[child].distance >= top.distance);
+		first[at] = top;
+	}
+}
