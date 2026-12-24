@@ -154,7 +154,7 @@ static int runs_grow(void)
 	uint32_t size = runs_size ? 2 * runs_size : 1 << 16;
 	struct run *bigger = calloc(size, sizeof *bigger);
 	if (!bigger) return 0;
-	for (uint32_t i = 0; i < runs_size; i++) {
+	for (uint32_t i = 0; runs && i < runs_size; i++) {
 		if (!runs[i].at) continue;
 		uint32_t k = runs[i].hash;
 		while (bigger[k & (size - 1)].at) k++;
@@ -169,7 +169,7 @@ static int runs_add(const uint8_t *steps, uint32_t start, uint32_t n)
 {
 	for (uint32_t i = 0; i < n; i++) {
 		uint64_t h = HASH_START;
-		if (2 * (runs_used + n) > runs_size && !runs_grow()) return 0;
+		if ((!runs || 2 * (runs_used + n) > runs_size) && !runs_grow()) return 0;
 		for (uint32_t len = 1; i + len <= n; len++) {
 			h = hash_step(h, steps[start + i + len - 1]);
 			struct run *e = run_find(steps, steps + start + i, len, hash_end(h));
@@ -198,7 +198,7 @@ static void t_find_list(uint32_t *args, struct hres *r)
 		runs_of = self;
 		for (int i = 0; i < count && ok; i++) ok = runs_add(steps, lists[i] & 0xffffff, lists[i] >> 24);
 	}
-	if (ok && !runs_size) ok = runs_grow();
+	if (ok && !runs) ok = runs_grow();
 	if (!ok) {
 		runs_of = 0;
 		RET(gcall(list_was, 4, A(0), A(1), A(2), A(3)));

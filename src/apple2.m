@@ -1,5 +1,7 @@
 // More of CoreFoundation, CoreGraphics, CoreVideo, IOKit, Carbon and AppKit:
 // what SDL2 (GoldSrc's window and input layer) and the GoldSrc engine call.
+// Old programs call these, so they are passed on for as long as macOS has them.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <CoreVideo/CoreVideo.h>
@@ -27,8 +29,9 @@ static void t_CFPropertyListCreateFromXMLData(uint32_t *args, struct hres *r)
 {
 	CFStringRef err = NULL;
 	CFPropertyListRef p = CFPropertyListCreateFromXMLData(NULL, hobj_unwrap(A(1)), A(2), &err);
-	if (A(3)) U32(A(3)) = err ? hobj_wrap((void *)err) : 0;
-	RET(hobj_wrap((void *)p));
+	if (A(3)) U32(A(3)) = hobj_give(err);
+	else if (err) CFRelease(err);
+	RET(hobj_give(p));
 }
 static void t_CFSetGetValues(uint32_t *args, struct hres *r)
 {

@@ -6,7 +6,10 @@ Arg codes:  o this, B bool, i/u 32-bit, l 64-bit (incl. CSteamID), f, d,
             p pointer passed through, F function pointer (passed as NULL),
             X not bridged.
 Return:     v b i u l f d, S const char*, I interface (by version string), X."""
-import json, re, sys
+import json
+import re
+import sys
+from pathlib import Path
 
 # newest first; ISteamClient has no version string in the JSON: the SDK's own
 files = [('third_party/steam_api_1.65.json', 'SteamClient021'),
@@ -15,7 +18,7 @@ files = [('third_party/steam_api_1.65.json', 'SteamClient021'),
 ifaces = {}          # version -> (classname, methods)
 typedefs, enums, structs = {}, set(), {}
 for f, client in files:
-    d = json.load(open(f))
+    d = json.loads(Path(f).read_text())
     for t in d['typedefs']: typedefs.setdefault(t['typedef'], t['type'])
     for e in d['enums']: enums.add(e['enumname'])
     for i in d['interfaces']:
@@ -60,7 +63,7 @@ def arg_code(t):
         return 'p'
     b = base(raw)
     if b == 'void *' and raw != b: return 'o'                # opaque handle (HServerListRequest): mapped
-    if b.startswith(('Fn', 'F')) and (b.startswith('Fn') or b.startswith('FSteam')) or b.endswith(('Hook_t', 'CallbackPointer')):
+    if b.startswith(('Fn', 'F')) and (b.startswith(('Fn', 'FSteam'))) or b.endswith(('Hook_t', 'CallbackPointer')):
         return 'F'
     if b == 'bool': return 'B'
     if b in INT or b in PTRSIZED: return 'i'
@@ -116,7 +119,7 @@ for v, (cls, methods) in sorted(ifaces.items()):
     for idx, (name, sig, ver) in sorted(PRIVATE.get(v, {}).items()):
         rows.append(f'\t{{ "{name}", NULL, "{sig}", {ver}, {idx} }},')
     out.append(f'static const struct smethod m_{sym}[] = {{\n' + '\n'.join(rows) + '\n};')
-    names.append(f'\t{{ "{cls}", "{v}", {len(rows)}, m_{sym} }},')
+    names.append(f'\t{{ "{cls}", "{v}", {len(rows)}, m_{sym}, 0 }},')
 # interfaces not in the JSON, from the public Steamworks headers (fixed layouts)
 out.append('''static const struct smethod m_SteamGameCoordinator001[] = {
 	{ "SendMessage", NULL, "i:oupu", 0, 0 },
@@ -138,8 +141,8 @@ static const struct smethod m_SteamGameStats001[] = {
 	{ "AddSessionAttributeInt64", NULL, "i:olpl", 0, 11 },
 	{ "AddRowAttributeInt64", NULL, "i:olpl", 0, 12 },
 };''')
-names.append('\t{ "ISteamGameCoordinator", "SteamGameCoordinator001", 3, m_SteamGameCoordinator001 },')
-names.append('\t{ "ISteamGameStats", "SteamGameStats001", 13, m_SteamGameStats001 },')
-out.append('const struct siface steam_ifaces[] = {\n' + '\n'.join(names) + '\n\t{ 0 }\n};')
-open('src/steam_ifaces.c', 'w').write('\n'.join(out) + '\n')
+names.append('\t{ "ISteamGameCoordinator", "SteamGameCoordinator001", 3, m_SteamGameCoordinator001, 0 },')
+names.append('\t{ "ISteamGameStats", "SteamGameStats001", 13, m_SteamGameStats001, 0 },')
+out.append('const struct siface steam_ifaces[] = {\n' + '\n'.join(names) + '\n\t{ NULL, NULL, 0, NULL, 0 }\n};')
+Path('src/steam_ifaces.c').write_text('\n'.join(out) + '\n')
 print(f'{len(names)} interfaces written', file=sys.stderr)

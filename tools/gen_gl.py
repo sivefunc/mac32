@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Generate src/gl_thunks.c: a host thunk for every legacy OpenGL function in
 the macOS SDK headers, with i386 argument widths."""
-import re, subprocess, sys
+import re
+import subprocess
+import sys
+from pathlib import Path
 
-sdk = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip()
+sdk = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True, check=True).stdout.strip()
 hdrs = [f'{sdk}/System/Library/Frameworks/OpenGL.framework/Headers/{h}' for h in ('gl.h', 'glext.h')]
-src = '\n'.join(open(h).read() for h in hdrs)
-src = re.sub(r'/\*.*?\*/', '', src, flags=re.S)
+src = '\n'.join(Path(h).read_text() for h in hdrs)
+src = re.sub(r'/\*.*?\*/', '', src, flags=re.DOTALL)
 
 U = {'GLenum', 'GLbitfield', 'GLuint', 'GLushort', 'GLubyte', 'GLboolean', 'GLhandleARB', 'GLuint64EXT_unused'}
 I = {'GLint', 'GLsizei', 'GLshort', 'GLbyte', 'GLintptr', 'GLsizeiptr', 'GLintptrARB', 'GLsizeiptrARB', 'GLclampx', 'GLfixed'}

@@ -10,6 +10,11 @@
 @property (copy) NSString *picked;
 @end
 @implementation M32Picker
+- (void)dealloc
+{
+	[_picked release];
+	[super dealloc];
+}
 - (void)finish
 {
 	[NSApp stop:nil];
@@ -57,7 +62,10 @@ void launcher_main(void)
 		NSApp.delegate = d;
 		[NSApp run];
 		path = [d.picked copy];
+		NSApp.delegate = nil;
+		[d release];
 	}
+	[path autorelease];
 	if (!path) return;
 	// Contents/MacOS/mac32 -> Contents/Resources/mac32 (the front end)
 	NSString *cli = [[[[NSString stringWithUTF8String:self] stringByDeletingLastPathComponent]

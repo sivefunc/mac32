@@ -6,8 +6,12 @@ demo-commands.py IN.dem OUT.dem N:cmd   copy that runs cmd before drawn frame N 
 
 An HLTV recording shows a wall until a player is picked, so a benchmark copy needs
 spec_autodirector 0, spec_mode 4, then +attack and -attack once players have joined."""
-import struct,sys
+import struct
+import sys
 from collections import Counter
+from pathlib import Path
+
+
 def walk(d,off,end):
     while off<end:
         t=d[off]; s=off; off+=9
@@ -24,7 +28,7 @@ def sections(d):
     o,=struct.unpack_from('<i',d,540); n,=struct.unpack_from('<i',d,o)
     return o,[struct.unpack_from('<i64siifiii',d,o+4+92*i) for i in range(n)]
 if __name__=='__main__':
-    d=open(sys.argv[1],'rb').read(); assert d[:6]==b'HLDEMO'
+    d=Path(sys.argv[1]).read_bytes(); assert d[:6]==b'HLDEMO'
     do,sec=sections(d); print('proto',struct.unpack_from('<ii',d,8),'map',d[16:276].split(b'\0')[0])
     for e in sec:
         c=Counter(); cmds=[]; last=0
@@ -44,4 +48,5 @@ if __name__=='__main__':
         assert i==len(add); out+=d[prev:do]; g=len(out)-do; nd=len(out)
         out+=d[do:]; struct.pack_into('<i',out,540,nd)
         struct.pack_into('<i',out,nd+4+92+88,e[7]+g)
-        open(sys.argv[2],'xb').write(out); print('wrote',sys.argv[2],'+',g)
+        with open(sys.argv[2],'xb') as f: f.write(out)
+        print('wrote',sys.argv[2],'+',g)

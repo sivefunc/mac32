@@ -21,7 +21,7 @@ void objc_exception_try_exit(struct handler *h) { mac32_exc_set_top(h->pointers[
 void *objc_exception_extract(struct handler *h) { return h->pointers[0]; }
 int objc_exception_match(void *cls, void *exc)
 {
-	return exc && cls && ((int (*)(void *, const char *, void *))objc_msgSend)(exc, "isKindOfClass:", cls) & 0xff;
+	return exc && cls && ((int (*)(void *, const char *, void *))(void (*)(void))objc_msgSend)(exc, "isKindOfClass:", cls) & 0xff;
 }
 void objc_exception_throw(void *exc)
 {

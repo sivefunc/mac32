@@ -277,12 +277,12 @@ const char *trace_only;
 // --trace sub1,sub2: only trace calls whose name contains one of them
 int trace_match(const char *name)
 {
-	static char *filters[16];
+	static char *filters[16], *names;	// filters: parts of names
 	static int nf = -1;
 	if (nf < 0) {
 		nf = 0;
 		if (trace_only) {
-			char *c = strdup(trace_only), *t;
+			char *c = names = strdup(trace_only), *t;
 			while ((t = strsep(&c, ",")) && nf < 16) if (*t) filters[nf++] = t;
 		}
 	}

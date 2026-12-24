@@ -1,16 +1,18 @@
 #!/usr/bin/env python3
 """List the legacy (i386) ObjC classes, categories, selectors and class refs in Mach-O files."""
-import struct, sys
+import struct
+import sys
+from pathlib import Path
+
 
 def load(path):
-    d = open(path, 'rb').read()
-    magic, cpu, sub, ftype, ncmds, sz, flags = struct.unpack_from('<7I', d, 0)
+    d = Path(path).read_bytes()
+    magic, _cpu, _sub, _ftype, ncmds, _sz, _flags = struct.unpack_from('<7I', d, 0)
     assert magic == 0xfeedface, path
     off, segs, sects = 28, [], {}
     for _ in range(ncmds):
         cmd, csz = struct.unpack_from('<2I', d, off)
         if cmd == 1:
-            segname = d[off+8:off+24].rstrip(b'\0').decode()
             vmaddr, vmsize, fileoff, filesize = struct.unpack_from('<4I', d, off+24)
             nsects = struct.unpack_from('<I', d, off+48)[0]
             segs.append((vmaddr, vmsize, fileoff, filesize))

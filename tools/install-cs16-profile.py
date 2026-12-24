@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Install the CS 1.6 profile and layout overrides, preserving existing files."""
-from datetime import datetime
-from pathlib import Path
 import shutil
 import sys
+from datetime import datetime
+from pathlib import Path
 
 source = Path(__file__).resolve().parents[1] / 'configs/cs16'
 game = Path(sys.argv[1]) if len(sys.argv) > 1 else Path.home() / 'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike'

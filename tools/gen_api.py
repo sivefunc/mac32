@@ -13,23 +13,28 @@ Types are mapped to call_sig codes (see thunks.c):
 Functions taking callbacks, varargs, or pointers to CGFloat/struct arrays are
 skipped (they need hand-written conversion), as are names that already have a
 hand-written thunk in src/. Run from the repo root: tools/gen_cg.py"""
-import glob, os, re, subprocess, sys
+import glob
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
 
 FW = {
-    'cg': dict(dir='CoreGraphics', macro='CG_EXTERN', prefix='CG', out='src/cg_thunks.c', table='cg',
-               include='#include <CoreGraphics/CoreGraphics.h>'),
-    'cf': dict(dir='CoreFoundation', macro='CF_EXPORT', prefix='CF', out='src/cf_thunks.c', table='cf',
-               include='#include <CoreFoundation/CoreFoundation.h>'),
+    'cg': {'dir': 'CoreGraphics', 'macro': 'CG_EXTERN', 'prefix': 'CG', 'out': 'src/cg_thunks.c', 'table': 'cg',
+               'include': '#include <CoreGraphics/CoreGraphics.h>'},
+    'cf': {'dir': 'CoreFoundation', 'macro': 'CF_EXPORT', 'prefix': 'CF', 'out': 'src/cf_thunks.c', 'table': 'cf',
+               'include': '#include <CoreFoundation/CoreFoundation.h>'},
     # Carbon-era APIs (CarbonCore, LaunchServices, HIToolbox, PrintCore, SC, ...):
     # only the names in tools/wanted.txt, plus prototypes the SDK no longer has
     # (tools/carbon_protos.h)
-    'carbon': dict(dir=None, macro='extern', prefix=r'[A-Za-z_]', out='src/carbon_thunks.c', table='carbon',
-                   include='#include <Carbon/Carbon.h>\n#include <SystemConfiguration/SystemConfiguration.h>\n'
-                           '#include <ImageIO/ImageIO.h>\n#include "../tools/carbon_protos.h"'),
+    'carbon': {'dir': None, 'macro': 'extern', 'prefix': r'[A-Za-z_]', 'out': 'src/carbon_thunks.c', 'table': 'carbon',
+                   'include': '#include <Carbon/Carbon.h>\n#include <SystemConfiguration/SystemConfiguration.h>\n'
+                           '#include <ImageIO/ImageIO.h>\n#include "../tools/carbon_protos.h"'},
 }
 which = sys.argv[1] if len(sys.argv) > 1 else 'cg'
 fw = FW[which]
-sdk = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True).stdout.strip()
+sdk = subprocess.run(['xcrun', '--show-sdk-path'], capture_output=True, text=True, check=True).stdout.strip()
 if fw['dir']:
     hdrs = sorted(glob.glob(sdk + f'/System/Library/Frameworks/{fw["dir"]}.framework/Headers/*.h'))
     wanted = None
@@ -38,11 +43,11 @@ else:
                   glob.glob(sdk + '/System/Library/Frameworks/*.framework/Frameworks/*.framework/Headers/*.h'))
     hdrs = [h for h in hdrs if '/CoreGraphics.framework/' not in h and '/CoreFoundation.framework/' not in h]
     hdrs.append('tools/carbon_protos.h')
-    wanted = set(open('tools/wanted.txt').read().split())
+    wanted = set(Path('tools/wanted.txt').read_text().split())
     # wanted.txt lists only what is not covered yet: keep what this table
     # already has, or a run would drop functions generated before
     if os.path.exists(fw['out']):
-        wanted |= set(re.findall(r'\bG\("_(\w+)"', open(fw['out']).read()))
+        wanted |= set(re.findall(r'\bG\("_(\w+)"', Path(fw['out']).read_text()))
 wanted_rx = re.compile(r'\b(' + '|'.join(sorted(wanted, key=len, reverse=True)) + r')\s*\(') if wanted else None
 
 # names that already have a thunk somewhere in src/ (hand-written wins)
@@ -50,12 +55,12 @@ have = set()
 for f in glob.glob('src/*.c') + glob.glob('src/*.m'):
     if f.endswith(fw['out'].split('/')[-1]):
         continue
-    have |= set(re.findall(r'\b[GRD]\("_(' + fw['prefix'] + r'\w+)"', open(f).read()))
+    have |= set(re.findall(r'\b[GRD]\("_(' + fw['prefix'] + r'\w+)"', Path(f).read_text()))
 
 # CF_ENUM/CF_OPTIONS typedefs give each enum's width
 ENUM_I, ENUM_U = set(), set()
 for h in glob.glob(sdk + '/System/Library/Frameworks/CoreFoundation.framework/Headers/*.h') + hdrs:
-    t = open(h, errors='replace').read()
+    t = Path(h).read_text(errors='replace')
     for base, name in re.findall(r'typedef\s+CF_(?:CLOSED_)?ENUM\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)', t):
         (ENUM_U if base.startswith(('U', 'CFOption', 'unsigned', 'uint', 'CFStringEncoding')) else ENUM_I).add(name)
     for base, name in re.findall(r'typedef\s+CF_OPTIONS\s*\(\s*(\w+)\s*,\s*(\w+)\s*\)', t):
@@ -75,7 +80,7 @@ UINT32 = {'unsigned int', 'uint32_t', 'size_t', 'unsigned char', 'unsigned short
           'CGDisplayCount', 'CGOpenGLDisplayMask', 'CGEventMask', 'CGButtonCount', 'CGWheelCount',
           'CGRefreshRate', 'CGDisplayFadeReservationToken', 'CGDisplayReservationInterval',
           'CGDisplayConfigRef', 'CGGlyph', 'CGFontIndex', 'CGKeyCode', 'CGCharCode', 'uint16_t',
-          'unsigned short', 'uint8_t', 'CGSRegionObj', 'boolean_t'}
+          'uint8_t', 'CGSRegionObj', 'boolean_t'}
 INT64 = {'int64_t', 'uint64_t', 'SInt64', 'UInt64', 'long long', 'unsigned long long', 'CGEventFlags', 'CGEventTimestamp', 'CGEventSourceKeyboardType',
          # 8-byte structs of two UInt32: on the stack in i386, in one register on
          # x86_64, and returned in edx:eax / rax, the same as a 64-bit integer
@@ -92,14 +97,14 @@ FIXED = {'int', 'unsigned int', 'short', 'unsigned short', 'signed char', 'unsig
          # #pragma pack(4) in CoreMIDI on every architecture
          'MIDIPacket', 'MIDIPacketList'}
 SAME_LAYOUT_PTR = {'char', 'FSRef', 'PMRect', 'PMResolution', 'PMPaperMargins', 'OSType', 'OSErr', 'SInt16',
-                   'ScriptCode', 'TextEncoding', 'EventTypeSpec', 'RGBColor', 'Str255', 'unsigned char', 'UniChar', 'Byte', 'HFSUniStr255', 'FSSpec', 'ProcessSerialNumber', 'UInt8', 'UInt16', 'UInt32', 'SInt32', 'Boolean', 'UTF32Char', 'CFStringEncoding', 'unsigned char', 'uint8_t', 'uint16_t', 'uint32_t', 'int', 'int32_t',
-                   'UniChar', 'CGGlyph', 'CGDirectDisplayID', 'CGWindowID', 'CGDisplayCount', 'bool',
+                   'ScriptCode', 'TextEncoding', 'EventTypeSpec', 'RGBColor', 'Str255', 'unsigned char', 'UniChar', 'Byte', 'HFSUniStr255', 'FSSpec', 'ProcessSerialNumber', 'UInt8', 'UInt16', 'UInt32', 'SInt32', 'Boolean', 'UTF32Char', 'CFStringEncoding', 'uint8_t', 'uint16_t', 'uint32_t', 'int', 'int32_t',
+                   'CGGlyph', 'CGDirectDisplayID', 'CGWindowID', 'CGDisplayCount', 'bool',
                    'CGDisplayFadeReservationToken', 'float', 'double', 'CGKeyCode', 'uint64_t', 'int64_t'}
 
 # plain typedefs (typedef UInt32 OptionBits;) to resolve Carbon's integer aliases
 ALIAS = {}
 for h in hdrs + glob.glob(sdk + '/usr/include/MacTypes.h'):
-    try: txt = re.sub(r'/\*.*?\*/|//[^\n]*', '', open(h, errors='replace').read(), flags=re.S)
+    try: txt = re.sub(r'/\*.*?\*/|//[^\n]*', '', Path(h).read_text(errors='replace'), flags=re.DOTALL)
     except OSError: continue
     for base, name in re.findall(r'typedef\s+((?:unsigned\s+|signed\s+|const\s+)*[A-Za-z_]\w*)\s+([A-Za-z_]\w*)\s*;', txt):
         ALIAS.setdefault(name, base.strip())
@@ -111,7 +116,7 @@ for h in hdrs + glob.glob(sdk + '/usr/include/MacTypes.h'):
 # typedef struct OpaqueX *X;  -> an object handle
 OPAQUE = set()
 for h in hdrs:
-    try: txt = open(h, errors='replace').read()
+    try: txt = Path(h).read_text(errors='replace')
     except OSError: continue
     OPAQUE |= set(re.findall(r'typedef\s+(?:const\s+)?struct\s+\w+\s*\*\s*(\w+)\s*;', txt))
     OPAQUE |= set(re.findall(r'typedef\s+(?:const\s+)?void\s*\*\s*(\w+)\s*;', txt))
@@ -192,7 +197,7 @@ def basic(base, ret):
 
 # a declaration at the start of a line, with or without the export macro
 decl = re.compile(r'(?:^|\n)[ \t]*(?:' + fw['macro'] + r'\s+)?([A-Za-z_][^;{}()=#\n]*?(?:\n[^;{}()=#\n]*?)?)\s*\b('
-                  + fw['prefix'] + r'\w+)\s*\(([^;{}]*?)\)\s*([^;{}]*);', re.S)
+                  + fw['prefix'] + r'\w+)\s*\(([^;{}]*?)\)\s*([^;{}]*);', re.DOTALL)
 rows, skipped, why = {}, [], {}
 def chunks(src):
     # the whole header, or (carbon) just the declarations that name a wanted
@@ -211,10 +216,11 @@ def chunks(src):
                 yield '\n' + src[a:b + 1]
 
 for h in hdrs:
-    raw = open(h, errors='replace').read()
+    raw = Path(h).read_text(errors='replace')
     if wanted is not None and not any(w in raw for w in wanted_rx.findall(raw)):
         continue
-    src = re.sub(r'/\*.*?\*/|//[^\n]*', '', raw, flags=re.S)
+    src = re.sub(r'/\*.*?\*/|//[^\n]*', '', raw, flags=re.DOTALL)
+    src = re.sub(r'\bCF_(?:IMPLICIT_BRIDGING|ASSUME_NONNULL)_\w+', '', src)   # stand before the first declaration
     for m in (mm for c in chunks(src) for mm in decl.finditer(c)):
         rett, name, args, tail = m.group(1), m.group(2), m.group(3), m.group(4)
         if re.search(r'\b(typedef|return|define|if|else|struct\s*\{)\b', rett):
@@ -250,9 +256,9 @@ consts = {} if which != 'cg' else {  # geometry constants, written as i386 float
     'CGRectZero': ('R', 'CGRectZero.origin.x, CGRectZero.origin.y, CGRectZero.size.width, CGRectZero.size.height'),
     'CGRectNull': ('R', 'CGRectNull.origin.x, CGRectNull.origin.y, CGRectNull.size.width, CGRectNull.size.height'),
     'CGRectInfinite': ('R', 'CGRectInfinite.origin.x, CGRectInfinite.origin.y, CGRectInfinite.size.width, CGRectInfinite.size.height'),
-    'CGAffineTransformIdentity': ('A', 'CGAffineTransformIdentity.a, CGAffineTransformIdentity.b, '
+    'CGAffineTransformIdentity': ('A', ('CGAffineTransformIdentity.a, CGAffineTransformIdentity.b, '
                                   'CGAffineTransformIdentity.c, CGAffineTransformIdentity.d, '
-                                  'CGAffineTransformIdentity.tx, CGAffineTransformIdentity.ty'),
+                                  'CGAffineTransformIdentity.tx, CGAffineTransformIdentity.ty')),
 }
 out = [f'// Generated by tools/gen_api.py {which} from the macOS SDK {fw["dir"]} headers. Do not edit.',
        '#include "thunks.h"', fw['include'], '',
@@ -272,19 +278,19 @@ for n in sorted(rows):
 out.append('};')
 out.append('')
 out.append(f'void thunks_{fw["table"]}_init(void) {{ REGISTER({fw["table"]}); }}')
-open(fw['out'], 'w').write('\n'.join(out) + '\n')
+Path(fw['out']).write_text('\n'.join(out) + '\n')
 
 # drop entries the 64-bit SDK does not declare or marks unavailable
 for _ in range(20):
-    r = subprocess.run(['clang', '-arch', 'x86_64', '-fsyntax-only', '-ferror-limit=0', '-w', '-Isrc', fw['out']], capture_output=True, text=True)
+    r = subprocess.run(['clang', '-arch', 'x86_64', '-fsyntax-only', '-ferror-limit=0', '-w', '-Isrc', fw['out']], capture_output=True, text=True, check=False)
     bad = set(re.findall(r"(?:undeclared (?:function|identifier)|is unavailable|incompatible pointer|"
                          r"incompatible integer).*?'(\w+)'", r.stderr))
     bad |= set(re.findall(r"'(\w+)' is unavailable", r.stderr))
     if not bad:
         break
-    lines = open(fw['out']).read().split('\n')
+    lines = Path(fw['out']).read_text().split('\n')
     lines = [l for l in lines if not any(f'"_{b}"' in l for b in bad)]
-    open(fw['out'], 'w').write('\n'.join(lines))
+    Path(fw['out']).write_text('\n'.join(lines))
     for b in bad: rows.pop(b, None)
 if '--why' in sys.argv:
     for n in sorted(why): print(f'  skip {n}: {why[n]}')

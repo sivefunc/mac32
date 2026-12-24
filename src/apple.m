@@ -1,5 +1,7 @@
 // CoreFoundation, CoreGraphics, IOKit, Carbon and CGL for the guest.
 // Opaque objects travel as handles ('o' in a signature, see objc.m).
+// Old programs call these, so they are passed on for as long as macOS has them.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -32,6 +34,7 @@ void mac32_become_foreground(void);	// objc.m
 static int w_CPSEnableForegroundOperation(void *psn) { (void)psn; mac32_become_foreground(); return 0; }
 static int w_CPSSetFrontProcess(void *psn)
 {
+	(void)psn;
 	ProcessSerialNumber me = { 0, kCurrentProcess };
 	return w_SetFrontProcess(&me);
 }
@@ -102,7 +105,7 @@ static void t_CFNumberCreate(uint32_t *args, struct hres *r)
 	CFNumberType t = (CFNumberType)A(1);
 	if (t == kCFNumberLongType || t == kCFNumberCFIndexType || t == kCFNumberNSIntegerType) t = kCFNumberSInt32Type;
 	if (t == kCFNumberCGFloatType) t = kCFNumberFloat32Type;
-	RET(hobj_wrap((void *)CFNumberCreate(NULL, t, G2H(A(2)))));
+	RET(hobj_give(CFNumberCreate(NULL, t, G2H(A(2)))));
 }
 
 static void t_CFUserNotificationDisplayAlert(uint32_t *args, struct hres *r)
@@ -143,7 +146,7 @@ static void t_CGLQueryRendererInfo(uint32_t *args, struct hres *r)
 
 // CGDisplayAvailableModes/CurrentMode return dictionaries keyed by
 // kCGDisplayWidth etc. If this macOS no longer builds them, make our own.
-static CFDictionaryRef mode_dict(CGDisplayModeRef m)
+static NSDictionary *mode_dict(CGDisplayModeRef m)
 {
 	NSMutableDictionary *d = [NSMutableDictionary dictionary];
 	d[@"Width"] = @(CGDisplayModeGetWidth(m));
@@ -155,7 +158,19 @@ static CFDictionaryRef mode_dict(CGDisplayModeRef m)
 	d[@"Mode"] = @(CGDisplayModeGetIODisplayModeID(m));
 	d[@"IOFlags"] = @(CGDisplayModeGetIOFlags(m));
 	d[@"UsableForDesktopGUI"] = @(CGDisplayModeIsUsableForDesktopGUI(m));
-	return (CFDictionaryRef)CFBridgingRetain(d);
+	return d;
+}
+// The program does not own what these two calls return, and may use it for as long as it
+// runs. So each different answer is kept, once.
+static id kept(id answer)
+{
+	static NSMutableSet *answers;
+	@synchronized ([NSScreen class]) {
+		if (!answers) answers = [NSMutableSet new];
+		id same = [answers member:answer];
+		if (!same) [answers addObject:same = answer];
+		return same;
+	}
 }
 static void t_CGDisplayAvailableModes(uint32_t *args, struct hres *r)
 {
@@ -164,9 +179,9 @@ static void t_CGDisplayAvailableModes(uint32_t *args, struct hres *r)
 		NSMutableArray *out = [NSMutableArray array];
 		CFArrayRef ms = CGDisplayCopyAllDisplayModes(A(0), NULL);
 		for (CFIndex i = 0; ms && i < CFArrayGetCount(ms); i++)
-			[out addObject:(id)mode_dict((CGDisplayModeRef)CFArrayGetValueAtIndex(ms, i))];
+			[out addObject:mode_dict((CGDisplayModeRef)CFArrayGetValueAtIndex(ms, i))];
 		if (ms) CFRelease(ms);
-		a = (CFArrayRef)CFBridgingRetain(out);
+		a = (CFArrayRef)kept(out);
 	}
 	RET(hobj_wrap((void *)a));
 }
@@ -175,7 +190,7 @@ static void t_CGDisplayCurrentMode(uint32_t *args, struct hres *r)
 	CFDictionaryRef d = CGDisplayCurrentMode(A(0));
 	if (!d) {
 		CGDisplayModeRef m = CGDisplayCopyDisplayMode(A(0));
-		d = mode_dict(m);
+		d = (CFDictionaryRef)kept(mode_dict(m));
 		CGDisplayModeRelease(m);
 	}
 	RET(hobj_wrap((void *)d));
@@ -206,11 +221,11 @@ static void init_null(g32 a) { *(uint32_t *)G2H(a) = hobj_wrap((void *)kCFNull);
 
 static void t_CFDictionaryCreateMutable(uint32_t *args, struct hres *r)
 {
-	RET(hobj_wrap(CFDictionaryCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)), cb_dict(A(3)))));
+	RET(hobj_give(CFDictionaryCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)), cb_dict(A(3)))));
 }
 static void t_CFArrayCreateMutable(uint32_t *args, struct hres *r)
 {
-	RET(hobj_wrap(CFArrayCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)))));
+	RET(hobj_give(CFArrayCreateMutable(NULL, (int32_t)A(1), cb_dict(A(2)))));
 }
 // arrays of guest handles -> host arrays of objects
 static const void **unwrap_list(g32 v, int32_t n)
@@ -223,14 +238,14 @@ static void t_CFArrayCreate(uint32_t *args, struct hres *r)
 {
 	int32_t n = (int32_t)A(2);
 	const void **v = unwrap_list(A(1), n);
-	RET(hobj_wrap((void *)CFArrayCreate(NULL, v, n, cb_dict(A(3)))));
+	RET(hobj_give(CFArrayCreate(NULL, v, n, cb_dict(A(3)))));
 	free(v);
 }
 static void t_CFDictionaryCreate(uint32_t *args, struct hres *r)
 {
 	int32_t n = (int32_t)A(3);
 	const void **k = unwrap_list(A(1), n), **v = unwrap_list(A(2), n);
-	RET(hobj_wrap((void *)CFDictionaryCreate(NULL, k, v, n, cb_dict(A(4)), cb_dict(A(5)))));
+	RET(hobj_give(CFDictionaryCreate(NULL, k, v, n, cb_dict(A(4)), cb_dict(A(5)))));
 	free(k); free(v);
 }
 // CFRange {CFIndex loc, len}: two words by value; returned in edx:eax
@@ -325,7 +340,7 @@ static void t_CFStringCreateWithFormat(uint32_t *args, struct hres *r)
 	NSString *f = hobj_unwrap(A(2));
 	int n;
 	char *s = gvformat_objc(f.UTF8String, &args[3], &n, describe_obj);
-	RET(hobj_wrap((void *)CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8)));
+	RET(hobj_give(CFStringCreateWithCString(NULL, s, kCFStringEncodingUTF8)));
 	free(s);
 }
 // CGRect return: four floats through the hidden pointer on i386

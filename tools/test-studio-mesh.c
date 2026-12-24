@@ -7,6 +7,7 @@
 
 uint64_t gcallv(g32 fn,int nargs,const uint32_t *args,double *st0)
 {
+ (void)fn,(void)nargs,(void)args,(void)st0;
  abort();
 }
 

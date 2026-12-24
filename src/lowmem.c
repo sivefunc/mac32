@@ -397,6 +397,7 @@ static struct bin *thread_bins(void)
 	uint32_t *cache = cpu_thread_words() + HEAP_WORD;
 	if (!*cache) {
 		const g32 bins = gcalloc(NSMALL + 1, sizeof(struct bin));
+		if (!bins) die("out of 32-bit memory for the heap of a thread");
 		for (uint32_t c = 1; c <= NSMALL; c++) ((struct bin *)G2H(bins))[c].most = c <= 16 ? 64 : 1024 / c;
 		*cache = bins;
 	}
@@ -439,7 +440,7 @@ g32 gcalloc(uint32_t n, uint32_t sz)
 	uint64_t t = (uint64_t)n * sz;
 	if (t > 0xffffffffu) return 0;
 	g32 p = gmalloc((uint32_t)t);
-	memset(G2H(p), 0, t);
+	if (p) memset(G2H(p), 0, t);
 	return p;
 }
 
@@ -449,6 +450,7 @@ g32 grealloc(g32 p, uint32_t n)
 	uint32_t old = gmalloc_size(p);
 	if (n <= old) return p;
 	g32 q = gmalloc(n);
+	if (!q) return 0;	// the old block stays, as with realloc
 	memcpy(G2H(q), G2H(p), old);
 	gfree(p);
 	return q;
@@ -472,6 +474,6 @@ g32 gstrdup(const char *s)
 {
 	size_t n = strlen(s) + 1;
 	g32 p = gmalloc((uint32_t)n);
-	memcpy(G2H(p), s, n);
+	if (p) memcpy(G2H(p), s, n);
 	return p;
 }

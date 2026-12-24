@@ -120,7 +120,7 @@ static int cmp_addr(const void *a, const void *b)
 
 static void index_symbols(struct image *img)
 {
-	if (!img->st) return;
+	if (!img->st || !img->syms || !img->strs) return;
 	uint32_t n = img->st->nsyms, nex = 0;
 	img->bya = calloc(n + 1, sizeof *img->bya);
 	for (uint32_t i = 0; i < n; i++) {
@@ -444,6 +444,7 @@ static void do_bind(struct image *img, const uint8_t *p, const uint8_t *end, int
 		case BIND_OPCODE_DO_BIND_ULEB_TIMES_SKIPPING_ULEB: n = uleb(&p); skip = uleb(&p); goto run;
 		default: die("%s: bind opcode %#x", img->path, op);
 		run: {
+			if (!name) die("%s: binding without a symbol name", img->path);
 			g32 a = resolve(img, ord, name, weak);
 			while (n--) {
 				if (type == BIND_TYPE_TEXT_PCREL32) *P(addr) = a - (addr + 4) + (g32)addend;

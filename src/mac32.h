@@ -74,7 +74,7 @@ static inline int on_main_thread(void)
 	return pthread_main_np();
 #endif
 }
-enum { GUEST_KEYS = 1024, SELF_WORD = 0, HEAP_WORD, FIRST_KEY };	// thread values a guest program can have; two are Mac32's own
+enum { GUEST_KEYS = 1024, SELF_WORD = 0, HEAP_WORD, ERRNO_WORD, FIRST_KEY };	// thread values a guest program can have; the first are Mac32's own
 g32 cpu_stack_words(void);		// see cpu.c
 uint32_t *cpu_thread_words(void);	// this thread's
 void cpu_clear_words(uint32_t key);	// in every thread
@@ -97,6 +97,12 @@ const char *hostcall_name(uint32_t idx);
 // to the same block. Guest-class instances keep their 32-bit ivars there.
 g32 hobj_wrap(void *h);
 void *hobj_unwrap(g32 g);
+// The same for an object from a Create or Copy call: the 32-bit program owns it now and releases it
+#ifdef __clang_analyzer__
+g32 hobj_give(const void *h __attribute__((cf_consumed)));
+#else
+static inline g32 hobj_give(const void *h) { return hobj_wrap((void *)h); }
+#endif
 g32 guest_cstr(const char *s);	// copy into a recycled guest buffer
 
 // macho.c

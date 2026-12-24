@@ -97,7 +97,7 @@ uint32_t text_fix(g32 first, const uint8_t *starts, size_t nstarts, g32 text, ui
 			if (!(*s++ & 0x80)) break;
 		}
 		const g32 to = d ? at + d : text + size;
-		if (from >= text && to <= text + size && to > from) n += fix_function(G2H(from), G2H(to), from);
+		if (from && from >= text && to <= text + size && to > from) n += fix_function(G2H(from), G2H(to), from);
 		if (!d) return n;
 		at = from = to;
 	}

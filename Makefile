@@ -1,7 +1,6 @@
 # Host: x86_64 (runs under Rosetta), pinned above 4 GB so the guest owns the low 4 GB.
 CC = clang
-CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-declarations \
-         -DGL_SILENCE_DEPRECATION -Wno-missing-field-initializers
+CFLAGS = -arch x86_64 -O1 -g -Wall -Wextra -DGL_SILENCE_DEPRECATION
 LDFLAGS = -arch x86_64 -liconv -lz -lcurl -framework Foundation -framework AppKit -framework Carbon \
           -framework IOKit -framework OpenGL -framework ApplicationServices -framework ImageIO -framework CFNetwork -framework SystemConfiguration -framework CoreText -framework AudioToolbox -framework CoreAudio -framework OpenAL -framework CoreVideo -framework UniformTypeIdentifiers -framework Carbon -framework Security -framework QuartzCore -framework CoreMIDI -framework AudioUnit -Wl,-pagezero_size,0x1000 -Wl,-no_pie -Wl,-image_base,0x200000000 \
           -Wl,-segaddr,__RESERVE,0x1000 -Wl,-segprot,__RESERVE,rwx,---
@@ -57,9 +56,10 @@ test-particles:
 
 # Runs the scoreboard avatar code of the real i386 client.dylib with a fake
 # Steam, with and without patches/goldsrc_client.c.
+# (-w only silences the linker, which calls -no_pie deprecated; it is needed)
 CLIENT_DYLIB = $(HOME)/Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/cl_dlls/client.dylib
 test-avatar:
-	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-command-line-argument $(LDFLAGS) \
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-command-line-argument -Wl,-w $(LDFLAGS) \
 	  tools/test-goldsrc-avatar.c src/tramp.s src/reserve.s -o /private/tmp/mac32-test-goldsrc-avatar
 	codesign --force --sign - /private/tmp/mac32-test-goldsrc-avatar
 	arch -x86_64 /private/tmp/mac32-test-goldsrc-avatar "$(CLIENT_DYLIB)"

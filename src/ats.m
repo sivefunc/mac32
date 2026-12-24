@@ -10,6 +10,8 @@
 //   Carbon headers: {u16 glyph @0; u32 flags @2; u32 originalOffset @6;
 //   Fixed realPos @10} = 14 bytes (the game walks it with stride 14).
 //   ATSFontMetrics: version + 14 floats, in fractions of an em.
+// Old programs call these, so they are passed on for as long as macOS has them.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import <Foundation/Foundation.h>
 #import <CoreText/CoreText.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -183,7 +185,7 @@ static void t_ATSFontActivateFromMemory(uint32_t *args, struct hres *r)
 static void t_ATSFontGetName(uint32_t *args, struct hres *r)
 {
 	CTFontRef f = font_at(A(0), 12);
-	*(g32 *)G2H(A(2)) = hobj_wrap((void *)CTFontCopyFullName(f));
+	*(g32 *)G2H(A(2)) = hobj_give(CTFontCopyFullName(f));
 	CFRelease(f);
 	RET(0);
 }
@@ -606,7 +608,7 @@ static void t_CGBitmapContextCreate(uint32_t *args, struct hres *r)
 	g32 data = A(0);
 	if (!data) data = gcalloc(A(2), A(4) ? A(4) : A(1) * 4);
 	CGContextRef c = CGBitmapContextCreate(G2H(data), A(1), A(2), A(3), A(4), hobj_unwrap(A(5)), A(6));
-	RET(hobj_wrap(c));
+	RET(hobj_give(c));
 }
 static void t_CGBitmapContextGetData(uint32_t *args, struct hres *r)
 {

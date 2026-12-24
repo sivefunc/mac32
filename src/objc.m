@@ -8,6 +8,8 @@
 // objects go through NSInvocation using the host method's type signature,
 // converting between i386 and x86_64 layouts (CGFloat was float on i386,
 // NSInteger was int, BOOL was char, NSRect returns through a hidden pointer).
+// Old programs call these, so they are passed on for as long as macOS has them.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import <Foundation/Foundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
@@ -669,7 +671,7 @@ static void call_host(id target, Class super_cls, SEL hsel, const char *selname,
 	inv.selector = hsel;
 	uint8_t buf[64];
 	g32 outp[16];
-	id outv[16];
+	id outv[16] = {nil};
 	NSUInteger n = sig.numberOfArguments;
 	for (NSUInteger i = 2; i < n && i < 16; i++) {
 		const char *t = [sig getArgumentTypeAtIndex:i];
@@ -1114,7 +1116,7 @@ static void forward_to_guest(id self, SEL _cmd, NSInvocation *inv)
 	struct gclass *gc = gclass_of_host(classmethod ? (Class)self : object_getClass(self));
 	g32 imp = gc ? find_imp(gc, sel, classmethod, NULL) : 0;
 	if (!imp) {
-		Class base = host_base(gc);
+		Class base = gc ? host_base(gc) : class_getSuperclass(classmethod ? (Class)self : object_getClass(self));
 		struct objc_super sup = { self, classmethod ? object_getClass(base) : base };
 		((void (*)(struct objc_super *, SEL, NSInvocation *))objc_msgSendSuper)(&sup, @selector(forwardInvocation:), inv);
 		return;
@@ -1150,7 +1152,12 @@ static void forward_to_guest(id self, SEL _cmd, NSInvocation *inv)
 		float f[4];
 		double *d = (double *)out;
 		switch (struct_kind(rt)) {
-		case ST_RECT: memcpy(f, G2H(sret), 16); for (int i = 0; i < 4; i++) d[i] = f[i]; gfree(sret); break;
+		case ST_RECT:
+			if (!sret) die("objc: out of 32-bit memory");
+			memcpy(f, G2H(sret), 16);
+			for (int i = 0; i < 4; i++) d[i] = f[i];
+			gfree(sret);
+			break;
 		case ST_PAIR_F: memcpy(f, &rax, 8); d[0] = f[0]; d[1] = f[1]; break;
 		case ST_PAIR_U: ((uint64_t *)out)[0] = (uint32_t)rax; ((uint64_t *)out)[1] = (uint32_t)(rax >> 32); break;
 		default: die("objc: cannot return struct %s from 32-bit code", rt);

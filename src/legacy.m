@@ -1,6 +1,8 @@
 // Calls from programs built for Mac OS X 10.4-10.6: the old crt1 start-up
 // hooks, global errno/tzname, gzip, CoreGraphics images, ColorSync and
 // assorted CoreServices calls (first case: OpenTTD 1.1).
+// Old programs call these, so they are passed on for as long as macOS has them.
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
 #import <AppKit/AppKit.h>
 #import <Carbon/Carbon.h>
 #import <QuartzCore/QuartzCore.h>
@@ -293,7 +295,7 @@ static void t_CGContextDrawImage(uint32_t *args, struct hres *r)
 }
 static void t_CGImageCreateWithImageInRect(uint32_t *args, struct hres *r)
 {
-	RET(hobj_wrap(CGImageCreateWithImageInRect(hobj_unwrap(A(0)), CGRectMake(F32(A(1)), F32(A(2)), F32(A(3)), F32(A(4))))));
+	RET(hobj_give(CGImageCreateWithImageInRect(hobj_unwrap(A(0)), CGRectMake(F32(A(1)), F32(A(2)), F32(A(3)), F32(A(4))))));
 }
 // ColorSync profiles are gone; the device RGB space stands in for "the system profile"
 static void t_CMGetSystemProfile(uint32_t *args, struct hres *r) { if (A(0)) U32(A(0)) = 0; RET(0); }

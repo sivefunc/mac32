@@ -56,33 +56,33 @@ enum {
 };
 struct operation { const char *name; uint8_t words, vector, bytes; };
 static const struct operation ops[NOPS] = {
-	[OP_VERTEX3F]={"_glVertex3f",3}, [OP_VERTEX3FV]={"_glVertex3fv",3,1},
-	[OP_TEXCOORD2F]={"_glTexCoord2f",2}, [OP_TEXCOORD2FV]={"_glTexCoord2fv",2,1},
-	[OP_MULTITEXCOORD2FARB]={"_glMultiTexCoord2fARB",3}, [OP_MULTITEXCOORD2F]={"_glMultiTexCoord2f",3},
-	[OP_COLOR4F]={"_glColor4f",4}, [OP_COLOR4FV]={"_glColor4fv",4,1},
-	[OP_COLOR3F]={"_glColor3f",3}, [OP_COLOR3FV]={"_glColor3fv",3,1},
-	[OP_NORMAL3F]={"_glNormal3f",3}, [OP_NORMAL3FV]={"_glNormal3fv",3,1},
-	[OP_VERTEX2F]={"_glVertex2f",2}, [OP_VERTEX2FV]={"_glVertex2fv",2,1},
-	[OP_COLOR4UB]={"_glColor4ub",4}, [OP_COLOR4UBV]={"_glColor4ubv",1,1},
+	[OP_VERTEX3F]={"_glVertex3f",3,0,0}, [OP_VERTEX3FV]={"_glVertex3fv",3,1,0},
+	[OP_TEXCOORD2F]={"_glTexCoord2f",2,0,0}, [OP_TEXCOORD2FV]={"_glTexCoord2fv",2,1,0},
+	[OP_MULTITEXCOORD2FARB]={"_glMultiTexCoord2fARB",3,0,0}, [OP_MULTITEXCOORD2F]={"_glMultiTexCoord2f",3,0,0},
+	[OP_COLOR4F]={"_glColor4f",4,0,0}, [OP_COLOR4FV]={"_glColor4fv",4,1,0},
+	[OP_COLOR3F]={"_glColor3f",3,0,0}, [OP_COLOR3FV]={"_glColor3fv",3,1,0},
+	[OP_NORMAL3F]={"_glNormal3f",3,0,0}, [OP_NORMAL3FV]={"_glNormal3fv",3,1,0},
+	[OP_VERTEX2F]={"_glVertex2f",2,0,0}, [OP_VERTEX2FV]={"_glVertex2fv",2,1,0},
+	[OP_COLOR4UB]={"_glColor4ub",4,0,0}, [OP_COLOR4UBV]={"_glColor4ubv",1,1,0},
 	[OP_COLOR3UBV]={"_glColor3ubv",0,1,3},
-	[OP_BEGIN]={"_glBegin",1}, [OP_END]={"_glEnd",0},
-	[OP_ENABLE]={"_glEnable",1}, [OP_DISABLE]={"_glDisable",1},
-	[OP_ENABLE_CLIENT_STATE]={"_glEnableClientState",1}, [OP_DISABLE_CLIENT_STATE]={"_glDisableClientState",1},
-	[OP_BIND_TEXTURE]={"_glBindTexture",2}, [OP_ACTIVE_TEXTURE_ARB]={"_glActiveTextureARB",1},
-	[OP_ACTIVE_TEXTURE]={"_glActiveTexture",1}, [OP_TEX_ENVF]={"_glTexEnvf",3}, [OP_TEX_ENVI]={"_glTexEnvi",3},
-	[OP_MATRIX_MODE]={"_glMatrixMode",1}, [OP_LOAD_IDENTITY]={"_glLoadIdentity",0},
-	[OP_PUSH_MATRIX]={"_glPushMatrix",0}, [OP_POP_MATRIX]={"_glPopMatrix",0},
-	[OP_TRANSLATEF]={"_glTranslatef",3}, [OP_ROTATEF]={"_glRotatef",4}, [OP_SCALEF]={"_glScalef",3},
-	[OP_DEPTH_MASK]={"_glDepthMask",1}, [OP_COLOR_MASK]={"_glColorMask",4},
-	[OP_ALPHA_FUNC]={"_glAlphaFunc",2}, [OP_BLEND_FUNC]={"_glBlendFunc",2},
-	[OP_DEPTH_FUNC]={"_glDepthFunc",1}, [OP_CULL_FACE]={"_glCullFace",1},
-	[OP_FRONT_FACE]={"_glFrontFace",1}, [OP_POLYGON_MODE]={"_glPolygonMode",2},
-	[OP_SHADE_MODEL]={"_glShadeModel",1}, [OP_HINT]={"_glHint",2},
-	[OP_LINE_WIDTH]={"_glLineWidth",1}, [OP_POINT_SIZE]={"_glPointSize",1},
-	[OP_POLYGON_OFFSET]={"_glPolygonOffset",2}, [OP_TEX_PARAMETERI]={"_glTexParameteri",3},
-	[OP_TEX_PARAMETERF]={"_glTexParameterf",3}, [OP_FOGF]={"_glFogf",2}, [OP_FOGI]={"_glFogi",2},
-	[OP_VERTEX_POINTER]={"_glVertexPointer",4}, [OP_TEXCOORD_POINTER]={"_glTexCoordPointer",4},
-	[OP_VIEWPORT]={"_glViewport",4}, [OP_DEPTH_RANGE]={"_glDepthRange",4}, [OP_ORTHO]={"_glOrtho",12},
+	[OP_BEGIN]={"_glBegin",1,0,0}, [OP_END]={"_glEnd",0,0,0},
+	[OP_ENABLE]={"_glEnable",1,0,0}, [OP_DISABLE]={"_glDisable",1,0,0},
+	[OP_ENABLE_CLIENT_STATE]={"_glEnableClientState",1,0,0}, [OP_DISABLE_CLIENT_STATE]={"_glDisableClientState",1,0,0},
+	[OP_BIND_TEXTURE]={"_glBindTexture",2,0,0}, [OP_ACTIVE_TEXTURE_ARB]={"_glActiveTextureARB",1,0,0},
+	[OP_ACTIVE_TEXTURE]={"_glActiveTexture",1,0,0}, [OP_TEX_ENVF]={"_glTexEnvf",3,0,0}, [OP_TEX_ENVI]={"_glTexEnvi",3,0,0},
+	[OP_MATRIX_MODE]={"_glMatrixMode",1,0,0}, [OP_LOAD_IDENTITY]={"_glLoadIdentity",0,0,0},
+	[OP_PUSH_MATRIX]={"_glPushMatrix",0,0,0}, [OP_POP_MATRIX]={"_glPopMatrix",0,0,0},
+	[OP_TRANSLATEF]={"_glTranslatef",3,0,0}, [OP_ROTATEF]={"_glRotatef",4,0,0}, [OP_SCALEF]={"_glScalef",3,0,0},
+	[OP_DEPTH_MASK]={"_glDepthMask",1,0,0}, [OP_COLOR_MASK]={"_glColorMask",4,0,0},
+	[OP_ALPHA_FUNC]={"_glAlphaFunc",2,0,0}, [OP_BLEND_FUNC]={"_glBlendFunc",2,0,0},
+	[OP_DEPTH_FUNC]={"_glDepthFunc",1,0,0}, [OP_CULL_FACE]={"_glCullFace",1,0,0},
+	[OP_FRONT_FACE]={"_glFrontFace",1,0,0}, [OP_POLYGON_MODE]={"_glPolygonMode",2,0,0},
+	[OP_SHADE_MODEL]={"_glShadeModel",1,0,0}, [OP_HINT]={"_glHint",2,0,0},
+	[OP_LINE_WIDTH]={"_glLineWidth",1,0,0}, [OP_POINT_SIZE]={"_glPointSize",1,0,0},
+	[OP_POLYGON_OFFSET]={"_glPolygonOffset",2,0,0}, [OP_TEX_PARAMETERI]={"_glTexParameteri",3,0,0},
+	[OP_TEX_PARAMETERF]={"_glTexParameterf",3,0,0}, [OP_FOGF]={"_glFogf",2,0,0}, [OP_FOGI]={"_glFogi",2,0,0},
+	[OP_VERTEX_POINTER]={"_glVertexPointer",4,0,0}, [OP_TEXCOORD_POINTER]={"_glTexCoordPointer",4,0,0},
+	[OP_VIEWPORT]={"_glViewport",4,0,0}, [OP_DEPTH_RANGE]={"_glDepthRange",4,0,0}, [OP_ORTHO]={"_glOrtho",12,0,0},
 };
 
 // Last query answers, maintained from host calls and replayed commands.
@@ -2056,7 +2056,7 @@ static int test_surfaces(void)
 			*at++ = glIsEnabled(GL_BLEND);
 			glGetIntegerv(GL_BLEND_DST, at++);
 			glGetIntegerv(GL_CURRENT_COLOR, at), at += 4;
-			glGetIntegerv(GL_CURRENT_NORMAL, at), at += 3;
+			glGetIntegerv(GL_CURRENT_NORMAL, at);
 			glReadPixels(0, 0, SIDE, SIDE, GL_RGBA, GL_UNSIGNED_BYTE, pixels[way]);
 			glPopAttrib();
 		}
@@ -2240,6 +2240,7 @@ static int test_lightmaps(void)
 
 int gl_batch_test(struct image *img)
 {
+	(void)img;
 	CGLPixelFormatAttribute attributes[]={kCGLPFAAllowOfflineRenderers,kCGLPFAColorSize,24,0};
 	CGLPixelFormatObj format=NULL; GLint count=0;
 	CGLContextObj gl=NULL;

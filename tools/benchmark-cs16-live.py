@@ -4,11 +4,11 @@ import argparse
 import csv
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import tempfile
 import time
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--no-fire', action='store_true', help='Diagnostic movement-only control with identical timing')
@@ -96,7 +96,7 @@ for run in range(args.runs):
         # Joining a team is not spawning: if the model choice is lost the game
         # stays on the spectator camera. Nothing else is on the map, so the
         # first model drawn (the player's own weapon) shows the player is in.
-        def drawn():
+        def drawn(log=log):
             text = log.read_text(errors='replace')
             text = text[text.index('joining the Terrorist force'):]
             # the second line is what builds before 2026-12-24 say
@@ -140,10 +140,10 @@ for run in range(args.runs):
         total = sum(intervals)
         over_10ms = sum(dt > 10 for dt in intervals)
         p95 = intervals[int((len(intervals)-1)*.95)]
-        result = dict(run=run+1, windowed=args.windowed, fps_max=args.fps_max, cvars=test_cvars, firing=not args.no_fire, frames=len(intervals), fps=len(intervals)*1000/total,
-                      median_ms=intervals[len(intervals)//2], p95_ms=p95, p99_ms=intervals[int((len(intervals)-1)*.99)],
-                      max_ms=intervals[-1], over_10ms=over_10ms, over_10ms_pct=over_10ms*100/len(intervals),
-                      log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
+        result = {'run': run+1, 'windowed': args.windowed, 'fps_max': args.fps_max, 'cvars': test_cvars, 'firing': not args.no_fire, 'frames': len(intervals), 'fps': len(intervals)*1000/total,
+                      'median_ms': intervals[len(intervals)//2], 'p95_ms': p95, 'p99_ms': intervals[int((len(intervals)-1)*.99)],
+                      'max_ms': intervals[-1], 'over_10ms': over_10ms, 'over_10ms_pct': over_10ms*100/len(intervals),
+                      'log': str(log), 'frame_csv': str(frames), 'actions_start': started, 'actions_end': ended}
         results.append(result)
         print(json.dumps(result), flush=True)
         (args.output/'results.json').write_text(json.dumps(results,indent=2)+'\n')

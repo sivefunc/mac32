@@ -39,9 +39,10 @@ usage() {
 # ---- what a target is -----------------------------------------------------------
 # kind: app (bundle), exe (Mach-O file), steam (folder in steamapps/common)
 plist_get() { /usr/libexec/PlistBuddy -c "Print :$2" "$1/Contents/Info.plist" 2>/dev/null; }
+first() { [ -e "$1" ] && printf '%s\n' "$1"; }		# the first match of a pattern, if any
 resolve() {
 	t=$1
-	kind= path= exe= key= name= as=
+	kind='' path='' exe='' key='' name='' as=''
 	if [ -d "$t" ] && [ -f "$t/Contents/Info.plist" ]; then
 		kind=app; path="$(cd "$t" && pwd)"
 		exe="$path/Contents/MacOS/$(plist_get "$path" CFBundleExecutable)"
@@ -51,9 +52,9 @@ resolve() {
 		name=$(basename "$path")
 	elif [ -d "$steam/steamapps/common/$t" ]; then
 		kind=steam; path="$steam/steamapps/common/$t"; name=$t
-		exe=$(cd "$path" && ls -1 *_osx 2>/dev/null | head -1)
+		exe=$(first "$path"/*_osx)
 		if [ -n "$exe" ]; then
-			exe="$path/$exe"
+			:
 		elif [ -e "$path/bin/launcher.dylib" ]; then
 			# a Source game whose depot lost its launcher stub (Counter-Strike:
 			# Source): hl2_osx only loads bin/launcher.dylib from the current
@@ -84,7 +85,7 @@ conf_envs() { [ -f "$(conf_file)" ] && sed -n 's/^env=//p' "$(conf_file)"; }
 
 # ---- run --------------------------------------------------------------------------------
 cmd_run() {
-	local log= verbose= trace=
+	local log='' verbose='' trace=''
 	while [ $# -gt 0 ]; do
 		case $1 in
 		--log) log=$2; shift 2 ;;
@@ -103,18 +104,22 @@ cmd_run() {
 	*) die "$name is not a 32-bit Intel program ($(archs "$exe")); it does not need mac32" ;;
 	esac
 
-	local args=() lib= mod= cwd
+	local lib='' mod='' cwd
 	case $kind in
 	app) cwd=$(dirname "$path") ;;		# data next to the app (OpenTTD's data/)
 	exe) cwd=$(dirname "$path") ;;
 	steam)
 		cwd=$path
 		mod=$(basename "$exe"); mod=${mod%_osx}
-		local others
-		others=$(cd "$path" && ls -d */gameinfo.txt 2>/dev/null | sed 's|/gameinfo.txt||' | grep -vx "$mod")
-		[ "$(echo "$others" | grep -c .)" = 1 ] && mod=$others
+		local others=() info
+		for info in "$path"/*/gameinfo.txt; do
+			[ -e "$info" ] || continue
+			info=$(basename "$(dirname "$info")")
+			[ "$info" = "$mod" ] || others+=("$info")
+		done
+		[ ${#others[@]} = 1 ] && mod=${others[0]}
 		mod=${MOD:-$mod}			# MOD=<folder> picks the game folder by hand
-		[ -d "$path/$mod" ] || mod=
+		[ -d "$path/$mod" ] || mod=''
 		lib=.
 		for d in bin/osx32 bin; do [ -e "$path/$d/libtier0.dylib" ] && { lib=$d; break; }; done
 		local appid
@@ -135,7 +140,7 @@ cmd_run() {
 	esac
 	local c
 	c=$(conf_get cwd); [ -n "$c" ] && cwd=$c
-	while IFS= read -r e; do [ -n "$e" ] && export "$e"; done < <(conf_envs)
+	while IFS= read -r e; do [ -n "$e" ] && export "${e?}"; done < <(conf_envs)
 
 	local target=$path
 	[ $kind = steam ] && target="./$(basename "$exe")"
@@ -257,10 +262,11 @@ cmd_wrap() {
 	# the engine runs from inside this bundle (a symlink), so the Dock shows
 	# this launcher's name and icon rather than mac32's
 	ln -sf "$engine" "$w/Contents/MacOS/mac32"
+	# shellcheck disable=SC2016	# "$(dirname" and "$@" are for the script it writes
 	printf '#!/bin/bash\n# made by mac32 wrap\nexport MAC32_ENGINE="$(dirname "$0")/mac32"\nexec %q run %q "$@"\n' \
 		"$cli" "$target" > "$w/Contents/MacOS/launch"
 	chmod +x "$w/Contents/MacOS/launch"
-	local icon= iconkey=
+	local icon='' iconkey=''
 	if [ $kind = app ]; then
 		icon=$(plist_get "$path" CFBundleIconFile)
 		[ -n "$icon" ] && { [ -f "$path/Contents/Resources/$icon" ] || icon="$icon.icns"; }
@@ -287,9 +293,12 @@ EOF
 
 # ---- logs, selftest ---------------------------------------------------------------------------------
 cmd_logs() {
-	local f
+	local f log
 	if [ $# -ge 1 ]; then f="$logdir/mac32-$1.log"
-	else f=$(ls -t "$logdir"/mac32-*.log 2>/dev/null | head -1); fi
+	else
+		f=''
+		for log in "$logdir"/mac32-*.log; do [ "$log" -nt "$f" ] && f=$log; done
+	fi
 	[ -f "$f" ] || die "no log ${1:+for $1 }yet"
 	echo "== $f" >&2
 	tail -n 40 -f "$f"

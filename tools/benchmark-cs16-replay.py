@@ -7,10 +7,10 @@ import argparse
 import csv
 import json
 import os
-from pathlib import Path
 import re
 import subprocess
 import time
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--recording', type=Path, default=Path.home()/'Library/Application Support/Steam/steamapps/common/Half-Life/cstrike/dHb_gg_rec_2.dem')
@@ -53,10 +53,10 @@ process = subprocess.Popen(cmd, env=env, cwd=recording.parent)
 try:
     # Require explicit demo playback evidence before timing; a fresh log prevents stale acceptance.
     deadline = time.monotonic()+60
-    play_re = re.compile(rf'Playing demo from {re.escape(recording.name)}\.', re.I)
+    play_re = re.compile(rf'Playing demo from {re.escape(recording.name)}\.', re.IGNORECASE)
     # HLTV recordings may lack the server number, but show what the recorded server sent.
-    map_re = re.compile(r'Server\s+#\s*\d+|Server tried to send invalid command', re.I)
-    error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.I)
+    map_re = re.compile(r'Server\s+#\s*\d+|Server tried to send invalid command', re.IGNORECASE)
+    error_re = re.compile(r'(couldn.t open demo|failed to.*demo|error:|fatal error|demo.*(ended|finished|stopped))', re.IGNORECASE)
     playback_seen = False
     map_seen = recording.parent.name == 'valve'  # a single-player recording names no server
     while time.monotonic() < deadline:
@@ -118,9 +118,9 @@ try:
     if any(dt <= 0 for dt in intervals):
         raise RuntimeError('Non-positive frame interval; benchmark discarded')
     over = sum(dt > 10 for dt in intervals)
-    result = dict(windowed=args.windowed, recording=str(recording), offset=args.offset, seconds=args.seconds, timedemo=args.frames, frames=len(intervals), fps=len(intervals)*1000/sum(intervals),
-                  median_ms=intervals[len(intervals)//2], p95_ms=intervals[int((len(intervals)-1)*.95)], p99_ms=intervals[int((len(intervals)-1)*.99)],
-                  max_ms=intervals[-1], over_10ms=over, over_10ms_pct=over*100/len(intervals), log=str(log), frame_csv=str(frames), actions_start=started, actions_end=ended)
+    result = {'windowed': args.windowed, 'recording': str(recording), 'offset': args.offset, 'seconds': args.seconds, 'timedemo': args.frames, 'frames': len(intervals), 'fps': len(intervals)*1000/sum(intervals),
+                  'median_ms': intervals[len(intervals)//2], 'p95_ms': intervals[int((len(intervals)-1)*.95)], 'p99_ms': intervals[int((len(intervals)-1)*.99)],
+                  'max_ms': intervals[-1], 'over_10ms': over, 'over_10ms_pct': over*100/len(intervals), 'log': str(log), 'frame_csv': str(frames), 'actions_start': started, 'actions_end': ended}
     results_path.write_text(json.dumps(result, indent=2)+'\n')
     print(json.dumps(result), flush=True)
 finally:

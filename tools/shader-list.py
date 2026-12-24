@@ -8,13 +8,14 @@ with. This merges such files into OUT, each pair once, in the same format.
 """
 import re
 import sys
+from pathlib import Path
 
 KEYS = ("vs", "ps", "vs_static", "ps_static", "vs_dynamic", "ps_dynamic")
 HEAD = '"glshadercachev002"'
 
 
 def pairs(path):
-    text = open(path, encoding="latin-1").read()
+    text = Path(path).read_text(encoding="latin-1")
     if not text.lstrip().startswith(HEAD):
         sys.exit(f"{path}: not a list of shader pairs")
     for body in re.findall(r"\{([^{}]*)\}", text):
@@ -34,7 +35,7 @@ def main():
         lines += [f'\t\t"{key}"\t\t"{value}"' for key, value in zip(KEYS, pair)]
         lines.append("\t}")
     lines.append("}")
-    open(out, "w").write("\n".join(lines) + "\n")
+    Path(out).write_text("\n".join(lines) + "\n")
     print(f"{len(seen)} pairs")
 
 

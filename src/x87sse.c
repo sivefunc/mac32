@@ -1123,7 +1123,7 @@ static void emit_switch(struct tr *t, uint32_t o)
 
 static void emit_table(struct tr *t, const struct edge *sw)
 {
-	g32 to[MAXTARGETS], trap = H2G(t->p);
+	g32 to[MAXTARGETS] = { 0 }, trap = H2G(t->p);
 	b1(t, 0xcc);
 	for (int i = 0; i < t->ntargets; i++) {
 		if (t->targets[i].at != sw->to) continue;

@@ -10,6 +10,7 @@
 // - Callback payloads use #pragma pack(4) on macOS, the same layout in 32 and
 //   64-bit, so they are copied as bytes; only CallbackMsg_t itself is converted.
 #include "steam.h"
+#include <sys/stat.h>
 #include <dlfcn.h>
 #include <string.h>
 #include <pthread.h>
@@ -80,7 +81,7 @@ static const struct smethod legacy_extra[] = {
 	{ "ForceHeartbeat", NULL, "v:o", 0, -1 }, { "RunFrame", NULL, "v:o", 0, -1 },
 	{ "GetIPCCallCount", NULL, "u:o", 0, -1 }, { "GetPublicIP", NULL, "u:o", 0, -1 },
 	{ "DEPRECATED_GetISteamUnifiedMessages", NULL, "o:oiip", 3, -1 },
-	{ NULL }
+	{ NULL, NULL, NULL, 0, 0 }
 };
 
 static const struct siface *exact_iface(const char *version)
@@ -111,14 +112,14 @@ static const struct siface *legacy_iface(const char *version)
 				size_t wl = strlen(want);
 				if (!strcmp(have, want) || (!strncmp(have, want, wl) && !strcmp(have + wl, "_DEPRECATED"))) src = &from->m[j];
 			}
-			m[k] = src ? *src : (struct smethod){ want, NULL, "X:o", 0, -1 };
+			m[k] = src ? *src : (struct smethod){ .name = want, .sig = "X:o", .slot = -1 };
 			m[k].name = want;
 			m[k].flat = NULL;
 			m[k].slot = k;		// fixed: the SDK order above
 		}
 		struct siface *in = calloc(1, sizeof *in);
-		*in = (struct siface){ from->cls, lg->version, n, m };
-		LOG("steam: %s laid out from the older SDK order (%d methods)\\n", version, n);
+		*in = (struct siface){ .cls = from->cls, .version = lg->version, .n = n, .m = m };
+		LOG("steam: %s laid out from the older SDK order (%d methods)\n", version, n);
 		return made[L] = in;
 	}
 	return NULL;
@@ -134,12 +135,11 @@ static int game_api_has(const char *version)
 		if (!path || strcmp(base ? base + 1 : path, "libsteam_api.dylib")) continue;
 		FILE *f = fopen(path, "rb");
 		if (!f) break;
-		fseek(f, 0, SEEK_END);
-		size = (size_t)ftell(f);
-		rewind(f);
-		api = malloc(size);
-		if (fread(api, 1, size, f) != size) size = 0;
+		struct stat info;
+		const size_t length = fstat(fileno(f), &info) || info.st_size < 0 ? 0 : (size_t)info.st_size;
+		if (length && (api = malloc(length))) size = fread(api, 1, length, f);
 		fclose(f);
+		break;
 	}
 	return api && memmem(api, size, version, strlen(version) + 1) != NULL;
 }
@@ -377,9 +377,9 @@ static g32 wrap_iface(void *host, const char *version)
 		for (int k = 0; k < 64; k++) {
 			char *n = malloc(32);
 			snprintf(n, 32, "method_%d", k);
-			unknown[k] = (struct smethod){ n, NULL, "X:o", 0, k };
+			unknown[k] = (struct smethod){ .name = n, .sig = "X:o", .slot = k };
 		}
-		*u = (struct siface){ "unknown", strdup(version), 64, unknown };
+		*u = (struct siface){ .cls = "unknown", .version = strdup(version), .n = 64, .m = unknown };
 		in = u;
 	}
 	pthread_mutex_lock(&lk);

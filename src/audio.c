@@ -424,7 +424,9 @@ static void t_AudioUnitGetProperty(uint32_t *args, struct hres *r)
 {
 	// unit, id, scope, element, data, *size (scalars and AudioStreamBasicDescription
 	// have the same layout on both sides)
-	RET(AudioUnitGetProperty(hobj_unwrap(A(0)), A(1), A(2), A(3), A(4) ? G2H(A(4)) : NULL, A(5) ? G2H(A(5)) : NULL));
+	if (!A(5)) { RET(kAudio_ParamError); return; }
+	if (A(4)) RET(AudioUnitGetProperty(hobj_unwrap(A(0)), A(1), A(2), A(3), G2H(A(4)), G2H(A(5))));
+	else RET(AudioUnitGetPropertyInfo(hobj_unwrap(A(0)), A(1), A(2), A(3), G2H(A(5)), NULL));	// only asks for the size
 }
 static void t_AudioUnitGetPropertyInfo(uint32_t *args, struct hres *r)
 {
@@ -474,7 +476,8 @@ static void t_AUGraphGetNodeInfo(uint32_t *args, struct hres *r)
 	// graph, node, *desc, *classDataSize, **classData, *unit
 	AudioUnit u = NULL;
 	UInt32 n = 0;
-	OSStatus s = AUGraphGetNodeInfo(hobj_unwrap(A(0)), (AUNode)A(1), A(2) ? G2H(A(2)) : NULL, &n, NULL, A(5) ? &u : NULL);
+	AudioComponentDescription unwanted;
+	OSStatus s = AUGraphGetNodeInfo(hobj_unwrap(A(0)), (AUNode)A(1), A(2) ? G2H(A(2)) : &unwanted, &n, NULL, A(5) ? &u : NULL);
 	if (A(3)) *(uint32_t *)G2H(A(3)) = 0;
 	if (A(4)) *(uint32_t *)G2H(A(4)) = 0;
 	if (A(5)) *(g32 *)G2H(A(5)) = u ? hobj_wrap(u) : 0;

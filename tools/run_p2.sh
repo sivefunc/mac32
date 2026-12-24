@@ -8,7 +8,9 @@ LOG=${MAC32_LOG:-/tmp/mac32-p2.log}
 cd "$P2" || exit 1
 export SteamAppId=620 SteamGameId=620	# what Steam sets when it launches the game
 set -m					# own process group, so we can stop all of it
-( "$HOME/Developer/mac32/Mac32.app/Contents/MacOS/mac32" -v "$@" -L bin/osx32 ./portal2_osx -game portal2 ${NOSOUND--nosound} ${NOVID--novid} -windowed -w 1280 -h 720 $GAMEARGS 2>&1 \
+# NOSOUND= and NOVID= (empty) leave those flags out, GAMEARGS adds more
+read -ra flags <<< "${NOSOUND--nosound} ${NOVID--novid} ${GAMEARGS-}"
+( "$HOME/Developer/mac32/Mac32.app/Contents/MacOS/mac32" -v "$@" -L bin/osx32 ./portal2_osx -game portal2 "${flags[@]}" -windowed -w 1280 -h 720 2>&1 \
 	| head -c 50000000 > "$LOG" ) &
 pg=$!
 for ((i = 0; i < secs; i++)); do
@@ -36,6 +38,6 @@ fi
 wait $pg 2>/dev/null
 echo "loaded: $(grep '^\[mac32\] loaded' "$LOG" | sed 's/.*\///; s/ at.*//' | tr '\n' ' ')"
 echo "--- last lines:"
-grep -v '^\[mac32\] \(unresolved\|initializer\|loaded\|objc:\)' "$LOG" | grep -v '^\[call\]\|^\[objc\]' | tail -${TAIL:-15}
+grep -v '^\[mac32\] \(unresolved\|initializer\|loaded\|objc:\)' "$LOG" | grep -v '^\[call\]\|^\[objc\]' | tail -n "${TAIL:-15}"
 echo "--- last calls:"
-grep '^\[call\]\|^\[objc\]' "$LOG" | tail -${CALLS:-8}
+grep '^\[call\]\|^\[objc\]' "$LOG" | tail -n "${CALLS:-8}"

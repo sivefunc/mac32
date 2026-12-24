@@ -18,7 +18,7 @@ ifeq ($(CAN_LINK_I386),no)
 # Toolchain can't link i386. Verify the committed dylibs exist; if so, do nothing.
 # If missing, error with a clear message.
 GUEST_DYLIBS := selftest.dylib libmac32rt.dylib libmac32cxx.dylib libmac32cxx2.dylib libmac32ios.dylib extest.dylib
-MISSING := $(wildcard $(foreach f,$(GUEST_DYLIBS),$(if $(wildcard $(f)),,$(f))))
+MISSING := $(strip $(foreach f,$(GUEST_DYLIBS),$(if $(wildcard $(f)),,$(f))))
 
 selftest.dylib libmac32rt.dylib libmac32cxx.dylib libmac32cxx2.dylib libmac32ios.dylib extest.dylib:
 ifeq ($(MISSING),)
