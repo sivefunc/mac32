@@ -1015,6 +1015,16 @@ static void msgsend(uint32_t *a, struct hres *r, int kind)
 	}
 	if (!strcmp(sel, "countByEnumeratingWithState:objects:count:")) { fast_enum(target, ga, r); return; }
 	if (variadic_objects(target, sel, ga, r)) return;
+	if (!supcls && ga[0] && !strncmp(sel, "performSelector:", 16) &&
+	    (!sel[16] || !strcmp(sel + 16, "withObject:") || !strcmp(sel + 16, "withObject:withObject:"))) {
+		// Send that message itself: its argument need not be an object. SDL sets
+		// a window's style mask this way, with the number in place of the object.
+		uint32_t m[20] = { self, ga[0] };
+		if (sel[16]) m[2] = ga[1];
+		if (sel[16] && sel[27]) m[3] = ga[2];
+		msgsend(m, r, K_NORMAL);
+		return;
+	}
 	if (tracking_rect(target, sel, ga, r)) return;
 	if ([target isKindOfClass:[NSBitmapImageRep class]] && bitmap_rep(target, sel, ga, r)) return;
 	if ((target == (id)[NSGraphicsContext class] || [target isKindOfClass:[NSGraphicsContext class]]) &&
