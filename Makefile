@@ -109,6 +109,15 @@ test-goldsrc-light:
 	arch -x86_64 $(LIGHT_TEST) "$(HALF_LIFE)" $(LIGHT_ARGS)
 .PHONY: test-goldsrc-light
 
+# patches/goldsrc_water.c against the engine's own loop: not one bit may differ at 53-bit precision.
+WATER_TEST = /private/tmp/mac32-test-goldsrc-water
+test-goldsrc-water:
+	xcrun clang -arch x86_64 -O2 -Wall -Wextra -Werror -Wno-unused-function -Wl,-pagezero_size,0x1000 \
+	  tools/test-goldsrc-water.c src/x87sse.c src/tramp.s -o $(WATER_TEST)
+	codesign --force --sign - $(WATER_TEST)
+	arch -x86_64 $(WATER_TEST) "$(HALF_LIFE)" $(WATER_ARGS)
+.PHONY: test-goldsrc-water
+
 # patches/goldsrc_weapons.c against the client's own code: not one bit may differ.
 WEAPONS_TEST = /private/tmp/mac32-test-goldsrc-weapons
 test-goldsrc-weapons:

@@ -137,6 +137,10 @@ Half-Life or both, not in other mods, which share the engine.
   The recording is sent before any host call that could depend on it. Apple's
   driver runs on a thread of its own, so asking OpenGL for a value makes the game
   wait for it: answer from what is already known.
+- **Water** (`patches/goldsrc_water.c`): the engine moves every corner of every
+  water, slime and portal surface each frame. `guest/fastlibc.c` computes them in
+  SSE2, equal to the engine's at double precision, and queues a polygon as one
+  command, like a wall.
 - **Light maps** (`src/gl_lightmaps.c`): changed strips are sent ahead of the
   walls where no earlier wall uses them.
 - **Models** (`patches/goldsrc_lambert.c`): meshes are lit and drawn from a
@@ -154,7 +158,9 @@ Half-Life or both, not in other mods, which share the engine.
   out before it gets there. It does nothing while a demo plays.
 
 The two games share the engine but have client and server libraries of their own,
-so what `client.dylib` and `cs.dylib` get is for Counter-Strike alone.
+so each `client.dylib` has a list of its own in `goldsrc_x87.c`. The code that moves
+the skeletons of models is the same in both, and `goldsrc_client_math.c` replaces it
+in both. The other patches of `client.dylib` and `cs.dylib` are for Counter-Strike alone.
 
 - **Half-Life's classes** (`patches/halflife_classes.c`): the shipped `hl.dylib`
   and `client.dylib` mix code compiled with two class layouts that differ in one

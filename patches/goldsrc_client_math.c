@@ -1,10 +1,12 @@
-// Native replacements for the Counter-Strike 1.6 client's skeletal animation math.
+// Native replacements for the skeletal animation math of the clients of Counter-Strike 1.6
+// and Half-Life.
 //
-// The client is built with x87 floating point, which Rosetta emulates at roughly
+// Both are built with x87 floating point, which Rosetta emulates at roughly
 // 20 ns per instruction, so a player model's bone setup costs about 1 ms. These
 // leaf functions (Half-Life SDK mathlib and StudioModelRenderer) are pure, so
 // each runs on the host with SSE for about the price of one bridge crossing.
 // The rotation and blending loops run for the entire model in one crossing.
+// The two clients share this code; only StudioSetupBones keeps its variables elsewhere.
 #include "../src/patches.h"
 #include "bone_math.h"
 #include <math.h>
@@ -364,7 +366,11 @@ static void rotation_relative(g32 at, g32 target)
 	rotation_word(at, target - (at + 4));
 }
 
-static const char matrix_setup_symbol[] = "__ZN24CGameStudioModelRenderer16StudioSetupBonesEv";
+// The loop over the bones in StudioSetupBones: where it starts and where a child is done,
+// and where in the frame it keeps the index, the quaternion and the position.
+struct bone_loop { const char *symbol; uint32_t site, tail; int8_t index, quaternion, position; };
+static const struct bone_loop cs16_loop = { "__ZN24CGameStudioModelRenderer16StudioSetupBonesEv", 0xb70, 0xcaa, -0x74, -0x68, -0x70 };
+static const struct bone_loop halflife_loop = { "__ZN20CStudioModelRenderer16StudioSetupBonesEv", 0x8b0, 0x9ed, -0x80, -0x74, -0x78 };
 
 static void matrix_translation(g32 position, g32 matrix)
 {
@@ -397,8 +403,11 @@ static void child_matrices(uint32_t *args, struct hres *r)
 	r->rax = index - first;
 }
 
+// The slots are filled in at the labels, which stand behind the one byte that says where.
 extern const uint8_t child_matrix_start[], child_matrix_end[], child_matrix_call[],
-                     child_matrix_tail[], child_matrix_resume[];
+                     child_matrix_tail[], child_matrix_resume[], child_matrix_position[],
+                     child_matrix_quaternion[], child_matrix_index[],
+                     child_matrix_index2[], child_matrix_quaternion2[];
 __asm__(
 	".text\n.code32\n"
 	"_child_matrix_start:\n"
@@ -434,13 +443,16 @@ __asm__(
 	"addl %edx, %edi\n"
 	"imull $12, %eax, %edx\n"
 	"addl %edx, %esi\n"
-	"movl %esi, -0x70(%ebp)\n"
+	"movl %esi, -1(%ebp)\n"
+	"_child_matrix_position:\n"
 	"movl %eax, %ecx\n"
 	"shll $4, %ecx\n"
 	"addl (%esp), %ecx\n"
-	"movl %ecx, -0x68(%ebp)\n"
+	"movl %ecx, -1(%ebp)\n"
+	"_child_matrix_quaternion:\n"
 	"addl 20(%esp), %eax\n"
-	"movl %eax, -0x74(%ebp)\n"
+	"movl %eax, -1(%ebp)\n"
+	"_child_matrix_index:\n"
 	"imull $48, %eax, %ebx\n"
 	"movl 16(%esp), %esi\n"
 	"movl 0x40a8(%esi), %eax\n"
@@ -458,34 +470,36 @@ __asm__(
 	"1: movl (%esp), %ecx\n"
 	"movl 20(%esp), %edx\n"
 	"addl $32, %esp\n"
-	"2: movl %edx, -0x74(%ebp)\n"
-	"movl %ecx, -0x68(%ebp)\n"
+	"2: movl %edx, -1(%ebp)\n"
+	"_child_matrix_index2:\n"
+	"movl %ecx, -1(%ebp)\n"
+	"_child_matrix_quaternion2:\n"
 	".byte 0xe9\n"
 	"_child_matrix_resume: .long 0\n"
 	"_child_matrix_end:\n.code64\n");
 
-static int install_child_matrices(struct image *img)
+static int install_child_matrices(struct image *img, const struct bone_loop *loop)
 {
 	static struct hfn entry = R("mac32_client_child_matrices", child_matrices);
-	static const uint8_t begin[] = {0x89,0x55,0x8c,0x89,0x4d,0x98,0x89,0x5c,0x24,0x04};
+	const uint8_t begin[] = {0x89,0x55,(uint8_t)loop->index,0x89,0x4d,(uint8_t)loop->quaternion,0x89,0x5c,0x24,0x04};
 	static const uint8_t root[] = {0x83,0xf8,0xff,0x74,0x56};
-	static const uint8_t tail[] = {0x8b,0x55,0x8c,0x42,0x8b,0x46,0x40,0x8b,0x4d,0x98};
-	g32 setup = macho_local_sym(img, matrix_setup_symbol);
+	const uint8_t tail[] = {0x8b,0x55,(uint8_t)loop->index,0x42,0x8b,0x46,0x40,0x8b,0x4d,(uint8_t)loop->quaternion};
+	g32 setup = macho_local_sym(img, loop->symbol);
 	g32 quaternion_leaf = macho_local_sym(img, "__Z16QuaternionMatrixPfPA4_f");
 	g32 concat_leaf = macho_local_sym(img, "__Z16ConcatTransformsPA4_fS0_S0_");
-	g32 site = setup + 0xb70;
+	g32 site = setup + loop->site;
 	if (!setup || !quaternion_leaf || !concat_leaf ||
 	    memcmp(G2H(site), begin, sizeof begin) ||
-	    memcmp(G2H(setup + 0xb95), root, sizeof root) ||
-	    memcmp(G2H(setup + 0xcaa), tail, sizeof tail))
+	    memcmp(G2H(site + 0x25), root, sizeof root) ||
+	    memcmp(G2H(setup + loop->tail), tail, sizeof tail))
 		return 0;
-	static const unsigned offset[] = {0xb7d, 0xbbd, 0xbdd};
+	static const unsigned offset[] = {0xd, 0x4d, 0x6d};
 	g32 targets[] = {quaternion_leaf, concat_leaf, concat_leaf};
 	for (unsigned i = 0; i < 3; ++i) {
-		const uint8_t *call = G2H(setup + offset[i]);
+		const uint8_t *call = G2H(site + offset[i]);
 		uint32_t rel;
 		memcpy(&rel, call + 1, sizeof rel);
-		if (call[0] != 0xe8 || setup + offset[i] + 5 + rel != targets[i]) return 0;
+		if (call[0] != 0xe8 || site + offset[i] + 5 + rel != targets[i]) return 0;
 	}
 	g32 stub = hfn_stub(&entry);
 	if (!stub) return 0;
@@ -493,7 +507,13 @@ static int install_child_matrices(struct image *img)
 	g32 code = low_pages((uint32_t)size, PROT_READ | PROT_WRITE | PROT_EXEC);
 	memcpy(G2H(code), child_matrix_start, size);
 	rotation_relative(code + ((uintptr_t)child_matrix_call - (uintptr_t)child_matrix_start), stub);
-	rotation_relative(code + ((uintptr_t)child_matrix_tail - (uintptr_t)child_matrix_start), setup + 0xcaa);
+	rotation_relative(code + ((uintptr_t)child_matrix_tail - (uintptr_t)child_matrix_start), setup + loop->tail);
+	const struct { const uint8_t *label; int8_t slot; } slots[] = {
+		{ child_matrix_position, loop->position }, { child_matrix_quaternion, loop->quaternion }, { child_matrix_index, loop->index },
+		{ child_matrix_index2, loop->index }, { child_matrix_quaternion2, loop->quaternion },
+	};
+	for (unsigned i = 0; i < sizeof slots / sizeof slots[0]; ++i)
+		*(int8_t *)G2H(code + ((uintptr_t)slots[i].label - (uintptr_t)child_matrix_start) - 1) = slots[i].slot;
 	rotation_relative(code + ((uintptr_t)child_matrix_resume - (uintptr_t)child_matrix_start), site + 6);
 	uint8_t jump[] = {0xe9,0,0,0,0,0x90};
 	uint32_t rel = code - (site + 5);
@@ -542,7 +562,7 @@ static void run(struct hfn *h, uint32_t *args, struct hres *r)
 	((const struct sdk_fn *)h->ctx)->native(args);
 }
 
-static int apply(struct image *img)
+static int apply(struct image *img, const struct bone_loop *loop)
 {
 	g32 at[NFNS];
 	for (unsigned i = 0; i < NFNS; i++) {
@@ -565,12 +585,19 @@ static int apply(struct image *img)
 	}
 #if defined(__x86_64__)
 	if (!install_rotations(img)) fprintf(stderr, "[client-rotations] loop guard failed\n");
-	if (!install_child_matrices(img)) fprintf(stderr, "[client-child-matrix] loop guard failed\n");
+	if (!install_child_matrices(img, loop)) fprintf(stderr, "[client-child-matrix] loop guard failed\n");
 #endif
 	return 1;
 }
 
+static int apply_cs16(struct image *img) { return apply(img, &cs16_loop); }
+static int apply_halflife(struct image *img) { return apply(img, &halflife_loop); }
+
 const struct guest_patch patch_goldsrc_client_math = {
 	.library = "client.dylib", .sha256 = "f52ffe4e1058f08f3cc21e73a16ed3b9f3afb1fada4df05c260adb6e4242836b",
-	.game = "Counter-Strike 1.6", .what = "native skeletal animation math", .apply = apply,
+	.game = "Counter-Strike 1.6", .what = "native skeletal animation math", .apply = apply_cs16,
+};
+const struct guest_patch patch_halflife_client_math = {
+	.library = "client.dylib", .sha256 = "ad30fb6a7eff0433d6076bfced572014757975fafd60cd9e473f3b94b7ffd728",
+	.game = "Half-Life", .what = "native skeletal animation math", .apply = apply_halflife,
 };

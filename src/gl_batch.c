@@ -15,7 +15,7 @@
 #include <stdatomic.h>
 #include <time.h>
 
-enum { CAPACITY = 65536, CORNERS = 16384, WALL_CORNERS = 64 };
+enum { CAPACITY = 65536, CORNERS = 65536, WALL_CORNERS = 64 };
 struct command { uint32_t op, a[4]; };
 struct recorder {
 	_Atomic uint32_t active;
@@ -531,8 +531,9 @@ static GLenum begin_mode(const struct command *p, const struct command *end)
 // follow each other without a change of state are one draw. Each stays the fan that
 // begin_mode makes of it, as triangles that share its corners: then not one pixel
 // differs, while triangles with corners of their own differ in a few.
+// Water is a wall without coordinates on the second texture unit, which stay as they were.
 // The arrays have a vertex array object to themselves, so the game's stay as they are.
-enum { OP_WALL = NOPS + 2, OP_UPLOAD, OP_UPLOADED, WALLS_WORTH_A_BUFFER = 8 };
+enum { OP_WALL = NOPS + 2, OP_WATER, OP_UPLOAD, OP_UPLOADED, WALLS_WORTH_A_BUFFER = 8 };
 static struct {
 	CGLContextObj ctx, their_ctx;
 	uint32_t state;			// gl_batch_draw_state when the three below were asked for
@@ -541,7 +542,7 @@ static struct {
 	GLuint arrays, corners, indices;
 	int uploaded, open;		// in this flush: 1, or -1 if it cannot be; our arrays are bound
 	uint32_t drawn, seen;		// how many indices
-	const float *last;		// the last corner of the walls seen
+	const float *last, *last_lit;	// the last corner of all seen, and of those with a light map or NULL
 } walls;
 static uint32_t wall_indices(uint32_t corners) { return corners < 3 ? 0 : 3 * (corners - 2); }
 
@@ -571,7 +572,7 @@ static int walls_upload(const struct command *p, const struct command *end)
 	unsigned count = 0, n = 0;
 	if (!state || !only_filled) return -1;
 	for (; p < end; ++p) {
-		if (p->op != OP_WALL) continue;
+		if (p->op != OP_WALL && p->op != OP_WATER) continue;
 		const uint32_t first = (p->a[1] - H2G(rec->corners)) / (uint32_t)sizeof rec->corners[0];
 		for (uint32_t i = 2; i < p->a[0]; ++i) {
 			indices[n++] = (uint16_t)first;
@@ -609,6 +610,7 @@ static int walls_upload(const struct command *p, const struct command *end)
 	glBufferData(GL_ELEMENT_ARRAY_BUFFER, n * sizeof indices[0], indices, GL_STREAM_DRAW);
 	glBindBuffer(GL_ARRAY_BUFFER, walls.their_buffer);
 	walls.drawn = walls.seen = 0;
+	walls.last_lit = NULL;
 	return 1;
 }
 
@@ -624,22 +626,29 @@ static void walls_draw(void)
 static void wall(const struct command *p, const struct command *end)
 {
 	const float (*corner)[7] = G2H(p->a[1]);
-	if (!walls.uploaded) walls.uploaded = walls_upload(p, end);
+	// Water leaves the coordinates of the second unit alone, which an array cannot while that unit draws
+	const int alone = p->op == OP_WATER && filt.tex2d[1] != 0;
+	if (alone && walls.uploaded > 0) {
+		walls_close();
+		walls.drawn = walls.seen += wall_indices(p->a[0]);
+	}
+	if (!walls.uploaded && !alone) walls.uploaded = walls_upload(p, end);
 	if (walls.uploaded > 0 && !only_filled) {
 		walls_close();
 		walls.uploaded = -1;
 	}
-	if (walls.uploaded > 0) {
+	if (walls.uploaded > 0 && !alone) {
 		if (!walls.open) glBindVertexArrayAPPLE(walls.arrays);
 		walls.open = 1;
 		walls.seen += wall_indices(p->a[0]);
 		walls.last = corner[p->a[0] - 1];
+		if (p->op == OP_WALL) walls.last_lit = walls.last;
 		return;
 	}
 	glBegin(only_filled ? GL_TRIANGLE_FAN : GL_POLYGON);	// all of one color: see begin_mode
 	for (uint32_t i = 0; i < p->a[0]; ++i) {
 		glMultiTexCoord2fv(GL_TEXTURE0, corner[i] + 3);
-		glMultiTexCoord2fv(GL_TEXTURE1, corner[i] + 5);
+		if (p->op == OP_WALL) glMultiTexCoord2fv(GL_TEXTURE1, corner[i] + 5);
 		glVertex3fv(corner[i]);
 	}
 	glEnd();
@@ -653,7 +662,8 @@ static void walls_close(void)
 	walls.open = 0;
 	glBindVertexArrayAPPLE(walls.their_arrays);
 	glMultiTexCoord2fv(GL_TEXTURE0, walls.last + 3);
-	glMultiTexCoord2fv(GL_TEXTURE1, walls.last + 5);
+	if (walls.last_lit) glMultiTexCoord2fv(GL_TEXTURE1, walls.last_lit + 5);
+	walls.last_lit = NULL;
 }
 
 // What comes between two walls. Most of it changes nothing; what does goes through use_unit
@@ -661,7 +671,7 @@ static int between_walls(uint32_t op)
 {
 	switch (op) {
 	case OP_BIND_TEXTURE: case OP_ACTIVE_TEXTURE_ARB: case OP_ACTIVE_TEXTURE:
-	case OP_ENABLE: case OP_DISABLE: case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_WALL: case OP_UPLOADED: return 1;
+	case OP_ENABLE: case OP_DISABLE: case OP_TEX_ENVF: case OP_TEX_ENVI: case OP_WALL: case OP_WATER: case OP_UPLOADED: return 1;
 	}
 	return 0;
 }
@@ -771,7 +781,7 @@ static int plan_uploads(struct command *end)
 		case OP_ENABLE:
 			if (p->a[0] >= GL_TEXTURE_GEN_S && p->a[0] <= GL_TEXTURE_GEN_Q) plain = 0;
 			break;
-		case OP_WALL: case OP_BEGIN: case OP_VGUI_TEXT: {
+		case OP_WALL: case OP_WATER: case OP_BEGIN: case OP_VGUI_TEXT: {
 			if (!known[0] || !known[LIGHTMAPS]) unknown_draws = 1;
 			for (int u = 0; u < FILT_UNITS; ++u)
 				if (known[u] && (u != LIGHTMAPS || p->op != OP_WALL)) lightmaps_all_used(bound[u]);
@@ -978,7 +988,7 @@ static void flush(void)
 			color_known = 1;
 		}
 		if (walls.open && !between_walls(p->op) && !state_as_it_is(p)) walls_close();
-		if (ahead && (p->op == OP_BEGIN || p->op == OP_WALL || p->op == OP_VGUI_TEXT || p->op == OP_UPLOAD)) ahead = 0, send_ahead();
+		if (ahead && (p->op == OP_BEGIN || p->op == OP_WALL || p->op == OP_WATER || p->op == OP_VGUI_TEXT || p->op == OP_UPLOAD)) ahead = 0, send_ahead();
 		if (p->op >= NOPS) {
 			if (p->op == OP_UPLOADED) continue;
 			if (p->op == OP_UPLOAD) {
@@ -988,14 +998,14 @@ static void flush(void)
 				lightmaps_send(&strip);
 				continue;
 			}
-			if (p->op == OP_WALL) {
+			if (p->op == OP_WALL || p->op == OP_WATER) {
 				wall(p, end);
 				if (stats) {
 					bstats_walls++;
 					bstats_cmds[OP_BEGIN]++;
 					bstats_cmds[OP_END]++;
 					bstats_cmds[OP_VERTEX3FV] += p->a[0];
-					bstats_cmds[OP_MULTITEXCOORD2FARB] += 2 * p->a[0];
+					bstats_cmds[OP_MULTITEXCOORD2FARB] += (p->op == OP_WALL ? 2 : 1) * p->a[0];
 				}
 				continue;
 			}
@@ -1571,7 +1581,7 @@ int gl_batch_wall_queue(struct gl_wall_queue *queue)
 		.stack_lo = H2G(&rec->stack_lo), .stack_hi = H2G(&rec->stack_hi), .active = H2G(&rec->active),
 		.write = H2G(&rec->write), .end = H2G(rec->commands + CAPACITY),
 		.corner = H2G(&rec->corner), .last_corner = H2G(rec->corners + CORNERS - WALL_CORNERS),
-		.opcode = OP_WALL,
+		.opcode = OP_WALL, .water = OP_WATER,
 	};
 	return 1;
 }
@@ -1773,11 +1783,11 @@ static void test_play(const struct command *p, const struct command *end)
 		switch (p->op) {
 		case OP_BEGIN: glBegin(p->a[0]); break;
 		case OP_END: glEnd(); break;
-		case OP_WALL:
+		case OP_WALL: case OP_WATER:
 			glBegin(GL_POLYGON);
 			for (const float (*c)[7] = G2H(p->a[1]), (*last)[7] = c + p->a[0]; c < last; ++c) {
 				glMultiTexCoord2f(GL_TEXTURE0, (*c)[3], (*c)[4]);
-				glMultiTexCoord2f(GL_TEXTURE1, (*c)[5], (*c)[6]);
+				if (p->op == OP_WALL) glMultiTexCoord2f(GL_TEXTURE1, (*c)[5], (*c)[6]);
 				glVertex3f((*c)[0], (*c)[1], (*c)[2]);
 			}
 			glEnd();
@@ -1943,7 +1953,7 @@ static int test_surfaces(void)
 			float (*corner)[7] = G2H(rec->corner);
 			if (wall) {
 				joinable += kind == WALLS || kind == WALLS_SMOOTH;
-				PUT(OP_WALL, { (uint32_t)corners, rec->corner });
+				PUT(kind != FEW && !(RANDOM(3)) ? OP_WATER : OP_WALL, { (uint32_t)corners, rec->corner });
 				rec->corner += (uint32_t)(corners * (int)sizeof *corner);
 			} else PUT(OP_BEGIN, { GL_POLYGON });
 			for (int k = 0; k < corners; k++) {

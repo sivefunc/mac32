@@ -86,7 +86,7 @@ enum {
 	// float, and nothing wild as the upper half of a double
 	IMPORTS = 0x58000000, TRAP = IMPORTS, NOTHING = IMPORTS + 0x9000, ITSELF = IMPORTS + 0x9800,
 	ENTER = IMPORTS + 0x100, REGISTERS = IMPORTS + 0x200, STUBS = IMPORTS + 0x1000,
-	HW = 0x60000000, CLIENT = 0x70000000, PARTICLES = 0x74000000, SERVER = 0x78000000,
+	HW = 0x60000000, CLIENT = 0x70000000, PARTICLES = 0x74000000, SERVER = 0x78000000, HL_CLIENT = 0x7c000000,
 	ARGS = 16,
 };
 #define U(a) ((uint32_t *)G2H(a))
@@ -122,6 +122,7 @@ struct image { g32 base; const char *path; uint8_t *file; size_t length; const s
 static struct image images[] = {
 	{ .base = HW, .path = "hw.dylib" }, { .base = CLIENT, .path = "cstrike/cl_dlls/client.dylib" },
 	{ .base = PARTICLES, .path = "valve/cl_dlls/particleman.dylib" }, { .base = SERVER, .path = "cstrike/dlls/cs.dylib" },
+	{ .base = HL_CLIENT, .path = "valve/cl_dlls/client.dylib" },
 };
 
 const uint8_t *macho_file_bytes(struct image *img, size_t *length) { *length = img->length; return img->file; }
@@ -1181,6 +1182,7 @@ int main(int argc, char **argv)
 	ADD(sse_engine, 0, 0);
 	ADD(cs16_engine, 0, 0);
 	ADD(sse_client, 1, 0);
+	ADD(halflife_client, 4, 0);
 	ADD(sse_particles, 2, 0);
 	ADD(exact_engine, 0, 1);
 	ADD(halflife_engine, 0, 1);

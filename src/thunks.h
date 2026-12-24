@@ -93,9 +93,10 @@ uint8_t gl_batch_class(const char *name);
 uint8_t gl_batch_tracked(const char *name);
 g32 gl_batch_vgui_text_stub(void);
 // Where guest code finds the queue to put walls in: a command of opcode, corner
-// count and address of the corners, which are seven floats each.
+// count and address of the corners, which are seven floats each. For the opcode water
+// the last two, the coordinates on the second texture unit, count for nothing.
 struct gl_wall_queue {
 	g32 stack_lo, stack_hi, active, write, end, corner, last_corner;
-	uint32_t opcode;
+	uint32_t opcode, water;
 };
 int gl_batch_wall_queue(struct gl_wall_queue *queue);

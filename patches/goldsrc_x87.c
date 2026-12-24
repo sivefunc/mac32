@@ -143,6 +143,47 @@ static const struct function engine[] = {
 	{ "__ZN13EngineSurface13drawPrintCharEiiiiffff", 0xbf7b0, 0x190, 0 },
 	{ "__ZN13EngineSurface16drawPrintCharAddEiiiiffff", 0xbf940, 0x210, 0 },
 	{ "__ZN13BaseUISurface18DrawUnicodeCharAddEw", 0x10d550, 0x160, 0 },
+	// water, and what draws the world without two textures at once
+	{ "_EmitWireFrameWaterPolys", 0xd30d0, 0x380, 0 },
+	{ "_EmitWaterPolys", 0xd3450, 0x430, 0 },
+	{ "_DrawGLWaterPoly", 0xd7780, 0x150, 0 },
+	{ "_DrawGLWaterPolyLightmap", 0xd78d0, 0x150, 0 },
+	{ "_R_BlendLightmaps", 0xd7ab0, 0x590, 0 },
+	{ "_R_RenderDynamicLightmaps", 0xd6ef0, 0xc0, 0 },
+	{ "_R_RenderBrushPoly", 0xd8040, 0x230, 0 },
+	{ "_DrawTextureChains", 0xd8310, 0x210, 0 },
+	{ "_R_DrawWorld", 0xd8f70, 0x320, 0 },
+	{ "_R_AnimateLight", 0xdc420, 0xa0, 0 },
+	{ "_R_RenderDlight", 0xdc510, 0x230, 0 },
+	{ "_R_RenderDlights", 0xdc740, 0x150, 0 },
+	{ "_R_PolyBlend", 0xc72c0, 0x2e0, 0 },
+	{ "_R_SetupFrame", 0xc7cc0, 0x1d0, 0 },
+	// beams and lightning
+	{ "_Noise", 0xe2e00, 0x70, 0 },
+	{ "_SineNoise", 0xe2e70, 0x70, 0 },
+	{ "_R_DrawSegs", 0xe3020, 0x810, 0 },
+	{ "_R_DrawTorus", 0xe3830, 0x4d0, 0 },
+	{ "_R_DrawDisk", 0xe3d00, 0x210, 0 },
+	{ "_R_DrawCylinder", 0xe3f10, 0x230, 0 },
+	{ "_R_DrawBeamFollow", 0xe4140, 0x850, 0 },
+	{ "_R_DrawRing", 0xe4990, 0x780, 0 },
+	{ "_R_BeamCull", 0xe2550, 0x100, 0 },
+	{ "_R_BeamDraw", 0xe1780, 0x7d0, 0 },
+	{ "_R_BeamSetup", 0xe1340, 0x170, 0 },
+	{ "_R_DrawBeamEntList", 0xe14e0, 0x2a0, 0 },
+	{ "_R_BeamDrawList", 0xe1120, 0x130, 0 },
+	// pictures on the HUD, tracers and trails
+	{ "_CL_TempEntUpdate", 0xa1640, 0x70, 0 },
+	{ "_Draw_Pic", 0xa7de0, 0x220, 0 },
+	{ "_Draw_AlphaSubPic", 0xa8000, 0x2b0, 0 },
+	{ "_Draw_AlphaPic", 0xa82b0, 0x270, 0 },
+	{ "_Draw_AlphaAddPic", 0xa8520, 0x2b0, 0 },
+	{ "_Draw_Pic2", 0xa87d0, 0x200, 0 },
+	{ "_SCR_DrawCenterString", 0xc3c40, 0x1e0, 0 },
+	{ "_SCR_CheckDrawCenterString", 0xc3e20, 0x70, 0 },
+	{ "_Draw_FadeScreen", 0xa9c90, 0x120, 0 },
+	{ "_R_TracerParticles", 0xddf70, 0x90, 0 },
+	{ "_R_RocketTrail", 0xdf660, 0x1ac0, 0 },
 };
 static const struct function client[] = {
 	{ "__ZN11cl_entity_sC2ERKS_", 0x42790, 0x980, 0 },
@@ -203,6 +244,56 @@ static const struct function client[] = {
 	{ "__ZN12CEnvironment6UpdateEv", 0x666a0, 0x150, 0 },
 	{ "_HUD_DrawTransparentTriangles", 0x61d60, 0x170, 0 },
 	{ "_HUD_ProcessPlayerState", 0x3dbc0, 0x1c0, EXACT },
+};
+// Half-Life's own client: the same skeleton code as Counter-Strike's, and a HUD of its own
+static const struct function halflife_client[] = {
+	{ "__ZN11cl_entity_sC2ERKS_", 0x2b930, 0x980, 0 },
+	{ "__Z11VectorScalePKffPf", 0x2d030, 0x30, PRIVATE },
+	{ "__Z8VectorMAPKffS0_Pf", 0x2d060, 0x30, PRIVATE },
+	{ "__Z6LengthPKf", 0x2ceb0, 0x20, PRIVATE },
+	{ "__Z15VectorNormalizePf", 0x2cfb0, 0x60, PRIVATE },
+	{ "__Z15VectorTransformPKfPA4_fPf", 0x27de0, 0x60, PRIVATE },
+	{ "_AngleVectors", 0x68f50, 0x180, PRIVATE },
+	{ "__ZN20CStudioModelRenderer17StudioCalcBoneAdjEfPfPKhS2_h", 0x28640, 0x200, 0 },
+	{ "__ZN20CStudioModelRenderer25StudioEstimateInterpolantEv", 0x293d0, 0x60, 0 },
+	{ "__ZN20CStudioModelRenderer19StudioEstimateFrameEP16mstudioseqdesc_t", 0x297f0, 0x110, 0 },
+	{ "__ZN20CStudioModelRenderer19StudioCalcRotationsEPA3_fPA4_fP16mstudioseqdesc_tP13mstudioanim_tf", 0x29430, 0x260, 0 },
+	{ "__ZN20CStudioModelRenderer20StudioSetUpTransformEi", 0x28fb0, 0x420, 0 },
+	{ "__ZN20CStudioModelRenderer17StudioFxTransformEP11cl_entity_sPA4_f", 0x29690, 0x160, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioSetupBonesEv", 0x29900, 0xa40, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioMergeBonesEP7model_s", 0x2a3f0, 0x320, 0 },
+	{ "__ZN20CStudioModelRenderer17StudioPlayerBlendEP16mstudioseqdesc_tPiPf", 0x28ec0, 0xf0, 0 },
+	{ "__ZN20CStudioModelRenderer18StudioEstimateGaitEP14entity_state_s", 0x2aa10, 0x2e0, 0 },
+	{ "__ZN20CStudioModelRenderer17StudioProcessGaitEP14entity_state_s", 0x2acf0, 0x350, 0 },
+	{ "__ZN20CStudioModelRenderer15StudioDrawModelEi", 0x2a710, 0x300, 0 },
+	{ "__ZN20CStudioModelRenderer16StudioDrawPlayerEiP14entity_state_s", 0x2b040, 0x4c0, 0 },
+	{ "__ZN20CStudioModelRenderer26StudioRenderFinal_HardwareEv", 0x2b7b0, 0x150, 0 },
+	{ "_HUD_TempEntUpdate", 0x17d20, 0xdc0, 0 },
+	{ "__ZN11CHudMessage9FadeBlendEffff", 0x249f0, 0x80, 0 },
+	{ "__ZN11CHudMessage9XPositionEfii", 0x24a70, 0xe0, 0 },
+	{ "__ZN11CHudMessage9YPositionEfi", 0x24b50, 0x110, 0 },
+	{ "__ZN11CHudMessage19MessageScanNextCharEv", 0x24c60, 0x210, 0 },
+	{ "__ZN11CHudMessage16MessageScanStartEv", 0x24e70, 0x1a0, 0 },
+	{ "__ZN11CHudMessage15MessageDrawScanEP20client_textmessage_sf", 0x25010, 0x520, 0 },
+	{ "__ZN11CHudMessage4DrawEf", 0x25530, 0x700, 0 },
+	{ "__Z11ScaleColorsRiS_S_i", 0x1dd30, 0xd0, 0 },
+	{ "__Z7DrawBariiiif", 0x14ca0, 0x100, 0 },
+	{ "__Z11DrawAmmoBarP6WEAPONiiii", 0x14da0, 0x250, 0 },
+	{ "__ZN15HistoryResource15DrawAmmoHistoryEf", 0x15750, 0x5b0, 0 },
+	{ "__ZN8CHudAmmo4DrawEf", 0x140f0, 0x490, 0 },
+	{ "__ZN17CHudAmmoSecondary4DrawEf", 0x152b0, 0x290, 0 },
+	{ "__ZN11CHudBattery4DrawEf", 0x15e90, 0x340, 0 },
+	{ "__ZN15CHudDeathNotice4DrawEf", 0x172f0, 0x2e0, 0 },
+	{ "__ZN14CHudFlashlight4DrawEf", 0x19270, 0x230, 0 },
+	{ "__ZN10CHudGeiger4DrawEf", 0x197b0, 0x230, 0 },
+	{ "__ZN10CHudHealth11UpdateTilesEfl", 0x19e60, 0x110, 0 },
+	{ "__ZN10CHudHealth8DrawPainEf", 0x1a750, 0x5c0, 0 },
+	{ "__ZN10CHudHealth10DrawDamageEf", 0x1a4b0, 0x2a0, 0 },
+	{ "__ZN10CHudHealth4DrawEf", 0x1a1d0, 0x2e0, 0 },
+	{ "__ZN8CHudMenu4DrawEf", 0x24320, 0x390, 0 },
+	{ "__ZN13CHudStatusBar4DrawEf", 0x27a40, 0x1c0, 0 },
+	{ "__ZN4CHud6RedrawEfi", 0x1da30, 0x300, 0 },
+	{ "_HUD_ProcessPlayerState", 0x17800, 0x1b0, EXACT },
 };
 // All of it is effects: nothing in this library reaches the game's rules.
 static const struct function particles[] = {
@@ -294,6 +385,7 @@ static int apply(struct image *img, const struct function *list, size_t count)
 
 static int apply_engine(struct image *img) { return apply(img, engine, sizeof engine / sizeof engine[0]); }
 static int apply_cs16(struct image *img) { return apply(img, cs16_engine, sizeof cs16_engine / sizeof cs16_engine[0]); }
+static int apply_halflife_client(struct image *img) { return apply(img, halflife_client, sizeof halflife_client / sizeof halflife_client[0]); }
 static int apply_client(struct image *img) { return apply(img, client, sizeof client / sizeof client[0]); }
 
 enum { SETUP_COPIES = 0x1605, ANGLE_VECTORS = 0x60, EVENT_API = 0x150, PLAYER_TRACE = 0x3c, EVENT_API_SIZE = 0x58 };
@@ -350,6 +442,13 @@ const struct guest_patch patch_goldsrc_x87_client = {
 	.game = "Counter-Strike 1.6",
 	.what = "x87 drawing code as SSE2",
 	.apply = apply_client,
+};
+const struct guest_patch patch_halflife_x87_client = {
+	.library = "client.dylib",
+	.sha256 = "ad30fb6a7eff0433d6076bfced572014757975fafd60cd9e473f3b94b7ffd728",
+	.game = "Half-Life",
+	.what = "x87 drawing code as SSE2",
+	.apply = apply_halflife_client,
 };
 const struct guest_patch patch_goldsrc_x87_particles = {
 	.library = "particleman.dylib",

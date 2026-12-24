@@ -1,5 +1,6 @@
 #include <smmintrin.h>
 #include "../patches/bone_math.h"
+#include "../patches/water.h"
 #include "../third_party/arm/pow.h"
 typedef __SIZE_TYPE__ size;
 
@@ -1243,4 +1244,60 @@ void mac32_fast_clear_texture(char *p, unsigned n)
 	    t->offset < 0 || t->size < 0 || (unsigned)t->offset + (unsigned)t->size > n) { mac32_fast___bzero(p, n); return; }
 	mac32_fast___bzero(p, (unsigned)t->offset);
 	mac32_fast___bzero(p + t->offset + t->size, n - (unsigned)t->offset - (unsigned)t->size);
+}
+
+// The loop of the engine's EmitWaterPolys: the polygons of a water surface, moved by the
+// waves of this moment, go into the GL queue as one command each. For drawing only: it
+// computes in double, in the engine's order. While the engine has the rounding mode changed
+// for an integer it does other sums too, and those come out cut off to a float. So here.
+// Returns the polygon the engine has to go on
+// with, because the queue is full or not this thread's, or 0 when all are done.
+static inline __m128d cut_off(__m128d v)
+{
+	const __m128 near = _mm_cvtpd_ps(v);
+	const __m128d sign = _mm_set1_pd(-0.0), over = _mm_cmpgt_pd(_mm_andnot_pd(sign, _mm_cvtps_pd(near)), _mm_andnot_pd(sign, v));
+	const __m128i one = _mm_shuffle_epi32(_mm_castpd_si128(over), 0x08);	// -1 where rounding went away from zero
+	return _mm_cvtps_pd(_mm_castsi128_ps(_mm_add_epi32(_mm_castps_si128(near), one)));
+}
+struct water_poly { const struct water_poly *next, *chain; int count, flags; float at[1][7]; };	// glpoly_t
+const struct water_poly *mac32_fast_water_polys(const struct water_poly *poly, float height, int backwards, const struct water *w)
+{
+	const float *wave = (const float *)w->turbsin;
+	const unsigned stack = (unsigned)&poly;
+	if (stack < *(const unsigned *)w->stack_lo || stack >= *(const unsigned *)w->stack_hi || *(const unsigned *)w->active != 1) return poly;
+	unsigned *command = *(unsigned **)w->write;
+	float *out = *(float **)w->corner;
+	const double time = *(const double *)w->time;
+	const __m128d high = _mm_set1_pd(height), eighth = _mm_set1_pd(0.125), scale = _mm_set1_pd(256 / 6.283185307179586), texel = _mm_set1_pd(1. / 64);
+	const __m128d ripples = _mm_unpacklo_pd(_mm_set_sd(time * 160.0), cut_off(_mm_set_sd(time * 171.0))), now = _mm_set1_pd(time);
+	for (; poly; poly = poly->next) {
+		const int count = poly->count;
+		if (count < 1 || count > WATER_CORNERS || (unsigned)command >= w->end || (unsigned)out > w->last_corner) break;
+		command[0] = w->opcode, command[1] = (unsigned)count, command[2] = (unsigned)out;
+		command += 5;
+		const float *at = poly->at[backwards ? count - 1 : 0];
+		for (int i = 0; i < count; i++, at += backwards ? -7 : 7, out += 7) {
+			const __m128d x = _mm_cvtps_pd(_mm_load_ss(at)), y = _mm_cvtps_pd(_mm_load_ss(at + 1));
+			// time * 160 + x + y, time * 171 + x * 5 - y
+			__m128d first = _mm_unpacklo_pd(x, cut_off(_mm_mul_sd(x, _mm_set_sd(5))));
+			first = _mm_add_pd(ripples, first);
+			first = _mm_shuffle_pd(first, cut_off(first), 2);
+			const __m128i up = _mm_cvttpd_epi32(_mm_add_pd(first, _mm_xor_pd(_mm_unpacklo_pd(y, y), _mm_set_pd(-0.0, 0.0))));
+			const double a = 8. + wave[_mm_cvtsi128_si32(up) & 255], b = 8. + wave[_mm_extract_epi16(up, 2) & 255];
+			const float lift = (float)(a + b * 0.8);
+			const __m128d st = _mm_cvtps_pd(_mm_castsi128_ps(_mm_loadl_epi64((const __m128i *)(at + 3)))), ts = _mm_shuffle_pd(st, st, 1);
+			__m128d where = _mm_add_pd(_mm_mul_pd(ts, eighth), now);
+			where = _mm_shuffle_pd(where, cut_off(where), 2);
+			const __m128i along = _mm_cvttpd_epi32(_mm_mul_pd(where, scale));
+			const __m128 shift = _mm_unpacklo_ps(_mm_load_ss(&wave[_mm_cvtsi128_si32(along) & 255]), _mm_load_ss(&wave[_mm_extract_epi16(along, 2) & 255]));
+			__m128d moved = _mm_mul_pd(_mm_add_pd(st, _mm_cvtps_pd(shift)), texel);
+			moved = _mm_shuffle_pd(cut_off(moved), moved, 2);
+			out[0] = at[0], out[1] = at[1];
+			out[2] = (float)(_mm_cvtsd_f64(high) * lift + at[2]);
+			_mm_storel_epi64((__m128i *)(out + 3), _mm_castps_si128(_mm_cvtpd_ps(moved)));
+		}
+	}
+	*(unsigned **)w->write = command;
+	*(float **)w->corner = out;
+	return poly;
 }
