@@ -151,10 +151,12 @@ Half-Life or both, not in other mods, which share the engine.
   earlier wall uses stays in place, and sends only the rectangle that differs.
 - **Hit boxes** (`patches/goldsrc_hulls.c`): the engine works out a model's
   skeleton for every trace that comes near it. The boxes are remembered for the
-  frame, since a shotgun makes up to 20 traces at once.
+  frame, since a shotgun makes up to 20 traces at once. A few models are posed
+  while a level loads, so Rosetta has translated that code before the first shot.
 - **Textures of models** (`patches/goldsrc_model_textures.c`): many models have
   them in a second file, which the engine reads when it first draws the model.
-  They are loaded with the level instead.
+  They are loaded with the level instead, and so are the marks of shots, blood
+  and explosions, which the engine reads when the first of each is made.
 - **Texture names** (`src/gl_upload.c`): asking the driver for a name makes it
   finish its work first, so names are asked for 2048 at a time.
 - **Models** (`patches/goldsrc_lambert.c`): meshes are lit and drawn from a
